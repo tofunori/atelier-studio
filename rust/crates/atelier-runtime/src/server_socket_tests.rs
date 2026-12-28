@@ -618,11 +618,11 @@ async fn startup_preferences_are_available_even_when_expensive_reads_are_full() 
 
 #[tokio::test]
 async fn startup_read_burst_queues_and_history_bypasses_slow_catalogs() {
-    let (mut client, fixture) = fixture(Duration::from_secs(2)).await;
+    let (mut client, fixture) = fixture(Duration::from_secs(15)).await;
     for i in 0..12 {
         send(
             &mut client,
-            json!({"type":"listPlugins", "requestId":i, "delay":100}),
+            json!({"type":"listPlugins", "requestId":i, "testGate":true, "delay":0}),
         )
         .await;
     }
@@ -635,6 +635,7 @@ async fn startup_read_burst_queues_and_history_bypasses_slow_catalogs() {
     let history = receive(&mut client).await;
     assert_eq!(history["type"], "history");
     assert_eq!(fixture.active.load(Ordering::SeqCst), 4);
+    fixture.gate.add_permits(12);
     let mut ids = std::collections::HashSet::new();
     for _ in 0..12 {
         let reply = receive(&mut client).await;

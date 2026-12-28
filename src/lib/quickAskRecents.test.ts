@@ -52,7 +52,46 @@ describe("questions récentes", () => {
   it("survit à un stockage abîmé", () => {
     localStorage.setItem("atelier-studio.qaRecents", "{pas du json");
     expect(loadRecents()).toEqual([]);
+    expect(saveRecent("a", talk("Question"))).toBe("unavailable");
+    expect(localStorage.getItem("atelier-studio.qaRecents")).toBe("{pas du json");
     localStorage.setItem("atelier-studio.qaRecents", '[null,{"qaId":"x"},{"qaId":"y","ts":1,"msgs":[]}]');
     expect(loadRecents().map((recent) => recent.qaId)).toEqual(["y"]);
+  });
+
+  it("complète une réponse interrompue sans remplacer une réponse plus récente", () => {
+    const partial = talk("Question", "Le début");
+    partial[1].streaming = true;
+    expect(saveRecent("a", partial)).toBe("ok");
+    const complete = talk("Question", "La réponse entière");
+    expect(saveRecent("a", complete)).toBe("ok");
+    expect(saveRecent("a", partial)).toBe("conflict");
+    expect(loadRecents()[0].msgs).toEqual(complete);
+    const next = [...complete, ...talk("Et ensuite ?")];
+    expect(saveRecent("a", next)).toBe("ok");
+    expect(saveRecent("a", complete)).toBe("conflict");
+    expect(saveRecent("a", [...complete, ...talk("Autre suite")])).toBe("conflict");
+    expect(loadRecents()[0].msgs).toEqual(next);
+  });
+
+  it("garde la citation sans recopier le message d’origine", () => {
+    const msgs = talk("Question");
+    msgs[0].context = { selection: "extrait", message: "source volumineuse" };
+    expect(saveRecent("a", msgs)).toBe("ok");
+    expect(loadRecents()[0].msgs[0].context).toEqual({ selection: "extrait" });
+    expect(msgs[0].context.message).toBe("source volumineuse");
+  });
+
+  it("laisse tous les anciens échanges intacts si le stockage est plein", () => {
+    saveRecent("a", talk("Ancienne"));
+    const before = localStorage.getItem("atelier-studio.qaRecents");
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota", "QuotaExceededError");
+    });
+    try {
+      expect(saveRecent("b", talk("Nouvelle"))).toBe("unavailable");
+      expect(localStorage.getItem("atelier-studio.qaRecents")).toBe(before);
+    } finally {
+      write.mockRestore();
+    }
   });
 });

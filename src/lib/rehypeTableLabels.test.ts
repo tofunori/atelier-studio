@@ -50,6 +50,17 @@ describe("rehypeTableLabels", () => {
     return { table, numbers };
   };
 
+  it("fixe les seuils d'affichage dès l'en-tête, même si la dernière ligne est incomplète", () => {
+    for (const count of [1, 2, 3, 4, 5, 9, 10, 11]) {
+      const titles = Array.from({length: count}, (_, n) => String(n));
+      for (const data of [[], [["a"]], [titles]]) {
+        const {properties} = grid(titles, ...data).table;
+        expect(properties.dataStack).toBe(count < 3 ? undefined : count < 5 ? "narrow" : "medium");
+        expect(properties.dataDense).toBe(count < 10 ? undefined : "true");
+      }
+    }
+  });
+
   it("aligne les colonnes de nombres, unités et incertitudes comprises, jamais celle qui nomme les rangées", () => {
     expect(grid(
       ["Année", "Albédo", "Écart", "Note"],

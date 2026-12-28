@@ -257,6 +257,7 @@ pub fn run() {
             updater::update_status,
             updater::update_check,
             updater::update_install,
+            updater::update_confirm_install,
             updater::update_open_releases
         ])
         .build(context)

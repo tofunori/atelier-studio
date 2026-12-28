@@ -2,6 +2,43 @@ import XCTest
 @testable import AtelierUI
 
 final class ChatTests: XCTestCase {
+    @MainActor func testHistoryCursorKeepsDurableIdentityAcrossRestoration() async throws {
+        let data = Data(#"{"events":[],"historyCursor":{"epoch":"generation-1","sequence":3,"eventId":"durable-3"}}"#.utf8)
+        let envelope = try await ChatHistoryEnvelope.decode(data)
+        let cursor = try XCTUnwrap(envelope.cursor)
+        XCTAssertEqual(cursor.query.map(\.name), ["afterSequence", "epoch", "eventId"])
+        XCTAssertEqual(cursor.query.compactMap(\.value), ["3", "generation-1", "durable-3"])
+        XCTAssertEqual(try JSONDecoder().decode(ChatHistoryCursor.self, from: JSONEncoder().encode(cursor)), cursor)
+        let ephemeral = ["sequence": 4, "durable": false, "eventId": "ephemeral"] as [String: Any]
+        XCTAssertEqual(cursor.advanced(by: ephemeral), cursor)
+        let head = cursor.advanced(by: ["sequence": 5, "durable": true, "eventId": "durable-5"])
+        XCTAssertEqual(head.query.compactMap(\.value), ["5", "generation-1", "durable-5"])
+        XCTAssertEqual(head.advanced(by: ["sequence": 2, "durable": true, "eventId": "old"]), head)
+        XCTAssertNil(ChatHistoryCursor(["sequence": 3, "epoch": "generation-1"]))
+        let native = try await ChatHistoryEnvelope.decode(Data(#"{"events":[],"historyCursor":null}"#.utf8))
+        XCTAssertNil(native.cursor)
+    }
+
+    @MainActor func testLateSendSnapshotCannotEraseALiveReplyOrCrossAReconnect() async throws {
+        let workspace = WorkspaceModel()
+        let thread = RemoteChatModel.Thread(id: "race", title: "Race", provider: "codex", model: nil, projectId: nil, status: "idle")
+        let chat = workspace.chat
+        chat.select(thread, workspace: workspace)
+        let original = chat.historyRead(for: thread.id)
+        let other = try await ChatHistoryEnvelope.decode(Data(#"{"threadId":"other","events":[]}"#.utf8))
+        XCTAssertFalse(chat.acceptHistory(other, read: original, snapshot: true, notifyCompletion: false))
+        let stale = try await ChatHistoryEnvelope.decode(Data(#"{"events":[],"historyCursor":null}"#.utf8))
+        chat.apply(["kind":"text", "text":"En direct", "meta":["turnId":"t","eventId":"e4","sequence":4]])
+        XCTAssertFalse(chat.acceptHistory(stale, read: original, snapshot: true, notifyCompletion: true))
+        XCTAssertEqual(chat.rows.map(\.text), ["En direct"])
+        let beforeReconnect = chat.historyRead(for: thread.id)
+        chat.reconnect()
+        XCTAssertFalse(chat.acceptHistory(stale, read: beforeReconnect, snapshot: true, notifyCompletion: false))
+        XCTAssertTrue(chat.acceptHistory(stale, read: chat.historyRead(for: thread.id), snapshot: true, notifyCompletion: false))
+        chat.apply(["kind":"text", "text":"Événement suivant", "meta":["turnId":"t","eventId":"e5","sequence":5]])
+        XCTAssertEqual(chat.historyRead(for: thread.id).after, 0, "A native snapshot has no trusted replay anchor")
+    }
+
     @MainActor func testUploadStageRestartKeepsRetryStateWithoutPhantomRunningMessage() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -288,6 +325,76 @@ final class ChatTests: XCTestCase {
         second.chat.select(b, workspace: second)
         XCTAssertEqual(second.draft, "B conservé")
         XCTAssertTrue(second.chat.attachments.isEmpty)
+    }
+
+    @MainActor func testRestoredPDFSharesBytesAcrossDraftsHistoryAndQueueUntilEdited() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ChatResumeStore(directory: directory)
+        let pdf = GalleryArtifact(name: "paper.pdf", data: Data(repeating: 53, count: 2 * 1024 * 1024))
+        let duplicate = GalleryArtifact(name: "copy.pdf", data: pdf.data)
+        let pending = PreparedChatMessage(threadID: "a", text: "Question", files: [pdf], model: "", effort: "")
+        let history = ["a": ["m1": [pdf], "m2": [duplicate]], "b": ["m3": [pdf]]]
+        try await store.save(ChatResumeSnapshot(selected: nil, pendingAttachments: [pdf], attachments: ["a": [duplicate]],
+                                                historyFiles: history, prepared: [pending]))
+        let restored = try await store.load()
+        var session = try XCTUnwrap(restored)
+        let first = try XCTUnwrap(session.pendingAttachments?.first?.data)
+        let copies = [session.attachments["a"]?.first, session.historyFiles["a"]?["m1"]?.first,
+                      session.historyFiles["a"]?["m2"]?.first, session.historyFiles["b"]?["m3"]?.first,
+                      session.prepared?.first?.files.first]
+        for item in copies {
+            let bytes = try XCTUnwrap(item?.data)
+            XCTAssertEqual(bytes.count, first.count)
+            first.withUnsafeBytes { (original: UnsafeRawBufferPointer) in
+                bytes.withUnsafeBytes { (copy: UnsafeRawBufferPointer) in
+                    XCTAssertEqual(original.baseAddress, copy.baseAddress)
+                }
+            }
+        }
+        // Preserve the old content even if both versions have the same item ID
+        // and the same stored name on entry to save().
+        var edited = try XCTUnwrap(session.pendingAttachments?.first)
+        edited.data?[0] = 89
+        session.pendingAttachments = [edited]
+        try await store.save(session)
+        let after = try await store.load()
+        XCTAssertEqual(after?.pendingAttachments?.first?.data?.first, 89)
+        XCTAssertEqual(after?.historyFiles["a"]?["m1"]?.first?.data?.first, 53)
+        XCTAssertEqual(after?.prepared?.first?.files.first?.data?.first, 53)
+        try await store.save(ChatResumeSnapshot(selected: nil))
+        XCTAssertEqual(first, pdf.data)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(remaining.contains { $0.hasSuffix(".bin") })
+    }
+
+    @MainActor func testChatCleanupLeavesUnknownFilesDirectoriesAndLinksAlone() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let unrelated = folder.appendingPathComponent("other.bin")
+        try Data([1, 2]).write(to: unrelated)
+        let subfolder = folder.appendingPathComponent(String(repeating: "a", count: 64) + ".bin")
+        try fm.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        let alias = folder.appendingPathComponent(String(repeating: "b", count: 64) + ".bin")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: unrelated)
+        let store = ChatResumeStore(directory: folder)
+        try await store.save(ChatResumeSnapshot(selected: nil))
+        XCTAssertEqual(try Data(contentsOf: unrelated), Data([1, 2]))
+        XCTAssertTrue(fm.fileExists(atPath: subfolder.path))
+        XCTAssertTrue(fm.fileExists(atPath: alias.path))
+        for name in [alias.lastPathComponent, "../other.bin", String(repeating: "c", count: 64) + ".bin\n"] {
+            let file = GalleryArtifact(name: "paper.pdf", storedDataName: name)
+            let session = ChatResumeSnapshot(selected: nil, pendingAttachments: [file])
+            try JSONEncoder().encode(session).write(to: folder.appendingPathComponent("session.json"))
+            do {
+                _ = try await store.load()
+                XCTFail("An invalid or linked attachment must not be restored")
+            } catch let error as CocoaError {
+                XCTAssertEqual(error.code, .fileReadInvalidFileName)
+            }
+        }
     }
 
     @MainActor func testUnassignedAttachmentPersistsAndFailedRestoreCannotOverwriteSession() async throws {

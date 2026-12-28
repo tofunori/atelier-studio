@@ -118,6 +118,8 @@ export interface PdfSelectionOptions {
 export interface PdfSelection {
   /** Le clic qui arrive finit un geste : il ne mène pas à la source. */
   dragged(): boolean;
+  /** Délier les pages sans supprimer le texte que l'on peut encore copier. */
+  cancel(): void;
 }
 
 /** En deçà, c'est un clic qui tremble (docs/PIEGES_CONNUS.md, § 18). */
@@ -130,11 +132,19 @@ export function createPdfSelection({pane, window: win, shown}: PdfSelectionOptio
   const doc = pane.ownerDocument;
   type End = {text: Node; at: number};
   /** Bouton enfoncé : d'où l'on est parti, s'il y a du texte. */
-  let gesture: {start: End | null; from: Point; top: number} | null = null;
+  let gesture: {start: End | null; from: Point; top: number; left: number} | null = null;
   let mouse: Point = {x: 0, y: 0};
   let dragged = false;
   // Rien ne bouge dans une feuille le temps d'un geste.
   const pages = new Map<Element, PageText>();
+  let frame: number | null = null;
+  const cancel = (): void => {
+    gesture = null;
+    pages.clear();
+    if (frame !== null) win.cancelAnimationFrame(frame);
+    frame = null;
+    // « dragged » reste vrai jusqu'au prochain appui pour le clic qui suit.
+  };
 
   const endAt = ({x, y}: Point): End | null => {
     const view = pane.getBoundingClientRect();
@@ -160,33 +170,39 @@ export function createPdfSelection({pane, window: win, shown}: PdfSelectionOptio
     const start = gesture?.start, selection = win.getSelection();
     if (!start || !selection) return;
     // La feuille vient d'être remplacée : son texte n'est plus là.
-    if (!start.text.isConnected) { gesture = null; return; }
+    if (!start.text.isConnected) { cancel(); return; }
     const end = endAt(mouse);
     if (end && (selection.focusNode !== end.text || selection.focusOffset !== end.at || selection.anchorNode !== start.text)) {
       selection.setBaseAndExtent(start.text, start.at, end.text, end.at);
     }
   };
-  /** À chaque image : la feuille défile au bord du volet, ou à la molette, et la
-   *  sélection suit, souris immobile. */
+  /** La sélection suit une feuille qui défile, même à la molette. Au bord
+   *  elle entraîne le défilement, et s'arrête dès que rien ne bouge. */
+  const schedule = (): void => {
+    if (gesture && dragged && frame === null) frame = win.requestAnimationFrame(follow);
+  };
   const follow = (): void => {
-    if (!gesture) return;
-    if (dragged) {
-      const {left, top, right, bottom} = pane.getBoundingClientRect();
-      const pull = (at: number, low: number, high: number): number => {
-        const over = beyond(at, low + EDGE, high - EDGE);
-        return over && Math.sign(over) * (3 + Math.min(40, Math.abs(over) / 4));
-      };
-      const across = pull(mouse.x, left, right), down = pull(mouse.y, top, bottom);
-      if (across) pane.scrollLeft += across;
-      if (down) pane.scrollTop += down;
-      if (gesture.top !== pane.scrollTop) { gesture.top = pane.scrollTop; extend(); }
+    frame = null;
+    if (!gesture || !dragged) return;
+    const {left, top, right, bottom} = pane.getBoundingClientRect();
+    const pull = (at: number, low: number, high: number): number => {
+      const over = beyond(at, low + EDGE, high - EDGE);
+      return over && Math.sign(over) * (3 + Math.min(40, Math.abs(over) / 4));
+    };
+    const across = pull(mouse.x, left, right), down = pull(mouse.y, top, bottom);
+    if (across) pane.scrollLeft += across;
+    if (down) pane.scrollTop += down;
+    if (gesture.top !== pane.scrollTop || gesture.left !== pane.scrollLeft) {
+      gesture.top = pane.scrollTop;
+      gesture.left = pane.scrollLeft;
+      extend();
+      if (across || down) schedule();
     }
-    win.requestAnimationFrame(follow);
   };
 
   pane.addEventListener("mousedown", (event) => {
     dragged = false;
-    gesture = null;
+    cancel();
     const target = event.target as Element, page = target.closest(".pdfpage"), box = pane.getBoundingClientRect();
     // Ctrl et un clic, sur le Mac, c'est le menu : il parle du texte choisi.
     if (event.button !== 0 || event.ctrlKey || !shown() || target.closest("button")) return;
@@ -199,25 +215,26 @@ export function createPdfSelection({pane, window: win, shown}: PdfSelectionOptio
     event.preventDefault();
     win.focus();
     (doc.activeElement as HTMLElement | null)?.blur();
-    pages.clear();
     mouse = {x: event.clientX, y: event.clientY};
     const selection = win.getSelection();
     // Majuscule enfoncée : jusqu'ici, depuis le même bout.
     const again = event.shiftKey ? chosenFrom(selection) : null;
     if (!again) selection?.removeAllRanges();
-    gesture = {start: again ?? (page && endAt(mouse)), from: mouse, top: pane.scrollTop};
-    if (again) { dragged = true; extend(); }
-    win.requestAnimationFrame(follow);
+    gesture = {start: again ?? (page && endAt(mouse)), from: mouse, top: pane.scrollTop, left: pane.scrollLeft};
+    if (again) { dragged = true; extend(); schedule(); }
   });
   win.addEventListener("mousemove", (event) => {
     if (!gesture) return;
     // Bouton relâché hors de la fenêtre.
-    if (!(event.buttons & 1)) { gesture = null; return; }
+    if (!(event.buttons & 1)) { cancel(); return; }
     mouse = {x: event.clientX, y: event.clientY};
     dragged ||= Math.max(Math.abs(mouse.x - gesture.from.x), Math.abs(mouse.y - gesture.from.y)) >= SLOP;
-    if (dragged) extend();
+    if (dragged) { extend(); schedule(); }
   });
-  win.addEventListener("mouseup", () => { gesture = null; });
+  pane.addEventListener("scroll", schedule, {passive: true});
+  win.addEventListener("mouseup", cancel);
+  win.addEventListener("blur", cancel);
+  win.addEventListener("pagehide", cancel);
 
-  return {dragged: () => dragged};
+  return {dragged: () => dragged, cancel};
 }

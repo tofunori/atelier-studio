@@ -1,5 +1,5 @@
-import {test, expect} from '@playwright/test';
-import {spawnGalleryServer, freePort, stopGalleryServer, waitForServer} from '../gallery_server.mts';
+import {test, expect, type Page} from '@playwright/test';
+import {serveHostPage, spawnGalleryServer, freePort, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -41,7 +41,7 @@ test.beforeAll(async()=>{
 test.afterAll(async()=>{await stopGalleryServer(server);await removeTempRoot(root);});
 test.beforeEach(async({page})=>{
   await page.addInitScript(()=>{
-    const stats: Record<string,any>=window.__pdfStats={loads:0,destroyed:0,destroyedIds:[],texts:{} as Record<string, any>,active:0,peak:0};
+    const stats: Record<string,any>=window.__pdfStats={loads:0,destroyed:0,destroyedIds:[],texts:{} as Record<string, any>,released:[],active:0,peak:0};
     let currentLib;
     Object.defineProperty(window,'pdfjsLib',{configurable:true,get:()=>currentLib,set(lib){
       const wrapped={...lib,getDocument(options){
@@ -53,6 +53,12 @@ test.beforeEach(async({page})=>{
             const proxy=await getPage(n);
             if(!proxy.__instrumented){
               proxy.__instrumented=true;
+              const cleanup=proxy.cleanup.bind(proxy);
+              proxy.cleanup=(...args)=>{
+                const released=cleanup(...args);
+                if(released)stats.released.push(n);
+                return released;
+              };
               const text=proxy.getTextContent.bind(proxy),render=proxy.render.bind(proxy);
               proxy.getTextContent=(...args)=>{stats.texts[n]=(stats.texts[n]||0)+1;return text(...args);};
               proxy.render=(...args)=>{
@@ -209,4 +215,346 @@ test('un livre de 484 pages : zoomer ne bloque jamais, et la mémoire des toiles
   expect(Math.max(...ends)).toBeLessThan(6*one);
   expect(await megapixels()).toBeLessThan(5*one);
   expect(await page.locator('.pg canvas').count()).toBeLessThan(8);
+});
+
+const illustratedColumn = {
+  composed: true,
+  pages: Array.from({length: 20}, () => ({w: 600, h: 800})),
+  blocks: [{id: 1, page: 18, kind: "figure", bbox: [20, 20, 550, 280], lines: []}],
+};
+
+test("quitter puis reprendre la lecture pendant l'analyse partage la même réponse", async ({page}) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let analyses = 0;
+  await page.route('**/reflow*', async route => {
+    analyses++;
+    await held;
+    await route.fulfill({json: illustratedColumn});
+  });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  await expect(page.locator('.pg > canvas').first()).toBeVisible();
+  const request = page.waitForRequest(r => new URL(r.url()).pathname === "/reflow");
+  try {
+    await page.evaluate(() => { void window.__readingMode!.enter(); });
+    await request;
+    await page.evaluate(() => {
+      window.__readingMode!.leave();
+      void window.__readingMode!.enter();
+    });
+  } finally { release(); }
+  await expect(page.locator('#readBody canvas[data-done]')).toHaveCount(1);
+  expect(analyses).toBe(1);
+});
+
+test("la sortie de lecture libère les images de la colonne et autorise une nouvelle lecture", async ({page}) => {
+  await page.route('**/reflow*', route => route.fulfill({json: illustratedColumn}));
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  await expect(page.locator('.pg > canvas').first()).toBeVisible();
+  const crop = page.locator('#readBody canvas[data-done]');
+  await page.evaluate(() => window.__readingMode!.enter());
+  await expect(crop).toHaveCount(1);
+  const result = await crop.evaluate((el: HTMLCanvasElement) => {
+    const before = el.width;
+    window.__pdfStats.released.length = 0;
+    window.__readingMode!.leave();
+    return {before, after: el.width, released: window.__pdfStats.released.slice(), attached: el.isConnected};
+  });
+  expect(result.before).toBeGreaterThan(0);
+  expect(result.after).toBe(0);
+  expect(result.released).toContain(18);
+  expect(result.attached).toBe(false);
+  await page.evaluate(() => window.__readingMode!.enter());
+  await expect(crop).toHaveCount(1);
+  expect(await crop.evaluate((el: HTMLCanvasElement) => el.width)).toBe(result.before);
+});
+
+test("une page éloignée rend ses images à PDF.js et se redessine au retour sans relire le texte", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  const first = page.locator('.pg[data-page="1"]');
+  const far = page.locator('.pg[data-page="17"]');
+  await expect(first.locator('.textLayer')).toContainText("marker1");
+  const pixels = await first.locator(':scope > canvas').evaluate((c: HTMLCanvasElement) => c.width * c.height);
+  expect(pixels).toBeGreaterThan(0);
+  await far.evaluate(el => el.scrollIntoView());
+  await expect(far.locator('.textLayer')).toContainText("marker17");
+  await expect(first.locator(':scope > canvas')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__pdfStats.released)).toContain(1);
+  await first.evaluate(el => el.scrollIntoView());
+  await expect(first.locator('.textLayer')).toContainText("marker1");
+  await expect.poll(() => first.locator(':scope > canvas').evaluate((c: HTMLCanvasElement) => c.width * c.height)).toBe(pixels);
+  const stats = await page.evaluate(() => window.__pdfStats);
+  expect(stats.texts[1]).toBe(1);
+  expect(stats.loads).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+async function setVisible(page: Page, visible: boolean) {
+  await page.evaluate(visible => window.postMessage({ type: "atelier-tab-visibility", visible }, location.origin), visible);
+  await expect.poll(() => page.evaluate(() => document.hidden)).toBe(!visible);
+}
+
+test("un onglet PDF inactif libère les images puis reprend sans rouvrir le document", async ({page}) => {
+  await page.clock.install();
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  const first = page.locator('.pg[data-page="1"] > canvas');
+  await expect(first).toBeVisible();
+  const before = await first.evaluate((canvas: HTMLCanvasElement) => canvas.width);
+  expect(before).toBeGreaterThan(0);
+  await setVisible(page, false);
+  await page.clock.fastForward(61_000);
+  await expect(page.locator(".pg > canvas")).toHaveCount(0);
+  await setVisible(page, true);
+  await expect(first).toBeVisible();
+  expect(await first.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBe(before);
+  expect(await page.evaluate(() => window.__pdfStats.loads)).toBe(1);
+});
+
+test("le PDF retrouve la première note LaTeX écrite en son absence puis reprend après une erreur réseau", async ({page}) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const stats = window.__texSync = {revision: 0, noteReads: 0, offline: false};
+    const send = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (typeof input === "string" && input.startsWith("/pdfannot-stamp?rel=tex-comments")) {
+        return Promise.resolve(Response.json({stamp: stats.revision}));
+      }
+      if (typeof input === "string" && input.startsWith("/pdfannot?rel=tex-comments")) {
+        stats.noteReads++;
+        if (stats.offline) return Promise.resolve(new Response(null, {status: 503}));
+        const note = {id: "source-" + stats.revision, text: "Page", from: {line: 0, ch: 0}, to: {line: 0, ch: 4}};
+        return Promise.resolve(Response.json({annots: stats.revision ? [note] : []}));
+      }
+      if (input === "/synctex") return Promise.resolve(Response.json({}));
+      return send(input, init);
+    };
+  });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&tex=main.tex&texpdf=long.pdf`);
+  await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
+  const notes = () => page.evaluate(() => window.__noteNumbers && [...window.__noteNumbers.keys()]);
+  const reads = () => page.evaluate(() => window.__texSync.noteReads);
+  await page.clock.fastForward(2000);
+  await expect.poll(notes).toEqual([]);
+  await setVisible(page, false);
+  const before = await reads();
+  await page.evaluate(() => { window.__texSync.revision = 1; });
+  await page.clock.fastForward(6000);
+  expect(await reads()).toBe(before);
+  await setVisible(page, true);
+  await page.clock.fastForward(2600);
+  await expect.poll(notes).toEqual(["source-1"]);
+  const loaded = await reads();
+  await page.evaluate(() => { Object.assign(window.__texSync, {revision: 2, offline: true}); });
+  await page.clock.fastForward(2600);
+  await expect.poll(reads).toBeGreaterThan(loaded);
+  expect(await notes()).toEqual(["source-1"]);
+  await page.evaluate(() => { window.__texSync.offline = false; });
+  await page.clock.fastForward(2600);
+  await expect.poll(notes).toEqual(["source-2"]);
+});
+
+test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermeture définitive", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.clock.install();
+  const source = "Page 1 marker1 needle1";
+  await page.addInitScript(source => {
+    const channels = new Set<BroadcastChannel>();
+    let reads = 0;
+    window.readerActivity = () => ({reads, channels: channels.size});
+    const send = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (typeof input === "string" && /^\/(statfile|pdfannot-stamp)\?/.test(input)) reads++;
+      if (typeof input === "string" && input.startsWith("/pdfannot?rel=tex-comments")) {
+        return Promise.resolve(Response.json({annots: [{
+          id: "manuscrit", text: "needle1", comment: "Marge", from: {line: 0, ch: 15}, to: {line: 0, ch: 22},
+        }]}));
+      }
+      if (typeof input === "string" && input.startsWith("/pdfannot?rel=long.pdf")) {
+        return Promise.resolve(Response.json({annots: [{
+          id: "papier", page: 1, kind: "comment", text: "marker1", note: "Lu", rects: [[.08, .062, .18, .02]],
+        }]}));
+      }
+      if (typeof input === "string" && input.startsWith("/code?path=main.tex")) return Promise.resolve(Response.json({text: source}));
+      if (input === "/synctex") return Promise.resolve(Response.json({page: 1, y: 60}));
+      return send(input, init);
+    };
+    window.BroadcastChannel = class extends BroadcastChannel {
+      constructor(name: string) { super(name); if (name.startsWith("latexstudio:")) channels.add(this); }
+      close() { channels.delete(this); super.close(); }
+    };
+  }, source);
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&tex=main.tex&texpdf=long.pdf`);
+  await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
+  const activity = () => page.evaluate(() => window.readerActivity());
+  const notes = () => page.evaluate(() => window.__noteNumbers?.size ?? 0);
+  const row = page.locator('#annPane .tp-item[data-id="manuscrit"]');
+  await page.evaluate(() => {
+    if (document.getElementById("annPane")?.style.display !== "flex") {
+      window.postMessage({type: "atelier-annots-pane", view: "ann"}, "*");
+    }
+  });
+  await page.clock.fastForward(2000);
+  await expect(row).toHaveCount(1);
+  expect(await notes()).toBe(2);
+  // La note PDF a été retrouvée dans le texte, et la note du texte sur la
+  // page. Surveiller les objets de ces deux recherches sans les retenir.
+  await expect.poll(() => page.evaluate(() =>
+    window.__noteLines?.get("papier") === 1 && window.__texNoteMarks(1)[0]?.rects?.length > 0
+  )).toBe(true);
+  await page.evaluate(source => {
+    const index = window.AtelierAnnotationUI.foldSource(source).map;
+    const rects = window.__texNoteMarks(1)[0].rects;
+    window.__pdfStats.references = {index: new WeakRef(index), rects: new WeakRef(rects)};
+  }, source);
+  const retained = async () => {
+    await page.requestGC();
+    return page.evaluate(() => {
+      const {index, rects} = window.__pdfStats.references;
+      return {index: !!index.deref(), rects: !!rects.deref()};
+    });
+  };
+  const before = await activity();
+  expect(before.channels).toBe(2);
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
+  });
+  await page.clock.fastForward(3000);
+  const resumed = await activity();
+  expect(resumed.channels).toBe(2);
+  expect(resumed.reads).toBeGreaterThan(before.reads);
+  expect(await notes()).toBe(2);
+  expect(await retained()).toEqual({index: true, rects: true});
+  await expect(row).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: false})));
+  const closed = await activity();
+  await page.clock.fastForward(6000);
+  expect(await activity()).toEqual({reads: closed.reads, channels: 0});
+  expect(await notes()).toBe(0);
+  await expect(row).toHaveCount(0);
+  await expect(page.locator(".tex-notes-foot")).toHaveCount(0);
+  await expect.poll(retained).toEqual({index: false, rects: false});
+  expect(errors).toEqual([]);
+});
+
+test("fermer en pleine importation des commentaires ne lance aucune nouvelle lecture", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  // Laisser le moteur en vie pour éprouver l'arrêt du lecteur lui-même.
+  // La page 12 est déjà demandée, mais arrive après la fermeture.
+  await page.addInitScript(() => {
+    let scan;
+    Object.defineProperty(window, "__pdfEmbedded", {
+      configurable: true, get: () => scan,
+      set(original) {
+        scan = pdf => {
+          const stats = window.__pdfStats;
+          const gate = new Promise<void>(resolve => {stats.resumeImport = resolve;});
+          const keep = new Promise<void>(resolve => {stats.finishClose = resolve;});
+          stats.beforeDestroy = () => keep;
+          stats.requests = [];
+          stats.readAnnotations = 0;
+          const getPage = pdf.getPage.bind(pdf);
+          pdf.getPage = async (n: number) => {
+            if (n >= 12) stats.requests.push(n);
+            const proxy = await getPage(n);
+            if (n === 12) {
+              const read = proxy.getAnnotations.bind(proxy);
+              proxy.getAnnotations = (...args) => { stats.readAnnotations++; return read(...args); };
+              stats.inFlight = true;
+              await gate;
+            }
+            return proxy;
+          };
+          return stats.scanning = original(pdf);
+        };
+      },
+    });
+  });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  await expect.poll(() => page.evaluate(() => window.__pdfStats.inFlight)).toBe(true);
+  const after = await page.evaluate(async () => {
+    const stats = window.__pdfStats;
+    try {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: false}));
+      stats.resumeImport();
+      await stats.scanning;
+      return {destroyed: stats.destroyed, requests: stats.requests, annotations: stats.readAnnotations};
+    } finally { stats.finishClose(); }
+  });
+  expect(after).toEqual({destroyed: 1, requests: [12], annotations: 0});
+  expect(errors).toEqual([]);
+});
+
+test("retirer le cadre libère les toiles et le PDF, une mise en cache du navigateur les préserve", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(await serveHostPage(page, port,
+    '<iframe width="960" height="720" src="/.fig_thumbs/pdf_viewer.html?file=long.pdf"></iframe>'));
+  const frame = page.frameLocator("iframe");
+  await expect(frame.locator(".pg > canvas").first()).toBeVisible();
+  await frame.locator("#paneBtn").click();
+  await frame.locator('#annPane .tab[data-v="pages"]').click();
+  await expect(frame.locator(".th canvas").first()).toBeVisible();
+
+  const result = await page.evaluate(() => {
+    const reader = document.querySelector("iframe")!;
+    const win = reader.contentWindow!;
+    const canvases = [...win.document.querySelectorAll("canvas")];
+    const pixels = () => canvases.reduce((sum, c) => sum + c.width * c.height, 0);
+    const stats = (win as Window & {__pdfStats: {destroyed: number}}).__pdfStats;
+    const pages = [...win.document.querySelectorAll('.pg')];
+    const attached = () => pages.filter(el => el.isConnected).length;
+    const before = pixels();
+    win.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}));
+    const cached = {pixels: pixels(), destroyed: stats.destroyed, attached: attached()};
+    win.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
+    reader.remove();
+    // Toujours dans le même tour de la boucle. Les références restent fortes
+    // pour que le ramasse-miettes ne puisse pas faire réussir ce test.
+    return {before, cached, pages: pages.length, closed: {pixels: pixels(), destroyed: stats.destroyed, attached: attached()}};
+  });
+  expect(result.before).toBeGreaterThan(0);
+  expect(result.pages).toBeGreaterThan(0);
+  expect(result.cached).toEqual({pixels: result.before, destroyed: 0, attached: result.pages});
+  expect(result.closed).toEqual({pixels: 0, destroyed: 1, attached: 0});
+  expect(errors).toEqual([]);
+});
+
+test('le recentrage au milieu de 484 pages ne mesure que les pages proches', async ({page}) => {
+  await page.goto(await serveHostPage(page, port,
+    '<iframe width="960" height="640" src="/.fig_thumbs/pdf_viewer.html?file=livre.pdf"></iframe>'));
+  const reader = page.frameLocator('iframe');
+  await expect(reader.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
+  expect(await reader.locator('.pg').count()).toBe(484);
+  const target = reader.locator('.pg[data-page="241"]');
+  await target.evaluate(el => el.scrollIntoView());
+  await expect(target.locator('.textLayer')).toBeAttached();
+  const measures = await target.evaluate(() => {
+    const top = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
+    let reads = 0;
+    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+      ...top, get() {
+        if (this.classList.contains('pg')) reads++;
+        return top.get!.call(this);
+      },
+    });
+    try {
+      window.__pdfTextSearch!.releaseSelection();
+      const recenter = reads;
+      reads = 0;
+      const page = window.__pdfCurrentPage!();
+      return {recenter, nav:reads, page};
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'offsetTop', top);
+    }
+  });
+  expect(measures.recenter).toBeLessThan(40);
+  expect(measures.page).toBe(241);
+  expect(measures.nav).toBeLessThan(40);
+  await expect(target.locator('.textLayer')).toBeInViewport();
+  await expect(reader.locator('#pgCurN')).toHaveText('241');
 });

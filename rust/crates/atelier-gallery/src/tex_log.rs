@@ -13,10 +13,11 @@
 //! ce moment, que l'on suit par les parenthèses du journal
 //! (`(./chapitres/un.tex … )`).
 
+mod limited;
+
 use regex::Regex;
 use std::{
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -117,8 +118,9 @@ pub const NO_BIBLIOGRAPHY: &str = "Bib file not found: ";
 /// latexmk ou tectonic a affiché. Un échec en nomme toujours au moins une.
 pub fn read_compile(root: &Path, output: &str, latexmk: bool, failed: bool) -> Compile {
     let dir = root.parent().unwrap_or_else(|| Path::new("."));
+    let mut logs = limited::Logs::default();
     let mut compile = if latexmk {
-        match transcript(root, dir, output) {
+        match logs.read(&transcript(root, dir, output)) {
             Some(log) => read_transcript(&log, dir),
             // Pas de transcription : l'affichage a la même forme.
             None => read_transcript(output.as_bytes(), dir),
@@ -134,15 +136,19 @@ pub fn read_compile(root: &Path, output: &str, latexmk: bool, failed: bool) -> C
         issues.extend(missing_bibliographies(output));
     }
     if failed {
-        let logs = failed_rules(output)
+        for log in failed_rules(output)
             .into_iter()
-            .filter_map(|(rule, _)| fs::read(bibliography_log(rule, dir)?).ok());
-        for log in logs {
+            .filter_map(|(rule, _)| logs.read(&bibliography_log(rule, dir)?))
+        {
             issues.extend(read_bibliography(&String::from_utf8_lossy(&log)));
         }
         if !issues.iter().any(|issue| issue.severity == Severity::Error) {
             issues.push(Issue::new(Severity::Error, failure(output)));
         }
+    }
+    if logs.shortened {
+        issues.push(Issue::new(Severity::Warning,
+            "Journal de compilation volumineux. Seule la fin est analysée, le fichier complet reste sur le disque."));
     }
     compile.issues = sorted(compile.issues);
     compile
@@ -151,13 +157,13 @@ pub fn read_compile(root: &Path, output: &str, latexmk: bool, failed: bool) -> C
 /// Ce que TeX a écrit à sa dernière passe. Il dit où (`Transcript written on
 /// build/main.log.`) ; s'il n'avait rien à refaire, la transcription d'avant
 /// vaut toujours.
-fn transcript(root: &Path, dir: &Path, output: &str) -> Option<Vec<u8>> {
+fn transcript(root: &Path, dir: &Path, output: &str) -> PathBuf {
     let written = output
         .lines()
         .rev()
         .find_map(|line| line.strip_prefix("Transcript written on "))
         .map(|name| dir.join(name.trim_end().trim_end_matches('.').trim_matches('"')));
-    fs::read(written.unwrap_or_else(|| root.with_extension("log"))).ok()
+    written.unwrap_or_else(|| root.with_extension("log"))
 }
 
 /// Bibliographies que latexmk a cherchées en vain. Il n'en fait pas une
@@ -215,10 +221,7 @@ impl<'a> Folder<'a> {
     /// Nombre de lignes de `name` (`None` : illisible).
     fn line_count(&mut self, name: &str) -> Option<u32> {
         let dir = self.dir;
-        *self.lines.entry(name.to_string()).or_insert_with(|| {
-            let bytes = fs::read(dir.join(name)).ok()?;
-            u32::try_from(bytes.split(|b| *b == b'\n').count()).ok()
-        })
+        *self.lines.entry(name.to_string()).or_insert_with(|| limited::line_count(&dir.join(name)))
     }
 
     /// Nom du fichier que TeX vient d'ouvrir, lu juste après sa parenthèse, et
@@ -639,30 +642,38 @@ fn with_command(message: String, context: Option<&String>) -> String {
 /// Erreurs d'abord (TeX s'arrête dessus : elles sont au bout du journal,
 /// derrière tous les avertissements), puis avertissements, puis lignes trop
 /// larges ou trop lâches ; chacun une fois.
-fn sorted(issues: Vec<Issue>) -> Vec<Issue> {
-    let errors: Vec<Issue> = issues
-        .iter()
-        .filter(|issue| issue.severity == Severity::Error)
-        .cloned()
-        .collect();
-    // Une erreur redit l'avertissement qui l'a précédée.
-    let said = |issue: &Issue| {
-        errors.iter().any(|error| {
-            error.message.contains(&issue.message)
-                && (&error.file, error.line) == (&issue.file, issue.line)
-        })
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut kept: Vec<Issue> = issues
-        .into_iter()
-        .filter(|issue| issue.severity == Severity::Error || errors.is_empty() || !said(issue))
-        .filter(|issue| seen.insert((issue.message.clone(), issue.file.clone(), issue.line)))
-        .collect();
-    kept.sort_by_key(|issue| match issue.severity {
+fn sorted(mut issues: Vec<Issue>) -> Vec<Issue> {
+    // Ne pas construire des milliers d'explications et de liens pour le
+    // même avertissement répété. Garder en priorité les erreurs, même
+    // lorsqu'elles n'arrivent qu'après des milliers de lignes trop larges.
+    const MAX: usize = 1024;
+    issues.sort_by_cached_key(|issue| match issue.severity {
         Severity::Error => 0,
         Severity::Warning if !BOX.is_match(&issue.message) => 1,
         Severity::Warning => 2,
     });
+    let mut seen = std::collections::HashSet::new();
+    let mut kept: Vec<Issue> = Vec::with_capacity(issues.len().min(MAX + 1));
+    let mut errors = 0;
+    for issue in issues {
+        if !seen.insert((issue.message.clone(), issue.file.clone(), issue.line)) {
+            continue;
+        }
+        // Une erreur redit parfois l'avertissement qui l'a précédée.
+        if issue.severity == Severity::Warning && kept[..errors].iter().any(|error| {
+            error.file == issue.file && error.line == issue.line && error.message.contains(&issue.message)
+        }) {
+            continue;
+        }
+        if kept.len() == MAX {
+            kept.push(Issue::new(Severity::Warning, format!(
+                "Affichage limité aux {MAX} premiers problèmes. Consulte le journal de compilation pour la suite."
+            )));
+            break;
+        }
+        errors += usize::from(issue.severity == Severity::Error);
+        kept.push(issue);
+    }
     kept
 }
 
@@ -765,6 +776,31 @@ fn bibliography_log(rule: &str, dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn la_derniere_erreur_survit_a_un_journal_volumineux() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = folder(&["main.tex"]);
+        let root = dir.path().join("main.tex");
+        let mut file = fs::File::create(root.with_extension("log")).unwrap();
+        file.seek(SeekFrom::Start(64 << 20)).unwrap();
+        file.write_all(b"\n./main.tex:3: Probleme final.\n").unwrap();
+        let result = read_compile(&root, "", true, true);
+        assert_eq!(result.issues[0].message, "Probleme final.");
+        assert_eq!(result.issues[0].line, Some(3));
+        assert!(result.issues.iter().any(|i| i.message.contains("volumineux")));
+    }
+
+    #[test]
+    fn les_avertissements_repetes_ne_masquent_pas_les_erreurs() {
+        let mut list: Vec<_> = (0..3000).map(|k| Issue::new(Severity::Warning, format!("warning {k}"))).collect();
+        list.push(Issue::new(Severity::Error, "error"));
+        let issues = sorted(list);
+        assert_eq!(issues.len(), 1025);
+        assert_eq!(issues[0].severity, Severity::Error);
+        assert!(issues.last().unwrap().message.contains("limité"));
+    }
 
     /// Dossier où chaque fichier nommé compte 12 lignes.
     fn folder(names: &[&str]) -> tempfile::TempDir {

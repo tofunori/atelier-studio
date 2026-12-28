@@ -32,7 +32,9 @@ test("ligatures, accents, majuscules et lettres mathématiques", () => {
   assert.deepEqual(found(lines("signiﬁcant coeﬃcient"), "Coefficient"), ["coeﬃcient"]);
   assert.deepEqual(found(lines("Été à l’Œuvre"), "ete a l'oeuvre"), ["Été à l’Œuvre"]);
   assert.deepEqual(found(lines("Gr¨unewald"), "Grünewald"), ["Gr¨unewald"]);
-  assert.deepEqual(found(lines("where 𝑥𝑦 is"), "xy"), ["𝑥𝑦".slice(0, 3)]);
+  assert.deepEqual(found(lines("where 𝑥𝑦 is"), "xy"), ["𝑥𝑦"]);
+  assert.deepEqual(found(lines("𝑋𝑦𝑧"), "𝑥y"), ["𝑋𝑦"]);
+  assert.deepEqual(found(lines("limite 🧊"), "🧊"), ["🧊"]);
 });
 test("morceaux d'une même ligne : collés, espacés, en indice", () => {
   assert.deepEqual(found([item("CO", 0, 700), item("2", 10, 697, 3, 6), item("flux", 16, 700)], "CO2 flux"), ["CO|2|flux"]);
@@ -41,4 +43,12 @@ test("morceaux d'une même ligne : collés, espacés, en indice", () => {
 });
 test("une requête vide ou de blancs ne trouve rien", () => {
   assert.deepEqual(find.inPage(lines("a - b"), " - "), []);
+});
+
+test("les positions ne rebouclent pas au-delà du 65 535e caractère ou fragment", () => {
+  const query = find.compile("fin");
+  const long = find.createIndex(["x".repeat(70_000) + " FIN"]);
+  assert.deepEqual(query.matches(long), [{start:0, end:0, from:70_001, to:70_004}]);
+  const parts = find.createIndex([...Array(70_000).fill(""), "fin"]);
+  assert.deepEqual(query.matches(parts), [{start:70_000, end:70_000, from:0, to:3}]);
 });

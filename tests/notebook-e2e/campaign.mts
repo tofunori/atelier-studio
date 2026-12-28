@@ -221,7 +221,7 @@ async function campagneAnnotations(browser: import("@playwright/test").Browser, 
     const reopened = await until(async () => (await note.inputValue().catch(() => "")) === "pourquoi doubler ?", 3000);
     const editing = (await cell(page, C.set).locator("textarea.nb-code-input").count()) > 0;
     check("clic sur la note : fiche rouverte, pas d'édition", reopened && !editing, `édition ${editing}`);
-    await page.locator('.nb-note-editor button[aria-label="Supprimer l’annotation"]').first().click();
+    await page.locator(".nb-note-editor").getByRole("button", { name: "Supprimer la note", exact: true }).click();
     check("note supprimée", await until(async () => (await highlightSizes(page)).note === 0 && !fs.readFileSync(store, "utf8").includes("pourquoi"), 5000));
   } finally {
     await page.close();
@@ -323,7 +323,11 @@ async function campagneAgent(page: Page, nbPath: string) {
     await editor.waitFor({ timeout: 3000 });
   };
 
-  check("⌘S : enregistré, chaque cellule garde son identité dans le fichier", (await save()) && typeof read().id === "string");
+  const saved = await save();
+  const ids = JSON.parse(fs.readFileSync(nbPath, "utf8")).cells.map((c: { id?: string }) => c.id);
+  check("⌘S : enregistré, chaque cellule garde son identité dans le fichier",
+    saved && ids.length === C.last && ids.every((id: unknown) => typeof id === "string" && id.length > 0)
+      && new Set(ids).size === ids.length);
   await open();
   agentWrites("print('code de l’agent')");
   check("agent : son code arrive dans la cellule ouverte", await until(async () => (await editor.inputValue()) === "print('code de l’agent')", 5000));
@@ -488,10 +492,13 @@ async function main() {
     await page.mouse.down();
     await page.mouse.move(box.x + 200, box.y + 70, { steps: 5 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
-    const bubble = page.locator('.sel-toolbar.atelier-selection button[aria-label="Joindre au chat"]');
-    if (await bubble.count()) {
-      await bubble.click();
+    // Dans une sélection annotable, le bouton du chat est dans le menu.
+    // Sa présence dans le DOM ne dit pas si la bulle est utilisable.
+    const bubble = page.locator(".sel-toolbar.atelier-selection");
+    const more = bubble.getByRole("button", { name: "Autres actions", exact: true });
+    if (await until(() => more.isVisible(), 3000)) {
+      await more.click();
+      await bubble.getByRole("menuitem", { name: "Joindre au chat", exact: true }).click();
       const sent = await page.evaluate(() => ((window as unknown as { __chat: string[] }).__chat ?? []).at(-1) ?? "");
       check("sélection → chat : capsule nommée", /^essai\.ipynb \[\d+\] \(L\d/.test(sent), sent.slice(0, 60));
     } else {
@@ -538,9 +545,14 @@ async function main() {
     // 10. Tout exécuter s'arrête à l'erreur.
     const lastBefore = await count(page, C.last);
     await page.locator('button[aria-label="Tout exécuter"]').click();
-    await until(async () => (await outputs(page, C.error)).includes("ZeroDivisionError") && (await count(page, C.error)).trim() !== "", 30000);
-    await page.waitForTimeout(3000);
-    check("Tout exécuter : s'arrête à la cellule en erreur", (await count(page, C.last)) === lastBefore && (await outputs(page, C.print)).includes("y = 42"));
+    // Le traceback et le compteur peuvent encore être ceux du premier
+    // passage. Attendre la fin de cette exécution avant d'enregistrer.
+    const stopped = await until(async () =>
+      (await cell(page, C.error).getAttribute("data-run")) === "error"
+        && (await outputs(page, C.error)).includes("ZeroDivisionError")
+        && (await count(page, C.error)).trim() !== "", 30000);
+    check("Tout exécuter : s'arrête à la cellule en erreur",
+      stopped && (await count(page, C.last)) === lastBefore && (await outputs(page, C.print)).includes("y = 42"));
 
     await page.screenshot({ path: path.join(work, "fin.png") });
 

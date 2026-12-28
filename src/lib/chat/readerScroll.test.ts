@@ -43,7 +43,7 @@ function open(rows: number[], live = false) {
   content = thread.appendChild(document.createElement("div"));
   content.className = "legend-list-content-container";
   list = content.appendChild(document.createElement("div"));
-  Object.defineProperty(list, "offsetHeight", { get: () => above(heights.length) });
+  Object.defineProperty(list, "offsetHeight", { configurable: true, get: () => Math.round(above(heights.length)) });
   for (const index of rows.keys()) {
     const container = list.appendChild(document.createElement("div"));
     const line = container.appendChild(document.createElement("div"));
@@ -82,7 +82,7 @@ beforeEach(() => {
   following = true;
   away = false;
   reduced = false;
-  vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
+  vi.stubGlobal("matchMedia", () => ({ get matches() { return reduced; } }));
   vi.stubGlobal("ResizeObserver", class {
     constructor(callback: () => void) { resized = callback; }
     observe() {}
@@ -119,6 +119,33 @@ describe("la vue suit la fin", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("une ligne de texte monte en plusieurs pas sans traîner sur les derniers pixels", () => {
+    open([1000, 1000], true);
+    grow(1, 23);
+    const steps: number[] = [];
+    while (top < end() && steps.length < 20) {
+      const before = top;
+      images(1);
+      steps.push(top - before);
+    }
+    expect(top).toBe(end());
+    expect(steps.length).toBeLessThanOrEqual(9);
+    expect(steps.every(step => step > 0 && step <= 6)).toBe(true);
+    images(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("un mot ajouté à une bulle ne redemande pas la liste des rangées", async () => {
+    open([1000, 1000], true);
+    const scan = vi.spyOn(thread, "querySelectorAll");
+    row(1).querySelector("p")!.append(" mot", document.createElement("span"));
+    await Promise.resolve();
+    expect(scan).not.toHaveBeenCalledWith(".timeline-virtual-row");
+    list.appendChild(document.createElement("div"));
+    await Promise.resolve();
+    expect(scan).toHaveBeenCalledWith(".timeline-virtual-row");
+  });
+
   it("au repos, ou sans animations, elle reste collée avant l'image suivante", () => {
     open([1000, 1000]);
     grow(1, 200);
@@ -145,9 +172,164 @@ describe("la vue suit la fin", () => {
     expect(following).toBe(true);
     expect(top).toBe(1600);
   });
+
+  it.each([false, true])("date le mouvement à son émission quand la fin du tour bloque sa livraison (molette %s)", (manual) => {
+    open([1000, 1000], true);
+    if (manual) wheel(-28);
+    const movement = new Event("scroll");
+    Object.defineProperty(movement, "timeStamp", { value: performance.now() });
+    // Le navigateur groupe le défilement et la correction de la liste.
+    // Sur un cœur chargé, le message définitif est déjà en place quand
+    // l'événement parvient au lecteur, 600 ms après son émission.
+    images(16);
+    reader.setLive(false);
+    reader.layout();
+    images(22);
+    top -= 28;
+    thread.dispatchEvent(movement);
+    expect(following).toBe(!manual);
+    images(60);
+    reader.setHidden(true);
+    grow(1, 260);
+    reader.setHidden(false);
+    images(60);
+    expect(top).toBe(manual ? 1572 : end());
+    expect(away).toBe(manual);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("respecte une remontée sans événement de molette après la stabilisation de la vue", () => {
+    open([1000, 1000], true);
+    const movement = new Event("scroll");
+    Object.defineProperty(movement, "timeStamp", { value: performance.now() });
+    top -= 120;
+    thread.dispatchEvent(movement);
+    images(30);
+    expect([following, away, top]).toEqual([false, true, 1480]);
+  });
+
+  it.each([false, true])("garde une correction de hauteur transitoire distincte d'un geste (molette %s)", async (manual) => {
+    open([1000, 1000], true);
+    reader.setLive(false);
+    reader.layout();
+    images(34);
+    if (manual) wheel(-28);
+    // LegendList peut rétablir la même hauteur avant le passage du
+    // MutationObserver. Le navigateur a déjà limité la position au bas
+    // intermédiaire, et son événement scroll précède le ResizeObserver.
+    list.style.height = "1972px";
+    thread.scrollTop -= 28;
+    list.style.height = "2000px";
+    await Promise.resolve();
+    images(60);
+    expect(following).toBe(!manual);
+    expect(top).toBe(manual ? 1572 : end());
+  });
 });
 
 describe("la vue est à qui lit", () => {
+  it.each([false, true])("le déplacement du même conteneur conserve les deux extrémités de la sélection (inverse %s)", async reverse => {
+    open([1000, 300, 300], true);
+    const holder = row(1).parentElement!;
+    const start = row(1).firstChild!.firstChild!;
+    const end = row(1).firstChild!.appendChild(document.createTextNode(" Neige fraîche"));
+    const selection = document.getSelection()!;
+    if (reverse) selection.setBaseAndExtent(end, 6, start, 4);
+    else selection.setBaseAndExtent(start, 4, end, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    const before = selection.toString();
+    expect(before).toContain("Neige");
+    list.appendChild(holder);
+    await Promise.resolve(); // MutationObserver, avant le prochain selectionchange
+    expect(selection.toString()).toBe(before);
+    expect(selection.anchorNode).toBe(reverse ? end : start);
+    expect(selection.focusNode).toBe(reverse ? start : end);
+    // Une désélection à la main au même instant reste définitive.
+    selection.removeAllRanges();
+    list.prepend(holder);
+    await Promise.resolve();
+    expect(selection.rangeCount).toBe(0);
+  });
+
+  it("une sélection n'est pas simulée sur une rangée réécrite ou définitivement démontée", async () => {
+    open([1000, 300, 300], true);
+    const holder = row(1).parentElement!;
+    const text = row(1).firstChild!.firstChild as Text;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 1, text, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    list.appendChild(holder);
+    text.data = "Nouvelle phrase";
+    await Promise.resolve();
+    expect(selection.isCollapsed).toBe(true);
+    selection.setBaseAndExtent(text, 1, text, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    holder.remove();
+    await Promise.resolve();
+    list.prepend(holder);
+    await Promise.resolve();
+    expect(selection.isCollapsed).toBe(true);
+  });
+
+  it("ignore les mesures et les gestes du panneau voisin quand le fil est masqué", () => {
+    open([1000, 1000, 100], true);
+    scroll(-200);
+    const place = placeOf(1);
+    reader.setHidden(true);
+    expect(reader.onScreen()).toEqual([]);
+    thread.dispatchEvent(new Event("scroll"));
+    grow(0, 120);
+    grow(2, 420);
+    reader.layout();
+    images(20);
+    expect(top).toBe(1500);
+    expect(vi.getTimerCount()).toBe(0);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
+    reader.setHidden(false);
+    images(20);
+    expect(placeOf(1)).toBe(place);
+    expect([following, away]).toEqual([false, true]);
+  });
+
+  it("revient directement au bas si la réponse s'est allongée derrière l'atelier", () => {
+    open([1000, 1000], true);
+    grow(1, 30);
+    reader.setHidden(true);
+    grow(1, 600);
+    images(30);
+    expect(top).toBe(1600);
+    expect(vi.getTimerCount()).toBe(0);
+    reader.setHidden(false);
+    expect(top).toBe(end());
+    // La vraie hauteur est souvent publiée après le premier rendu.
+    grow(1, 120);
+    expect(top).toBe(end());
+    images(40);
+    grow(1, 75);
+    expect(top).toBeLessThan(end());
+    images(60);
+    expect(top).toBe(end());
+    expect(following).toBe(true);
+  });
+
+  it("oublie une sélection effacée à couvert quand le lecteur revient à la fin", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(row(1));
+    document.dispatchEvent(new Event("selectionchange"));
+    reader.setHidden(true);
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    images(30);
+    reader.setHidden(false);
+    expect(following).toBe(false);
+    scroll(190);
+    grow(1, 100);
+    images(60);
+    expect([following, top]).toEqual([true, end()]);
+  });
+
   it("remonter l'arrête, et le texte lu ne bouge plus quoi qu'il arrive au-dessus ou en dessous", () => {
     open([1000, 1000, 100], true);
     scroll(-200);
@@ -184,6 +366,16 @@ describe("la vue est à qui lit", () => {
     expect(top).toBe(1800);
   });
 
+  it("revenir exactement à la position du dernier défilement automatique reprend le suivi", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    scroll(200);
+    expect([following, away]).toEqual([true, false]);
+    grow(1, 100);
+    images(80);
+    expect(top).toBe(end());
+  });
+
   it("revenir à la fin la reprend aussi quand un paragraphe y arrive au même instant", () => {
     open([1000, 1000], true);
     scroll(-200);
@@ -206,6 +398,24 @@ describe("la vue est à qui lit", () => {
     images(60);
     scroll(300);
     expect([following, away]).toEqual([false, true]);
+  });
+
+  it("retrouve la fin atteinte à la molette quand le rendu retarde son événement", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    grow(1, 100);
+    images(60);
+    wheel(300);
+    const movement = new Event("scroll");
+    Object.defineProperty(movement, "timeStamp", { value: performance.now() });
+    top += 300;
+    expect(top).toBe(end());
+    grow(1, 41);
+    images(38);
+    thread.dispatchEvent(movement);
+    expect([following, away]).toEqual([true, false]);
+    images(80);
+    expect(top).toBe(end());
   });
 
   it("une réponse qui rétrécit jusqu'à la vue ne la reprend pas", () => {
@@ -270,6 +480,100 @@ describe("la vue est à qui lit", () => {
 });
 
 describe("un autre mouvement tient la vue", () => {
+  it.each(["pointerup", "pointercancel", "blur"])("une pression maintenue ne demande aucune image avant %s", (event) => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 36);
+    images(125);
+    expect(top).toBe(1600);
+    expect(vi.getTimerCount()).toBe(0);
+    const raf = vi.spyOn(window, "requestAnimationFrame");
+    try {
+      (event === "blur" ? window : document).dispatchEvent(new Event(event));
+      images(10);
+      expect(raf).not.toHaveBeenCalled();
+      expect(top).toBe(1600);
+      images(40);
+      expect(top).toBe(end());
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { raf.mockRestore(); }
+  });
+
+  it("ne scrute pas la fin du mouvement d'envoi quand elle sera annoncée", () => {
+    open([1000, 1000], true);
+    const finished = reader.takeOver(() => {});
+    grow(1, 40);
+    images(50);
+    expect(vi.getTimerCount()).toBe(0);
+    finished();
+    images(40);
+    expect(top).toBe(end());
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("une notification tardive après fermeture ne relance pas le fil", () => {
+    open([1000, 1000], true);
+    const finished = reader.takeOver(() => {});
+    grow(1, 55);
+    reader.stop();
+    finished();
+    expect(vi.getTimerCount()).toBe(0);
+    images(50);
+    expect(top).toBe(1600);
+  });
+
+  it("la fermeture annule aussi le réveil différé après le geste", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 55);
+    images(3);
+    document.dispatchEvent(new Event("pointerup"));
+    expect(vi.getTimerCount()).toBe(1);
+    reader.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    images(40);
+    expect(top).toBe(1600);
+  });
+
+  it("un événement de défilement au dernier pixel ne lance aucune image", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("scroll"));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("un second appui suspend le réveil même si le texte continue de grandir", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 50);
+    document.dispatchEvent(new Event("pointerup"));
+    images(6);
+    thread.dispatchEvent(new Event("pointerdown"));
+    for (let i = 0; i < 80; i++) {
+      grow(1, 2);
+      reader.layout();
+      images(1);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expect(top).toBe(1600);
+    document.dispatchEvent(new Event("pointerup"));
+    images(80);
+    expect(top).toBe(end());
+  });
+
+  it("remonter pendant le délai annule le retour au bas de la réponse", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 60);
+    document.dispatchEvent(new Event("pointerup"));
+    images(2);
+    scroll(-150);
+    grow(1, 200);
+    images(50);
+    expect(following).toBe(false);
+    expect(top).toBe(1450);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("le suivi attend qu'il ait fini", () => {
     open([1000, 1000], true);
     const giveBack = reader.takeOver(() => {});
@@ -314,6 +618,33 @@ describe("pendant une réponse, le fil ne rapetisse pas", () => {
     await Promise.resolve();
   };
 
+  it("utilise les pixels écrits par la liste sans forcer son recalcul à chaque fragment", async () => {
+    open([1000, 1000], true);
+    const read = vi.spyOn(list, "offsetHeight", "get");
+    for (let i = 0; i < 100; i++) await measure(1, 2);
+    await measure(1, -44);
+    expect(read).not.toHaveBeenCalled();
+    expect(room()).toBe(44);
+  });
+
+  it("arrondit chaque mesure fractionnaire sans cumuler l'erreur des fragments", async () => {
+    open([1000, 1000], true);
+    const read = vi.spyOn(list, "offsetHeight", "get");
+    for (let i = 0; i < 99; i++) await measure(1, -0.125);
+    expect(room()).toBe(12);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["auto", "72%", "calc(100% - 12px)"])("consulte une fois la hauteur réelle pour %s", async (height) => {
+    open([1000, 1000], true);
+    const read = vi.spyOn(list, "offsetHeight", "get");
+    grow(1, -70);
+    list.style.height = height;
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(room()).toBe(70);
+  });
+
   it("une réflexion qui se replie laisse sa place, que la suite remplit", async () => {
     open([1000, 1000], true);
     await measure(1, -60);
@@ -324,6 +655,42 @@ describe("pendant une réponse, le fil ne rapetisse pas", () => {
     await measure(1, 50);
     images(60);
     expect([room(), top]).toEqual([0, 1630]);
+  });
+
+  it("rejoint la fin quand la hauteur totale est corrigée après la dernière mesure de rangée", async () => {
+    open([1000, 1000], true);
+    grow(1, 23);
+    images(50);
+    expect(top).toBe(1623);
+    // La liste rectifie son estimation sans redimensionner de rangée montée.
+    heights[0] += 92;
+    list.style.height = "2115px";
+    await Promise.resolve();
+    images(60);
+    expect(top).toBe(end());
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("une correction de la liste seule respecte la ligne lue et un appui en cours", async () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    heights[1] += 92;
+    list.style.height = "2092px";
+    await Promise.resolve();
+    images(60);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(top).toBe(1600);
+    document.dispatchEvent(new Event("pointerup"));
+    images(60);
+    expect(top).toBe(end());
+    scroll(-350);
+    const placed = top;
+    heights[1] += 92;
+    list.style.height = "2184px";
+    await Promise.resolve();
+    images(60);
+    expect(top).toBe(placed);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("deux replis de suite s'additionnent, jamais au-delà d'une fin d'étape", async () => {

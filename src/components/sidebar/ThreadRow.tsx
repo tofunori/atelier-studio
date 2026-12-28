@@ -106,6 +106,7 @@ export function ThreadRow(p: {
         <Input
           ref={p.editRef}
           className="rename"
+          aria-label={t("sidebar.rename")}
           value={p.editText}
           onChange={(e) => p.onEditChange(e.target.value)}
           onBlur={p.onEditCommit}

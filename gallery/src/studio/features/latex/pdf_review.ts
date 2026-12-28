@@ -27,6 +27,8 @@ export interface PdfReview {
   paint(page: PaintedPage): Promise<void>;
   /** La révision ou son passage courant a changé, ou le volet reparaît. */
   refresh(): void;
+  /** Oublie le PDF fermé, même si la révision du source reste ouverte. */
+  release(): void;
   /** Vrai : ce point de la page est dans un passage, que l'éditeur montre. */
   clickAt(page: number, x: number, y: number): boolean;
   /** Amène le PDF à ce passage, s'il n'y est pas déjà. */
@@ -48,6 +50,9 @@ const NOTHING_DRAWN = "[]";
 
 /** Temps de calcul d'affilée, et pause dans la frappe avant de relire les pages, en ms. */
 const SLICE = 8, SETTLED = 250;
+// Trois fenêtres de recherche complètes. Un saut SyncTeX peut examiner
+// plusieurs pages lointaines sans que le volet peigne une seule feuille.
+const MAX_PRINTED = 3 * (2 * REACH + 1);
 
 const spread = (boxes: readonly Box[], x: number, y: number, around = 0): boolean => boxes.some(({left, top, right, bottom}) =>
   x >= left - around && x <= right + around && y >= top - around && y <= bottom + around);
@@ -57,11 +62,12 @@ const grip = ({shape, x, top, bottom}: PageMark["rules"][number]): Box => shape 
 
 export function createPdfReview(options: PdfReviewOptions): PdfReview {
   const {right, sync} = options, win = options.window ?? window, doc = win.document;
-  const sheets = new Set<Sheet>(), pages = new WeakMap<PdfReader, Map<number, PrintedPage>>();
+  const sheets = new Set<Sheet>();
+  let pages = new WeakMap<PdfReader, Map<number, PrintedPage>>();
   // Ce qu'on a lu d'une révision sert d'une page à l'autre ; un passage cherché seul
   // a son propre lecteur, pour ne pas effacer celui-là.
-  const marker = new PageMarker(), single = new PageMarker();
-  let last: Revision | null = null, timer: number | null = null, isBusy = false, isOpening = false, lastRequest = 0;
+  let marker = new PageMarker(), single = new PageMarker();
+  let last: Revision | null = null, timer: number | null = null, painting: symbol | null = null, isOpening = false, lastRequest = 0;
 
   const getReview = (): Revision | null => options.getEditor()?.getReview?.() ?? null;
   const isInPane = ({painted: {element}}: Sheet): boolean => right.contains(element);
@@ -82,24 +88,40 @@ export function createPdfReview(options: PdfReviewOptions): PdfReview {
     return known;
   };
   /** Cette page et ses voisines : un paragraphe continue de l'une à l'autre. */
-  const read = async (reader: PdfReader, page: number): Promise<void> => {
+  const read = async (reader: PdfReader, page: number): Promise<Map<number, PrintedPage>> => {
     const known = pagesOf(reader), wanted = Array.from({length: 2 * REACH + 1}, (_, index) => page - REACH + index);
+    // Une recherche en cours garde ses voisines, même si une autre fenêtre
+    // de lecture chasse ces pages du cache pendant son calcul.
+    const nearby = new Map<number, PrintedPage>();
     await Promise.all(wanted.map(async number => {
-      const text = number < 1 || number > reader.pages || known.has(number) ? null : await reader.read(number);
-      if (text && !known.has(number)) known.set(number, readPrintedPage(text, (font, letter) => reader.width(font, letter)));
+      if (number < 1 || number > reader.pages) return;
+      let printed = known.get(number);
+      if (!printed) {
+        const text = await reader.read(number);
+        // Le volet a pu être fermé et le même lecteur rouvert entre-temps.
+        // Un résultat tardif ne doit plus parcourir ni indexer ces pages.
+        if (!text || pages.get(reader) !== known) return;
+        printed = known.get(number) ?? readPrintedPage(text, (font, letter) => reader.width(font, letter));
+      }
+      nearby.set(number, printed);
+      known.delete(number);
+      known.set(number, printed);
+      if (known.size > MAX_PRINTED) known.delete(known.keys().next().value!);
     }));
+    return nearby;
   };
-  const question = (reader: PdfReader, number: number, revision: Revision): PageMarksOptions | null => {
-    const known = pagesOf(reader), page = known.get(number);
+  const question = (known: Map<number, PrintedPage>, number: number, revision: Revision): PageMarksOptions | null => {
+    const page = known.get(number);
     return page ? {revision, page, near: distance => known.get(number + distance) ?? null, upToDate: options.upToDate} : null;
   };
   /** Ce que cette page montre ; null : la révision a changé entre-temps. */
   const find = async (sheet: Sheet, revision: Revision): Promise<readonly PageMark[] | null> => {
-    const {page, reader} = sheet.painted;
-    await read(reader, page);
-    const asked = question(reader, page, revision), steps = asked && marker.marks(asked);
+    const {page, reader} = sheet.painted, index = pages;
+    const nearby = await read(reader, page);
+    if (pages !== index || getReview() !== revision || !sheets.has(sheet)) return null;
+    const asked = question(nearby, page, revision), steps = asked && marker.marks(asked);
     while (steps) {
-      if (getReview() !== revision || !sheets.has(sheet)) return null;
+      if (pages !== index || getReview() !== revision || !sheets.has(sheet)) return null;
       const until = win.performance.now() + SLICE;
       do {
         const {done, value} = steps.next();
@@ -162,19 +184,33 @@ export function createPdfReview(options: PdfReviewOptions): PdfReview {
   /** Une page à la fois, tant qu'il en reste une qui ne montre pas cette révision ;
    *  pendant qu'on écrit, seulement celles qui attendent d'entrer dans le volet. */
   const run = async (): Promise<void> => {
-    if (isBusy) return;
-    isBusy = true;
-    while (options.isShown()) {
-      const revision = getReview(), sheet = revision && nearestFirst(sheets).find(one => one.shown !== revision && (timer === null || !isInPane(one)));
-      if (!revision || !sheet) break;
-      const marks = await find(sheet, revision).catch((error: unknown) => { console.warn("PDF review:", error); return []; });
-      if (marks && sheets.has(sheet)) draw(sheet, revision, marks);
+    if (painting) return;
+    // Une lecture de l'ancien PDF peut encore attendre son worker lors
+    // de la réouverture. Elle ne doit ni bloquer ni arrêter la suivante.
+    const job = painting = Symbol();
+    try {
+      while (painting === job && options.isShown()) {
+        const revision = getReview(), sheet = revision && nearestFirst(sheets).find(one => one.shown !== revision && (timer === null || !isInPane(one)));
+        if (!revision || !sheet) break;
+        const marks = await find(sheet, revision).catch((error: unknown) => { console.warn("PDF review:", error); return []; });
+        if (painting === job && marks && sheets.has(sheet)) draw(sheet, revision, marks);
+      }
+    } finally {
+      if (painting === job) painting = null;
     }
-    isBusy = false;
   };
   const plan = (delay: number): void => {
     if (timer !== null) win.clearTimeout(timer);
     timer = win.setTimeout(() => { timer = null; void run(); }, delay);
+  };
+  const clearIndex = (): void => {
+    if (timer !== null) win.clearTimeout(timer);
+    timer = null;
+    lastRequest++;
+    painting = null;
+    pages = new WeakMap();
+    marker = new PageMarker();
+    single = new PageMarker();
   };
 
   /** Une feuille sans son image, ou repeinte, n'est plus à l'écran : rien n'en est
@@ -198,8 +234,10 @@ export function createPdfReview(options: PdfReviewOptions): PdfReview {
   };
   /** Ce passage, sur cette page ; sans attendre que les autres y soient cherchés. */
   const markOn = async (reader: PdfReader, page: number, revision: Revision, passage: ReviewedPassage): Promise<PageMark | null> => {
-    await read(reader, page);
-    const asked = question(reader, page, {text: revision.text, base: revision.base, passages: [passage]});
+    const index = pages;
+    const nearby = await read(reader, page);
+    if (pages !== index || getReview() !== revision) return null;
+    const asked = question(nearby, page, {text: revision.text, base: revision.base, passages: [passage]});
     return asked && (pageMarks(asked, single)[0] ?? null);
   };
 
@@ -211,12 +249,19 @@ export function createPdfReview(options: PdfReviewOptions): PdfReview {
         if (getReview()) void run(); else finish();
       });
     },
+    release() {
+      // Même sans marque, la feuille garde un lecteur qui capture le
+      // document pdf.js et ses pages. Le cadre peut survivre à Échap.
+      clearIndex();
+      for (const sheet of sheets) clear(sheet);
+      sheets.clear();
+      last = null;
+    },
     refresh() {
       forget();
       const revision = getReview();
       if (!revision) {
-        if (timer !== null) win.clearTimeout(timer);
-        timer = null;
+        if (last) clearIndex();
         for (const sheet of sheets) clear(sheet);
       } else if ([...sheets].some(({shown}) => shown !== revision)) {
         // Une lettre tapée ne déplace pas les marques : on attend la fin du mot. Un
@@ -229,7 +274,7 @@ export function createPdfReview(options: PdfReviewOptions): PdfReview {
     clickAt(page, x, y) {
       const revision = getReview(), sheet = [...sheets].find(one => one.painted.page === page && isInPane(one));
       if (!revision || !sheet) return false;
-      const asked = sheet.shown === revision ? null : question(sheet.painted.reader, page, revision), marks = asked ? pageMarks(asked, marker) : sheet.marks;
+      const asked = sheet.shown === revision ? null : question(pagesOf(sheet.painted.reader), page, revision), marks = asked ? pageMarks(asked, marker) : sheet.marks;
       const hit = marks.find(({words}) => spread(words, x, y, 1.5)) ?? marks.find(({rules}) => spread(rules.map(grip), x, y)) ?? marks.find(({area}) => spread(area, x, y, 1.5));
       if (!hit) return false;
       lastRequest += 1;

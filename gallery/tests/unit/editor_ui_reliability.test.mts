@@ -8,7 +8,7 @@ const bundled = await build({entryPoints: [new URL("../../src/studio/core/chat_a
 const {installChatAttach, requestChatAttachment} = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`);
 const markdownHtml = await readFile(new URL("../../assets/md_studio.html", import.meta.url), "utf8");
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const response = (json: { text?: string; mtime?: number; error?: string; message?: string; }, ok = true) => ({ok, status:ok ? 200 : 500, json:async () => json});
+const response = (json: { text?: string; mtime?: number; revision?: string; error?: string; message?: string; ok?: boolean; }, ok = true) => ({ok, status:ok ? 200 : 500, json:async () => json});
 
 async function markdownFixture(t: test.TestContext, initialRead = (..._args) => response({text:"initial", mtime:12})) {
   const dom = new JSDOM(markdownHtml, {url:"http://localhost/md_studio.html?path=test.md", runScripts:"outside-only"});
@@ -69,13 +69,49 @@ test("Markdown only saves once while pending and keeps edits made during the req
 });
 
 test("Markdown conflict keeps the buffer and allows an explicit retry with the disk mtime", async t => {
-  const f = await markdownFixture(t);
-  f.edit("mine"); f.setWriter(() => response({error:"conflit",mtime:15}, false)); await f.save();
+  const f = await markdownFixture(t, () => response({text:"initial",mtime:12,revision:"initial"}));
+  f.setReader(() => response({text:"other",mtime:15,revision:"other"}));
+  f.edit("mine");
+  f.setWriter(() => ({...response({error:"conflit",mtime:15}, false), status:409}));
+  await f.save();
   assert.equal(f.state().dirty, true);
   assert.equal(f.state().diskMtime, 15);
   assert.match(f.win.document.getElementById("state").textContent, /Conflit/);
-  f.setWriter((_url, init: { body: string; }) => {assert.equal(JSON.parse(init.body).mtime,15);return response({mtime:16});});
+  assert.equal(f.text(), "mine");
+  f.setWriter((_url, init: { body: string; }) => {
+    const saved = JSON.parse(init.body);
+    assert.deepEqual([saved.text, saved.mtime, saved.revision], ["mine",15,"other"]);
+    return response({mtime:16,revision:"mine"});
+  });
   await f.save(); assert.equal(f.state().dirty, false);
+});
+
+test("Markdown rejects a receipt missing the revision and never reports pending edits as saved", async t => {
+  const f = await markdownFixture(t, () => response({text:"initial",mtime:12,revision:"initial"}));
+  f.edit("mine");
+  f.setWriter(() => response({mtime:14}));
+  assert.equal(await f.save(), false);
+  assert.equal(f.state().dirty, true);
+  assert.equal(f.state().diskMtime, 12);
+  let resolve;
+  f.setWriter(() => new Promise(r => {resolve = r;}));
+  const saving = f.save();
+  assert.equal(f.win.document.getElementById("state").dataset.state, "dirty");
+  f.edit("mine 2");
+  resolve(response({mtime:15, revision:"mine"}));
+  assert.equal(await saving, false);
+  assert.equal(f.text(), "mine 2");
+  assert.equal(f.state().dirty, true);
+});
+
+test("Markdown uses cheap stats at rest and does not poll a hidden tab", async t => {
+  const f = await markdownFixture(t);
+  f.setReader(() => response({mtime:12}));
+  await f.poll();
+  assert.deepEqual(f.requests.map(r => r.url), ["/code?path=test.md", "/statfile?path=test.md"]);
+  Object.defineProperty(f.win.document, "visibilityState", {value:"hidden"});
+  await f.poll();
+  assert.equal(f.requests.length, 2);
 });
 
 test("Markdown rejected initial load exposes a retry, then mounts successfully", async t => {
@@ -92,7 +128,7 @@ test("Markdown rejected initial load exposes a retry, then mounts successfully",
 test("Markdown refresh cannot replace text edited while the external read was pending", async t => {
   const f = await markdownFixture(t);
   let resolve;
-  f.setReader((url) => url.includes("statonly") ? response({mtime:15}) : new Promise(r => {resolve = r;}));
+  f.setReader((url) => url.startsWith("/statfile?") ? response({mtime:15}) : new Promise(r => {resolve = r;}));
   const refresh = f.poll(); await tick();
   f.edit("local edit"); resolve(response({text:"external",mtime:15})); await refresh;
   assert.equal(f.text(), "local edit"); assert.equal(f.state().dirty, true);
@@ -147,7 +183,7 @@ test("attachment manual retries can retain an explicit insertion identity", asyn
 test("Markdown rejects an old external read after a newer local save completed", async t => {
   const f = await markdownFixture(t);
   let resolve;
-  f.setReader((url) => url.includes("statonly") ? response({mtime:15}) : new Promise(r => {resolve = r;}));
+  f.setReader((url) => url.startsWith("/statfile?") ? response({mtime:15}) : new Promise(r => {resolve = r;}));
   const refresh = f.poll(); await tick();
   f.edit("new local saved"); f.setWriter(() => response({mtime:16})); await f.save();
   resolve(response({text:"old external",mtime:15})); await refresh;

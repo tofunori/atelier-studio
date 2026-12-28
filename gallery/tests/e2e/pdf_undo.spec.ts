@@ -78,6 +78,7 @@ test('highlight, colour, delete: each undone by the keyboard, done again, and wr
 });
 
 test('after a deletion the foot offers to undo it for six seconds', async ({page}) => {
+  await page.clock.install();
   const {reader, frame, offer} = await openPdf(page, [hl('a'), hl('b')]);
   await expect(offer).toBeHidden();
   await frame.evaluate(() => removeAnnot(PDF_ANNOTS[0]));
@@ -89,10 +90,16 @@ test('after a deletion the foot offers to undo it for six seconds', async ({page
   await expect(offer).toBeHidden();
   await expect(reader.locator('.pdfhl')).toHaveCount(2);
 
+  // Mesurer les six secondes dans la fenêtre du lecteur. La sauvegarde et
+  // les aller-retours avec Playwright peuvent prendre plus de 800 ms en CI.
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 60_000));
   await frame.evaluate(() => removeAnnot(PDF_ANNOTS[1]));
   await expect(offer).toBeVisible();
-  await page.waitForTimeout(5200); await expect(offer).toBeVisible();
-  await expect(offer).toBeHidden({timeout: 2000});
+  await page.clock.fastForward(5999);
+  await expect(offer).toBeVisible();
+  await page.clock.fastForward(1);
+  await expect(offer).toBeHidden();
+  await page.clock.resume();
   await reader.locator('.pdf-foot').click({position: {x: 300, y: 10}});
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(ids).toBe('a b');

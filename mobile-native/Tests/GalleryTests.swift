@@ -3,6 +3,21 @@ import PDFKit
 import UIKit
 @testable import AtelierUI
 
+/// Chaque révision a son propre contexte de dessin. Vérifier l'entrée avant
+/// d'attribuer un échec de lecture à la libération du document précédent.
+@MainActor private func readerFixture(pages: Int, file: StaticString = #filePath, line: UInt = #line) throws -> Data {
+    let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData { context in
+        for number in 1...pages {
+            context.beginPage()
+            ("Page \(number) sur \(pages)" as NSString).draw(at: CGPoint(x: 50, y: 80), withAttributes: [.font: UIFont.systemFont(ofSize: 16)])
+        }
+    }
+    let pdf = try XCTUnwrap(PDFDocument(data: bytes), file: file, line: line)
+    XCTAssertFalse(pdf.isLocked, file: file, line: line)
+    XCTAssertEqual(pdf.pageCount, pages, file: file, line: line)
+    return bytes
+}
+
 final class GalleryTests: XCTestCase {
     @MainActor func testFavoriteMutationSurvivesAnOlderRefreshResponse() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -219,6 +234,33 @@ final class GalleryTests: XCTestCase {
         XCTAssertTrue(model.pdfDocument === document)
         XCTAssertEqual(model.pdfDocument?.page(at: 0)?.annotations.count, count)
     }
+    @MainActor func testLocalChatMarksReappearOnceAfterPDFReleaseAndStayOffAnotherRevision() throws {
+        let model = WorkspaceModel()
+        model.pdfAnnotations = PDFAnnotations(directory: nil)
+        let item = GalleryArtifact(name: "article.pdf")
+        let data = try readerFixture(pages: 1)
+        let note = "Vérifier les résultats"
+        weak var previous: PDFDocument?
+        try autoreleasepool {
+            try model.openArtifact(item, data: data)
+            let passage = DocumentPassage(documentID: item.id, fileName: item.name, location: "page 1", text: "texte",
+                regions: [.init(pageIndex: 0, bounds: CGRect(x: 10, y: 30, width: 40, height: 12))])
+            let draft = AnnotationDraft(passage: passage)
+            draft.note = note
+            XCTAssertTrue(model.sendAnnotation(draft))
+            previous = model.pdfDocument
+            try model.openArtifact(GalleryArtifact(name: "texte.tex"), data: Data("Texte".utf8))
+        }
+        XCTAssertNil(previous)
+        try model.openArtifact(item, data: data)
+        try model.openArtifact(item, data: data)
+        let page = try XCTUnwrap(model.pdfDocument?.page(at: 0))
+        XCTAssertEqual(page.annotations.filter { $0.contents == note }.count, 1)
+        try model.openArtifact(item, data: readerFixture(pages: 2))
+        XCTAssertEqual(model.pdfDocument?.pageCount, 2)
+        let changed = try XCTUnwrap(model.pdfDocument?.page(at: 0))
+        XCTAssertFalse(changed.annotations.contains { $0.contents == note })
+    }
     @MainActor func testOpeningImageClearsPDFAndSelection() throws {
         let model = WorkspaceModel()
         let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { ctx in
@@ -236,6 +278,64 @@ final class GalleryTests: XCTestCase {
         let previous = model.pdfDocument
         XCTAssertThrowsError(try model.openArtifact(GalleryArtifact(name: "bad.pdf"), data: Data("bad".utf8)))
         XCTAssertTrue(model.pdfDocument === previous)
+    }
+
+    @MainActor func testRejectedImportsNeverAccumulateInGallery() throws {
+        let model = WorkspaceModel()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        try Data("invalid".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = try readerFixture(pages: 2)
+        try model.openArtifact(GalleryArtifact(name: "original.pdf"), data: bytes)
+        let previous = model.pdfDocument, id = model.documentID
+        let count = model.gallery.localItems.count
+        for _ in 0..<10 { XCTAssertThrowsError(try model.importDocument(at: url)) }
+        XCTAssertEqual(model.gallery.localItems.count, count)
+        XCTAssertTrue(model.pdfDocument === previous)
+        XCTAssertEqual(model.documentID, id)
+        try bytes.write(to: url)
+        try model.importDocument(at: url)
+        XCTAssertEqual(model.gallery.localItems.count, count + 1)
+        XCTAssertEqual(model.gallery.localItems.last?.id, model.documentID)
+        XCTAssertEqual(model.pdfDocument?.pageCount, 2)
+    }
+
+    @MainActor func testGalleryOnlyAddsAttachmentsAcceptedByChat() throws {
+        let model = WorkspaceModel()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        let bytes = try readerFixture(pages: 1)
+        try bytes.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let id = model.documentID
+        for _ in 0..<7 {
+            model.importToChat = true
+            try model.importDocument(at: url)
+            XCTAssertFalse(model.importToChat)
+        }
+        XCTAssertEqual(model.chat.attachments.count, 6)
+        XCTAssertEqual(model.gallery.localItems.map(\.id), model.chat.attachments.map(\.id))
+        XCTAssertEqual(model.chat.attachments.first?.data, bytes)
+        XCTAssertEqual(model.documentID, id)
+    }
+
+    @MainActor func testLargeLocalPDFKeepsPrivateBytesAndLeavesNoTemporaryFiles() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let url = root.appendingPathComponent("paper.PDF")
+        let original = Data(repeating: 42, count: 2 * 1024 * 1024)
+        try original.write(to: url)
+        let first = try GalleryModel.importBytes(at: url, temporaryDirectory: root)
+        // An unavailable temporary directory must leave the input untouched.
+        let fallback = try GalleryModel.importBytes(at: url, temporaryDirectory: url)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root.path), ["paper.PDF"])
+        let provider = try FileHandle(forWritingTo: url)
+        try provider.write(contentsOf: Data(repeating: 7, count: original.count))
+        try provider.close()
+        try files.removeItem(at: url)
+        XCTAssertEqual(first, original)
+        XCTAssertEqual(fallback, original)
     }
 }
 
@@ -275,6 +375,397 @@ final class AuditDelayedProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class PDFReadingTests: XCTestCase {
+    @MainActor func testFiftyPageChangesAndClosingOnlyUpdateTheReadingPosition() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let workspace = WorkspaceModel()
+        workspace.documentResumeStore = DocumentResumeStore(directory: folder)
+        let bytes = try readerFixture(pages: 2)
+        let item = GalleryArtifact(name: "article.pdf", data: bytes)
+        try workspace.openArtifact(item, data: bytes)
+        await workspace.flushDocumentResume()
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let payload = try XCTUnwrap(files.first { $0.pathExtension == "bin" })
+        let stamp = Date(timeIntervalSince1970: 1_500_000_000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: payload.path)
+        for index in 0..<50 {
+            workspace.pdfPage = index % 2
+            workspace.readingOffsets[item.id] = Double(index)
+            await workspace.flushDocumentResume()
+        }
+        workspace.documentMode = .reading
+        workspace.switchWorkSurface(.gallery)
+        await workspace.flushDocumentResume()
+        XCTAssertNil(workspace.documentError)
+        XCTAssertNil(workspace.pdfDocument)
+        let header = try Data(contentsOf: folder.appendingPathComponent("document.json"))
+        XCTAssertLessThan(header.count, 2048)
+        let attributes = try FileManager.default.attributesOfItem(atPath: payload.path)
+        XCTAssertEqual(attributes[.modificationDate] as? Date, stamp)
+        XCTAssertEqual(try Data(contentsOf: payload), bytes)
+        let copied = try await DocumentResumeStore(directory: folder).load()
+        let restored = try XCTUnwrap(copied)
+        XCTAssertEqual(restored.bytes, bytes)
+        XCTAssertEqual(restored.artifact.data, bytes)
+        XCTAssertEqual(restored.page, 1)
+        XCTAssertEqual(restored.readingOffset, 49)
+        XCTAssertEqual(restored.mode, WorkspaceModel.DocumentMode.reading.rawValue)
+        XCTAssertFalse(restored.visible)
+        workspace.switchWorkSurface(.document)
+        await workspace.flushDocumentResume()
+        let restarted = WorkspaceModel()
+        restarted.documentResumeStore = DocumentResumeStore(directory: folder)
+        let visible = await restarted.restoreDocument()
+        XCTAssertTrue(visible)
+        restarted.switchWorkSurface(.gallery)
+        await restarted.flushDocumentResume()
+        XCTAssertNil(restarted.documentError)
+        let afterReopen = try FileManager.default.attributesOfItem(atPath: payload.path)
+        XCTAssertEqual(afterReopen[.modificationDate] as? Date, stamp)
+        let latest = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(latest?.page, 1)
+        XCTAssertEqual(latest?.visible, false)
+    }
+
+    @MainActor func testReaderResumePublishesOnlyTheLatestPositionAndRepairsAnInterruptedSave() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: folder) }
+        let store = DocumentResumeStore(directory: folder)
+        let active = folder.appendingPathComponent("reader-a.bin")
+        let spare = folder.appendingPathComponent("reader-b.bin")
+        let manifest = folder.appendingPathComponent("document.json")
+        let bytes = Data(repeating: 1, count: 4096)
+        var snapshot = DocumentResumeSnapshot(artifact: GalleryArtifact(name: "image.png"), bytes: bytes,
+            source: nil, originalSource: nil, page: 0, readingOffset: 10, mode: "image", article: nil, visible: false)
+        try await store.save(snapshot, sequence: 2)
+        snapshot.visible = true
+        snapshot.bytes = Data(repeating: 2, count: bytes.count)
+        try await store.save(snapshot, sequence: 1)
+        // Simulate termination after writing B but before publishing its header.
+        try snapshot.bytes.write(to: spare)
+        let restarted = DocumentResumeStore(directory: folder)
+        let intact = try await restarted.load()
+        XCTAssertEqual(intact?.visible, false)
+        XCTAssertEqual(intact?.bytes, bytes)
+        snapshot.artifact = GalleryArtifact(name: "notes.tex")
+        snapshot.source = "Texte non enregistré"
+        snapshot.bytes = Data("Texte".utf8)
+        try await restarted.save(snapshot)
+        XCTAssertFalse(manager.fileExists(atPath: active.path))
+        XCTAssertFalse(manager.fileExists(atPath: spare.path))
+
+        try Data("{".utf8).write(to: manifest)
+        let repairing = DocumentResumeStore(directory: folder)
+        do {
+            _ = try await repairing.load()
+            XCTFail("The damaged manifest must be reported")
+        } catch is DecodingError {}
+        try await repairing.save(snapshot)
+        let draft = try await repairing.load()
+        XCTAssertEqual(draft?.source, snapshot.source)
+        try Data("{".utf8).write(to: manifest)
+        snapshot.artifact = GalleryArtifact(name: "article.pdf")
+        snapshot.source = nil
+        snapshot.bytes = bytes
+        try await DocumentResumeStore(directory: folder).save(snapshot)
+        let recovered = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(recovered?.bytes, bytes)
+    }
+
+    @MainActor func testReaderResumeSurvivesFailedPublicationAndRejectsDamagedBytes() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DocumentResumeStore(directory: folder)
+        let first = Data(repeating: 42, count: 65536)
+        let next = Data(repeating: 43, count: first.count)
+        var snapshot = DocumentResumeSnapshot(artifact: GalleryArtifact(name: "article.pdf"), bytes: first,
+            source: nil, originalSource: nil, page: 1, readingOffset: 40, mode: "pdf", article: nil, visible: false)
+        try await store.save(snapshot)
+        let other = folder.appendingPathComponent("other.bin")
+        try first.write(to: other)
+        snapshot.bytes = next
+        snapshot.readingOffset = .nan
+        do {
+            try await store.save(snapshot)
+            XCTFail("A non-finite offset cannot be saved")
+        } catch is EncodingError {}
+        let intact = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(intact?.bytes, first)
+        XCTAssertEqual(intact?.readingOffset, 40)
+        snapshot.readingOffset = 80
+        let manifest = folder.appendingPathComponent("document.json")
+        let backup = folder.appendingPathComponent("saved.json")
+        let occupied = folder.appendingPathComponent("reader-b.bin")
+        // Fail publication after writing B. Cleanup must touch neither A
+        // nor any unrelated contents at the manifest location.
+        try FileManager.default.moveItem(at: manifest, to: backup)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        try first.write(to: manifest.appendingPathComponent("unrelated"))
+        do {
+            try await store.save(snapshot)
+            XCTFail("Writing a header over a directory must fail")
+        } catch is CocoaError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: occupied.path))
+        XCTAssertEqual(try Data(contentsOf: manifest.appendingPathComponent("unrelated")), first)
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.moveItem(at: backup, to: manifest)
+        let afterHeaderFailure = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(afterHeaderFailure?.bytes, first)
+        // The second payload cannot be written. A failed replacement must
+        // leave the first pair readable, even for a brand new store.
+        try FileManager.default.createDirectory(at: occupied, withIntermediateDirectories: false)
+        try first.write(to: occupied.appendingPathComponent("unrelated"))
+        do {
+            try await DocumentResumeStore(directory: folder).save(snapshot)
+            XCTFail("Writing a PDF over a directory must fail")
+        } catch is CocoaError {}
+        let afterFailure = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(afterFailure?.bytes, first)
+        XCTAssertEqual(afterFailure?.readingOffset, 40)
+        XCTAssertEqual(try Data(contentsOf: occupied.appendingPathComponent("unrelated")), first)
+        try FileManager.default.removeItem(at: occupied)
+        try await store.save(snapshot)
+        let changed = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(changed?.artifact.id, snapshot.artifact.id)
+        XCTAssertNil(changed?.artifact.data)
+        XCTAssertEqual(changed?.bytes, next)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let readers = files.filter { $0.lastPathComponent.hasPrefix("reader-") }
+        XCTAssertEqual(readers.count, 1)
+        let payload = try XCTUnwrap(readers.first)
+        for damaged in [first, Data(next.prefix(11)), nil] as [Data?] {
+            if let damaged { try damaged.write(to: payload, options: .atomic) }
+            else { try FileManager.default.removeItem(at: payload) }
+            do {
+                _ = try await DocumentResumeStore(directory: folder).load()
+                XCTFail("Missing, truncated or substituted content must not be silently restored")
+            } catch is CocoaError {}
+        }
+        try await store.save(snapshot)
+        snapshot.artifact = GalleryArtifact(name: "notes.tex")
+        snapshot.bytes = Data("Original".utf8)
+        snapshot.source = "Brouillon"
+        snapshot.originalSource = "Original"
+        try await store.save(snapshot)
+        let source = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(source?.source, "Brouillon")
+        XCTAssertEqual(source?.originalSource, "Original")
+        XCTAssertEqual(try Data(contentsOf: other), first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: payload.path))
+    }
+
+    @MainActor func testEarlierInlinePDFCanResumeAndMigrateWithoutLosingTheAttachment() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let data = try readerFixture(pages: 2)
+        let item = GalleryArtifact(name: "v1.pdf", data: data)
+        let old = DocumentResumeSnapshot(artifact: item, bytes: data, source: nil, originalSource: nil,
+            page: 1, readingOffset: 13, mode: "pdf", article: nil, visible: false)
+        try JSONEncoder().encode(old).write(to: folder.appendingPathComponent("document.json"))
+        let workspace = WorkspaceModel()
+        workspace.documentResumeStore = DocumentResumeStore(directory: folder)
+        let visible = await workspace.restoreDocument()
+        XCTAssertFalse(visible)
+        XCTAssertNil(workspace.pdfDocument)
+        workspace.switchWorkSurface(.document)
+        XCTAssertEqual(workspace.pdfPage, 1)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+        await workspace.flushDocumentResume()
+        let migrated = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(migrated?.artifact.data, data)
+        XCTAssertEqual(migrated?.bytes, data)
+        XCTAssertEqual(migrated?.visible, true)
+    }
+
+    @MainActor func testReflowCacheFollowsTheReaderRatherThanTheNavigationStack() async throws {
+        let workspace = WorkspaceModel()
+        let item = GalleryArtifact(name: "lecture.pdf")
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData {
+            $0.beginPage()
+            ("Lecture de la première page" as NSString).draw(at: CGPoint(x: 12, y: 50), withAttributes: nil)
+            $0.beginPage()
+        }
+        try workspace.openArtifact(item, data: bytes)
+        workspace.documentMode = .reading
+        workspace.pdfPage = 1
+        weak var first: PDFReadingModel? = workspace.pdfReading
+        await workspace.pdfReading.load(page: 0, documentID: item.id, bytes: bytes, fingerprint: workspace.pdfFingerprint)
+        XCTAssertNotNil(workspace.pdfReading.pages[0])
+        workspace.switchWorkSurface(.chat)
+        workspace.switchWorkSurface(.document)
+        XCTAssertTrue(workspace.pdfReading === first)
+        workspace.returnToDocumentList()
+        XCTAssertNil(first)
+        XCTAssertTrue(workspace.pdfReading.pages.isEmpty)
+        workspace.switchWorkSurface(.document)
+        XCTAssertEqual(workspace.pdfPage, 1)
+        XCTAssertEqual(workspace.documentMode, .reading)
+        XCTAssertTrue(workspace.pdfReading.pages.isEmpty)
+        await workspace.pdfReading.load(page: 1, documentID: item.id, bytes: bytes, fingerprint: workspace.pdfFingerprint)
+        XCTAssertNotNil(workspace.pdfReading.pages[1])
+        let view = PDFView(frame: .zero)
+        let coordinator = NativePDFView.Coordinator(workspace: workspace)
+        view.document = workspace.pdfDocument
+        coordinator.observe(view)
+        NativePDFView.dismantleUIView(view, coordinator: coordinator)
+        XCTAssertNil(view.document)
+        XCTAssertNotNil(workspace.pdfDocument)
+    }
+
+    @MainActor func testHiddenResumeDefersDecodingUntilTheBookmarkIsOpened() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DocumentResumeStore(directory: folder)
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData {
+            $0.beginPage(); $0.beginPage()
+        }
+        let file = GalleryArtifact(name: "a.pdf")
+        let article = LibraryArticle(key: "ARTICLE1", title: "A", creators: "", year: "", publication: "",
+                                     hasPdf: true, pdfKey: "PDF00001", pdfFile: "a.pdf")
+        var snapshot = DocumentResumeSnapshot(artifact: file, bytes: bytes, source: nil, originalSource: nil,
+            page: 99, readingOffset: 22, mode: WorkspaceModel.DocumentMode.reading.rawValue, article: article, visible: false)
+        try await store.save(snapshot)
+        let workspace = WorkspaceModel()
+        workspace.documentResumeStore = store
+        let visible = await workspace.restoreDocument()
+        XCTAssertFalse(visible)
+        XCTAssertNil(workspace.pdfDocument)
+        XCTAssertNil(workspace.viewedArtifact)
+        workspace.switchWorkSurface(.articles)
+        XCTAssertEqual(workspace.documentID, file.id)
+        XCTAssertEqual(workspace.currentArticle?.key, "ARTICLE1")
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+        XCTAssertEqual(workspace.pdfPage, 1)
+        XCTAssertEqual(workspace.readingOffsets[file.id], 22)
+        XCTAssertEqual(workspace.documentMode, .reading)
+
+        snapshot.visible = true
+        try await store.save(snapshot)
+        let active = WorkspaceModel()
+        active.documentResumeStore = store
+        let reopened = await active.restoreDocument()
+        XCTAssertTrue(reopened)
+        XCTAssertEqual(active.pdfDocument?.pageCount, 2)
+        XCTAssertEqual(active.pdfPage, 1)
+
+        snapshot.visible = false
+        snapshot.article = nil
+        snapshot.artifact = GalleryArtifact(name: "figure.png")
+        snapshot.bytes = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 10)).image {
+            $0.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        }.pngData())
+        try await store.save(snapshot)
+        let gallery = WorkspaceModel()
+        gallery.documentResumeStore = store
+        let resumed = await gallery.restoreDocument()
+        XCTAssertFalse(resumed)
+        XCTAssertNil(gallery.image)
+        gallery.switchWorkSurface(.document)
+        XCTAssertNotNil(gallery.image)
+    }
+
+    @MainActor func testListReleasesThePDFAndRestoresOnlyTheSameVersion() throws {
+        let workspace = WorkspaceModel()
+        workspace.pdfAnnotations = PDFAnnotations(directory: nil)
+        let file = GalleryArtifact(name: "article.pdf", fileID: "a", projectID: "glaciers")
+        let bytes = try readerFixture(pages: 3)
+        weak var closed: PDFDocument?
+        try autoreleasepool {
+            try workspace.openArtifact(file, data: bytes)
+            workspace.documentOrigin = .articles
+            workspace.pdfPage = 2
+            workspace.documentMode = .reading
+            closed = workspace.pdfDocument
+            XCTAssertNotNil(closed)
+            workspace.switchWorkSurface(.chat)
+            workspace.switchWorkSurface(.articles)
+            XCTAssertTrue(workspace.pdfDocument === closed)
+            workspace.returnToDocumentList()
+            XCTAssertEqual(workspace.surface, .articles)
+            XCTAssertNil(workspace.pdfDocument)
+        }
+        XCTAssertNil(closed)
+        workspace.switchWorkSurface(.articles)
+        XCTAssertEqual(workspace.documentID, file.id)
+        XCTAssertEqual(workspace.documentOrigin, .articles)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 3)
+        XCTAssertEqual(workspace.pdfPage, 2)
+        XCTAssertEqual(workspace.documentMode, .reading)
+        let changed = try readerFixture(pages: 1)
+        try workspace.openArtifact(file, data: changed)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 1)
+        XCTAssertEqual(workspace.pdfPage, 0)
+        XCTAssertEqual(workspace.documentMode, .pdf)
+    }
+
+    @MainActor func testGalleryShortcutReleasesTheReaderEvenWhenReturningFromChat() throws {
+        let workspace = WorkspaceModel()
+        let item = GalleryArtifact(name: "article.pdf")
+        let bytes = try readerFixture(pages: 2)
+        for viaChat in [false, true] {
+            weak var document: PDFDocument?
+            weak var reading: PDFReadingModel?
+            try autoreleasepool {
+                try workspace.openArtifact(item, data: bytes)
+                workspace.pdfPage = 1
+                workspace.documentMode = .reading
+                document = workspace.pdfDocument
+                reading = workspace.pdfReading
+                XCTAssertNotNil(document)
+                if viaChat {
+                    workspace.switchWorkSurface(.chat)
+                    XCTAssertTrue(workspace.pdfDocument === document)
+                }
+                workspace.switchWorkSurface(.gallery)
+                XCTAssertEqual(workspace.surface, .gallery)
+                XCTAssertNil(workspace.pdfDocument)
+            }
+            XCTAssertNil(document)
+            XCTAssertNil(reading)
+            workspace.switchWorkSurface(.document)
+            XCTAssertEqual(workspace.documentID, item.id)
+            XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+            XCTAssertEqual(workspace.pdfPage, 1)
+            XCTAssertEqual(workspace.documentMode, .reading)
+        }
+    }
+
+    @MainActor func testDocumentHistoryRetainsNeitherPDFKitPagesNorDecodedFigures() throws {
+        let workspace = WorkspaceModel()
+        workspace.pdfAnnotations = PDFAnnotations(directory: nil)
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData {
+            $0.beginPage(); $0.beginPage()
+        }
+        let figure = GalleryArtifact(name: "photo.png")
+        let png = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 10)).image {
+            $0.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        }.pngData())
+        let article = GalleryArtifact(name: "archive.pdf")
+        weak var previous: PDFDocument?
+        weak var image: UIImage?
+        try autoreleasepool {
+            try workspace.openArtifact(article, data: bytes)
+            workspace.pdfPage = 1
+            previous = workspace.pdfDocument
+            XCTAssertNotNil(previous)
+            try workspace.openArtifact(figure, data: png)
+            image = workspace.image
+            XCTAssertNotNil(image)
+            workspace.navigate(to: .gallery)
+        }
+        XCTAssertNil(previous)
+        XCTAssertNil(image)
+        workspace.navigate(to: .gallery)
+        XCTAssertNotNil(workspace.image)
+        XCTAssertEqual(workspace.imageName, figure.name)
+        try workspace.openArtifact(article, data: bytes)
+        XCTAssertNil(workspace.image)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+        XCTAssertEqual(workspace.pdfPage, 1)
+    }
+
     @MainActor func testUniqueTopTextStaysInBodyAndRepeatedHeaderRemainsAvailable() async throws {
         let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData { context in
             for index in 0..<3 {

@@ -97,6 +97,21 @@ export const EXCERPTS = 50;
 
 type SearchResult = { rows: Row[]; count: number };
 
+/** Le serveur rend au plus 500 extraits par groupe. Aucun index de la
+ * bibliothèque entière à chaque frappe, surtout avant la première réponse. */
+export function searchIndex(items: readonly LibraryItem[], found: Found | null): ReadonlyMap<number, LibraryItem> {
+  const scope = new Map<number, LibraryItem>();
+  if (!found || (!found.text.length && !found.annotations.length)) return scope;
+  const needed = new Set<number>();
+  for (const hit of found.annotations) needed.add(hit.id);
+  for (const hit of found.text) needed.add(hit.id);
+  for (const item of items) {
+    if (needed.has(item.id)) scope.set(item.id, item);
+    if (scope.size === needed.size) break;
+  }
+  return scope;
+}
+
 /** `references` : trouvées en mémoire. `scope` : les articles où l'on cherche. */
 export function searchRows(
   references: readonly LibraryItem[],
@@ -113,7 +128,10 @@ export function searchRows(
   const annotated = whole && found ? Math.max(found.annotationsTotal, annotations.length) : annotations.length;
   const texts = whole && found ? Math.max(found.textTotal, text.length) : text.length;
   if (references.length) {
-    rows.push({ kind: "heading", key: "references", label: s.references, count: references.length }, ...references.map((item) => row(item)));
+    rows.push({ kind: "heading", key: "references", label: s.references, count: references.length });
+    // La bibliothèque, contrairement aux extraits, peut dépasser la limite
+    // d'arguments d'un appel JavaScript dès la première lettre.
+    for (const item of references) rows.push(row(item));
   }
   if (annotations.length) {
     rows.push(

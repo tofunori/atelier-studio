@@ -6,6 +6,8 @@ export type SequenceCursor = {
   lastSequence: number;
   /** eventIds already applied (idempotence). */
   seenEventIds: Set<string>;
+  /** Accepted beyond a gap, waiting for its contiguous prefix. */
+  pendingSequences?: Set<number>;
 };
 
 export function emptyCursor(): SequenceCursor {
@@ -92,40 +94,27 @@ export function applyEventBatch(
 
   withSeq.sort((a, b) => a.seq - b.seq || 0);
 
-  const gaps = detectSequenceGaps(
-    withSeq.map((x) => x.ev),
-    cursor.lastSequence,
-  );
-
-  const outOfOrder: WireAgentEvent[] = [];
-  for (const { ev, seq } of withSeq) {
-    if (seq > cursor.lastSequence + 1 && gaps.length > 0) {
-      outOfOrder.push(ev);
-    }
-  }
-
-  const applied = [...withSeq.map((x) => x.ev), ...withoutSeq];
+  // This helper models a dense feed. Durable journal cursors also require
+  // identity/epoch checks and may skip numbers used by ephemeral events.
+  const pending = new Set(cursor.pendingSequences);
   let lastSequence = cursor.lastSequence;
-  // Advance lastSequence only for contiguous prefix from lastSequence+1
+  let high = lastSequence;
   for (const { seq } of withSeq) {
-    if (seq === lastSequence + 1) lastSequence = seq;
-    else if (seq <= lastSequence) {
-      // already covered / duplicate sequence different id — still keep event
-      // but do not move cursor backward
-    } else {
-      // gap: stop contiguous advance; higher seq may still be in applied
-      break;
+    if (Number.isSafeInteger(seq) && seq > lastSequence) {
+      pending.add(seq);
+      high = Math.max(high, seq);
     }
   }
-  // If no gaps, take max
-  if (gaps.length === 0 && withSeq.length) {
-    lastSequence = Math.max(lastSequence, withSeq[withSeq.length - 1].seq);
-  } else if (gaps.length > 0) {
-    // contiguous advance already stopped; lastSequence is end of contiguous prefix
+  while (pending.delete(lastSequence + 1)) lastSequence++;
+  const gaps: number[] = [];
+  for (const seq of pending) high = Math.max(high, seq);
+  for (let seq = lastSequence + 1; seq < high; seq++) {
+    if (!pending.has(seq)) gaps.push(seq);
   }
-
+  const outOfOrder = withSeq.filter(({ seq }) => seq > lastSequence).map(({ ev }) => ev);
+  const applied = [...withSeq.map((x) => x.ev), ...withoutSeq];
   return {
-    cursor: { lastSequence, seenEventIds: seen },
+    cursor: { lastSequence, seenEventIds: seen, pendingSequences: pending },
     applied,
     duplicates,
     gaps,

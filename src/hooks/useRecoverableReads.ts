@@ -2,7 +2,7 @@ import { useRef } from "react";
 import type { MutableRefObject } from "react";
 import type { AgentEvent } from "../lib/ws";
 
-export type HistoryCursor = { epoch: string; sequence: number; eventId?: string };
+export type HistoryCursor = { epoch: string; sequence: number; eventId: string };
 type HistoryRequestBoundary = { threadId: string; keys: Set<string> };
 export type RecoverableReadType =
   | "getHistory"
@@ -93,7 +93,11 @@ export function useRecoverableReads(
     const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
     if (requestId) {
       const key = recoverableReadsByRequestIdRef.current.get(requestId);
-      if (key) return recoverableReadsRef.current.get(key);
+      if (key) {
+        const entry = recoverableReadsRef.current.get(key);
+        if (entry?.requestType === "getHistory" && msg.threadId && entry.threadId !== msg.threadId) return undefined;
+        return entry;
+      }
       // An explicit id is a promise about one read. Never attach a late or
       // unknown response/error to another in-flight chat/project request.
       return undefined;
@@ -105,7 +109,8 @@ export function useRecoverableReads(
       .filter((entry) => !msg.threadId || entry.threadId === msg.threadId)
       .filter((entry) => !msg.projectRoot || entry.projectRoot === msg.projectRoot)
       .filter((entry) => !msg.provider || entry.provider === msg.provider);
-    return candidates[candidates.length - 1];
+    // Legacy history responses consume the oldest matching boundary.
+    return requestType === "getHistory" ? candidates[0] : candidates[candidates.length - 1];
   }
 
   function recoverableReadScopeIsActive(entry: RecoverableRead): boolean {
@@ -216,7 +221,10 @@ export function useRecoverableReads(
     // requestId, while bounding the per-thread refs across a long session.
     while (order.length > 16) {
       const expired = order.shift();
-      if (expired) historyRequestBoundariesRef.current.delete(expired);
+      if (!expired) continue;
+      historyRequestBoundariesRef.current.delete(expired);
+      const expiredKey = recoverableReadsByRequestIdRef.current.get(expired);
+      if (expiredKey) forgetRecoverableRead(expiredKey);
     }
     historyRequestOrderRef.current.set(threadId, order);
     try {

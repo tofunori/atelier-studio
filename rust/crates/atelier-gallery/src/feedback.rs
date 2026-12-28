@@ -40,7 +40,8 @@ mod send;
 mod sent;
 mod start;
 
-use desk::{Desk, NOTES, ROUNDS, Refusal};
+pub(crate) use desk::ROUNDS;
+use desk::{Desk, NOTES, Refusal};
 use round::{Against, Ask, Part, Received, part_of};
 
 /// Valeur de `by` des notes du relecteur.
@@ -419,7 +420,7 @@ fn ordered(store: &Map<String, Value>, root_key: &str) -> Vec<(String, Value)> {
     out.into_iter().map(|((_, path, ..), note)| (path.to_string(), note.clone())).collect()
 }
 
-fn is_reviewer(note: &Value) -> bool {
+pub(crate) fn is_reviewer(note: &Value) -> bool {
     note["by"] == REVIEWER_BY
 }
 

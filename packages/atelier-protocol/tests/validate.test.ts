@@ -173,3 +173,15 @@ describe("review wire (plan 080 A2)", () => {
     expect(result.status).toBe("running");
   });
 });
+
+it("accepts complete durable cursors and rejects partial or fractional positions", () => {
+  const historyCursor = { epoch: "abc", sequence: 3, eventId: "e3" };
+  const base = { type: "getHistory", threadId: "t" };
+  const parsed = validateGetHistory({ ...base, historyCursor });
+  expect(parsed.ok && parsed.value.historyCursor).toEqual(historyCursor);
+  expect(validateGetHistory({ ...base, historyCursor: { sequence: 3 } }).ok).toBe(false);
+  expect(validateGetHistory({ ...base, afterSequence: 1.5 }).ok).toBe(false);
+  for (const patch of [{ eventId: " " }, {epoch: ""}, {sequence: 0}, {sequence: 2 ** 53}]) {
+    expect(validateGetHistory({ ...base, historyCursor: { ...historyCursor, ...patch } }).ok).toBe(false);
+  }
+});

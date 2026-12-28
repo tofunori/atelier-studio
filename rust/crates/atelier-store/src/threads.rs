@@ -223,6 +223,15 @@ impl ThreadStore {
     pub fn get(&self, id: &str) -> Option<&Thread> {
         self.storage.records.get(id)
     }
+    pub fn load_error(&self) -> Option<&str> {
+        self.storage.load_error.as_deref()
+    }
+    /// On a read failure an empty or partial snapshot is not authoritative.
+    pub fn retry_failed_load(&mut self) {
+        if self.load_error().is_some() {
+            *self = Self::open(self.storage.path.clone());
+        }
+    }
     fn refresh(&mut self) -> io::Result<()> {
         match self.storage.refresh() {
             Ok(false) => Ok(()),
@@ -231,6 +240,9 @@ impl ThreadStore {
                 // corrupt record is rejected. Never expose two different views
                 // through get() and the cached snapshot after such an error.
                 self.snapshot.take();
+                if let Err(error) = &result {
+                    self.storage.load_error = Some(error.to_string());
+                }
                 result.map(|_| ())
             }
         }
@@ -245,6 +257,31 @@ impl ThreadStore {
             .append(vec![RecordChange::Delete { id: id.into() }], None)?;
         self.snapshot.take();
         Ok(true)
+    }
+    /// A parent and its links belong to one catalog transaction. Never
+    /// transiently delete a child to clear its link.
+    pub fn delete_and_detach(&mut self, id: &str) -> io::Result<Option<Vec<String>>> {
+        let _lock = self.storage.lock()?;
+        self.refresh()?;
+        if !self.storage.records.contains_key(id) {
+            return Ok(None);
+        }
+        let mut changes = vec![RecordChange::Delete { id: id.into() }];
+        let mut detached = Vec::new();
+        for mut child in self.children_of(id) {
+            if child.id == id {
+                continue;
+            }
+            child.agent_link = None;
+            detached.push(child.id.clone());
+            changes.push(RecordChange::Put {
+                id: child.id.clone(),
+                value: child,
+            });
+        }
+        self.storage.append(changes, None)?;
+        self.snapshot.take();
+        Ok(Some(detached))
     }
     pub fn upsert(&mut self, patch: Value, preserve_updated_at: bool) -> Result<Thread, String> {
         self.upsert_durable(patch, preserve_updated_at)

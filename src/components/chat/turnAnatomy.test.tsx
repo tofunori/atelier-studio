@@ -1,6 +1,7 @@
 // Anatomie du tour : modèle Synara — un seul état actif, journal humain
 // dépliable et, une fois terminé, pli compact « Worked for… ».
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Profiler, StrictMode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null), isTauri: () => false }));
@@ -9,12 +10,18 @@ vi.mock("../../lib/localImage", () => ({
 }));
 
 import Chat from "../Chat";
+import { ActiveTurnTail, AssistantText, StreamingText } from "./turns";
+import { StreamHandoffs } from "./useSmoothedStream";
+import { ThreadEventStoreContext } from "../../hooks/useThreadEvents";
+import { createThreadEventStore } from "../../lib/threadEventStore";
+import { buildChatTurnViewModels } from "../../lib/chat/turnViewModel";
 import { DoneDiffToggle } from "./turnParts";
 import { isSummarizableTool, summarizeActivity } from "./toolPresentation";
 import { fmtClock } from "../../lib/duration";
 import { renderUi, resetTestState } from "../../test/render";
-import { events, FIXED_TS } from "../../test/fixtures";
+import { events, FIXED_TS, makeMeta } from "../../test/fixtures";
 import { setWs } from "../../lib/wsBus";
+import { resetKbSourcesForTests } from "../../lib/kbSources";
 import { setLanguage, t } from "../../lib/i18n";
 import { onOpenPicture } from "../../lib/pictures";
 import type { AgentEvent } from "../../lib/ws";
@@ -67,6 +74,39 @@ beforeEach(() => { resetTestState(); setLanguage("fr"); });
 afterEach(cleanup);
 
 describe("anatomie du tour — header d'activité", () => {
+  it("un catalogue lent est demandé une fois et seules les réponses qui le citent se mettent à jour", () => {
+    const send = vi.fn(), plain = vi.fn();
+    vi.stubGlobal("matchMedia", () => ({matches: true}));
+    setWs({readyState: 1, send} as unknown as WebSocket);
+    resetKbSourcesForTests();
+    const cited = (text: string) => <StreamingText working text={text} />;
+    const list = (title: string) => act(() => {
+      window.dispatchEvent(new CustomEvent("kb-sources", {detail: [{id: "dedede", title}]}));
+    });
+    try {
+      const simple = renderUi(<Profiler id="sans citation" onRender={plain}>{cited("Ordinaire")}</Profiler>);
+      const other = renderUi(cited("Autre [kb:dedede]"));
+      const live = renderUi(cited("Voir [kb:dedede]"));
+      for (let i = 0; i < 10; i++) live.rerender(cited(`Voir [kb:dedede] (${i})`));
+      expect(send.mock.calls.filter(([data]) => JSON.parse(data).type === "kbList")).toHaveLength(1);
+      plain.mockClear();
+      list("Albédo");
+      expect(live.container).toHaveTextContent("Albédo");
+      expect(other.container).toHaveTextContent("Albédo");
+      live.rerender(cited("Texte corrigé"));
+      list("Soleil");
+      expect(other.container).toHaveTextContent("Soleil");
+      expect(live.container).toHaveTextContent("Texte corrigé");
+      expect(simple.container).toHaveTextContent("Ordinaire");
+      expect(plain).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      setWs(null);
+      resetKbSourcesForTests();
+    }
+  });
+
   it.each(["Read", "web_search"])("conserve la sortie %s ouverte jusqu’à la fin du tour", async (name) => {
     const user = events.user("Inspecte.", FIXED_TS);
     const running = events.tool({ id: "stable", name, status: "inProgress", output: "résultat conservé", detail: "src/App.tsx" }) as Extract<AgentEvent, { kind: "tool_update" }>;
@@ -446,9 +486,148 @@ describe("anatomie du tour — header d'activité", () => {
       view.rerender(<Chat {...props} events={writing("La figure")} />);
       act(() => { vi.advanceTimersByTime(700); });
       expect(row()).toHaveClass("is-silent");
+      expect(row().querySelector(".tg-moving")).toBeNull();
+      expect(row().querySelector(".tg-still")).toBeTruthy();
       act(() => { vi.advanceTimersByTime(200); });
       expect(row()).not.toHaveClass("is-silent");
+      expect(row().querySelectorAll(".tg-layer")).toHaveLength(5);
+      expect(row().querySelectorAll(".tg-dot")).toHaveLength(15);
     } finally { vi.useRealTimers(); }
+  });
+
+  it("garde la composition du flux jusqu'au dernier mot, sans créer des animations invisibles après le relais", () => {
+    vi.useFakeTimers();
+    const start = "Une réponse **part", text = start + "ielle** avec une dernière phrase.";
+    const handoffs = new Map([["clé", start.length]]);
+    const view = renderUi(<StreamHandoffs.Provider value={handoffs}>
+      <AssistantText event={{kind: "text", text}} index={1} pinned={false} streamKey="clé"
+        onFork={vi.fn()} onTogglePin={vi.fn()} />
+    </StreamHandoffs.Provider>);
+    try {
+      const bubble = view.container.querySelector(".chat-md")!;
+      expect(bubble.hasAttribute("data-finishing")).toBe(true);
+      expect(bubble.querySelector("strong")?.textContent).toBe("part");
+      expect(bubble.querySelector(".sw")).toBeNull();
+      expect(view.container.querySelector(".is-streaming")).toBeNull();
+      expect(view.container.querySelector(".msg-foot-hold")).not.toBeNull();
+      act(() => vi.advanceTimersByTime(2000));
+      expect(bubble.hasAttribute("data-finishing")).toBe(false);
+      expect(bubble.textContent).toBe("Une réponse partielle avec une dernière phrase.");
+      expect(view.container.querySelector(".msg-foot-hold")).toBeNull();
+      expect(handoffs.size).toBe(0);
+    } finally {
+      view.unmount(); vi.useRealTimers();
+    }
+  });
+
+  it("deux réponses entrelacées gardent chacune leur texte quand la dernière se termine", () => {
+    vi.useFakeTimers();
+    const reading = (turnId: string, text: string): AgentEvent => ({
+      kind: "streaming", text, meta: makeMeta({turnId, threadId: "thread-A"}), ts: FIXED_TS,
+    });
+    const ask = events.user("Compare.", FIXED_TS);
+    const rows = [ask, reading("A", "Nord"), reading("B", "Sud")];
+    const store = createThreadEventStore({"thread-A": rows});
+    const chat = () => <StrictMode><ThreadEventStoreContext.Provider value={store}>
+      <Chat {...chatProps({ events: store.getCommitted("thread-A"), workingSince: FIXED_TS })} />
+    </ThreadEventStoreContext.Provider></StrictMode>;
+    const view = renderUi(chat());
+    const texts = () => [...view.container.querySelectorAll(".msg.is-streaming")].map(el => el.textContent);
+    const settle = () => act(() => { vi.advanceTimersByTime(1000); });
+    try {
+      settle();
+      expect(texts()).toEqual(["Nord", "Sud"]);
+      const a = reading("A", "Nord 1"), b = reading("B", "Sud 2");
+      act(() => store.update({"thread-A": [ask, a, b]}));
+      expect(store.getCommitted("thread-A")).toBe(rows);
+      settle();
+      expect(texts()).toEqual(["Nord 1", "Sud 2"]);
+      const last: AgentEvent[] = [ask, a, {kind: "text", text: "Sud final", ts: FIXED_TS, meta: b.meta}];
+      act(() => store.update({"thread-A": last}));
+      // L'abonnement précédent peut survivre jusqu'au prochain rendu de la liste.
+      settle();
+      expect(texts()).toEqual(["Nord 1", "Sud 2"]);
+      view.rerender(chat());
+      settle();
+      expect(texts()).toEqual(["Nord 1"]);
+      expect(view.container.textContent).toContain("Sud final");
+    } finally {
+      view.unmount(); vi.useRealTimers();
+    }
+  });
+
+  it("les arrivées ne rendent ni la bulle avant la frappe, ni le statut avant 800 ms de silence", () => {
+    vi.useFakeTimers();
+    const ask = events.user("Trace.", FIXED_TS);
+    const writing = (text: string): AgentEvent[] => [ask, { kind: "streaming", text, ts: FIXED_TS + 100 }];
+    const initial = "Un ";
+    const rows = writing(initial);
+    const store = createThreadEventStore({ fil: rows });
+    const bubble = vi.fn(), tail = vi.fn();
+    const handoffs = new Map<string, number>();
+    const renderTurn = (current: AgentEvent[]) => (
+      <StrictMode>
+        <ThreadEventStoreContext.Provider value={store}>
+          <StreamHandoffs.Provider value={handoffs}>
+            <Profiler id="réponse" onRender={bubble}>
+              {current[1].kind === "streaming" && <StreamingText text={initial} threadId="fil" streamKey="clé" working />}
+            </Profiler>
+            <Profiler id="statut" onRender={tail}>
+              <ActiveTurnTail threadId="fil" turn={buildChatTurnViewModels(current, FIXED_TS)[0]}
+                events={current} onStop={vi.fn()} underText />
+            </Profiler>
+          </StreamHandoffs.Provider>
+        </ThreadEventStoreContext.Provider>
+      </StrictMode>
+    );
+    const view = renderUi(renderTurn(rows));
+    const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+    const write = (text: string) => act(() => store.update({ fil: writing(text) }));
+    try {
+      const status = view.container.querySelector(".turn-tail-row")!;
+      const announcement = status.querySelector("[role=status]")!;
+      expect(announcement).toHaveAttribute("aria-live", "polite");
+      expect(status).toHaveClass("is-silent");
+      advance(50);
+      bubble.mockClear();
+      tail.mockClear();
+      let text = initial;
+      for (let i = 0; i < 20; i++) {
+        text += "mot ";
+        const before = bubble.mock.calls.length;
+        write(text);
+        expect(bubble).toHaveBeenCalledTimes(before);
+        advance(50);
+      }
+      expect(bubble).toHaveBeenCalled();
+      expect(tail).not.toHaveBeenCalled();
+      advance(749);
+      expect(view.container.querySelector(".is-streaming")?.textContent).toBe(text.trim());
+      expect(tail).not.toHaveBeenCalled();
+      advance(1);
+      expect(tail).toHaveBeenCalledTimes(1);
+      expect(status).not.toHaveClass("is-silent");
+      write(text + "suite ");
+      expect(tail).toHaveBeenCalledTimes(2);
+      expect(status).toHaveClass("is-silent");
+      act(() => store.setNote("fil", "Nouvel essai"));
+      advance(200);
+      expect(announcement).toHaveTextContent("Nouvel essai");
+      expect(status).not.toHaveClass("is-silent");
+      act(() => store.setNote("fil", null));
+      expect(status).toHaveClass("is-silent");
+      const final = [ask, events.text(text + "suite ")];
+      act(() => store.update({ fil: final }));
+      view.rerender(renderTurn(final));
+      advance(599);
+      expect(status).toHaveClass("is-silent");
+      advance(1);
+      expect(status).not.toHaveClass("is-silent");
+      expect(status.querySelector("[role=status]")).toBe(announcement);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it("une commande qui tourne encore sous un texte se lit sur sa ligne, pas une seconde fois sous lui", () => {
@@ -1531,6 +1710,9 @@ describe("bulle user restaurée — pastes archivés sans texte", () => {
     };
     renderUi(<Chat {...chatProps({ events: [local] })} />);
     fireEvent.click(document.querySelector(".paste-chip") as HTMLElement);
+    // PastedText est chargé à la demande. Attendre son import avant de
+    // mesurer l'apparition du dialogue, même lors du premier clic à froid.
+    await act(async () => { await vi.dynamicImportSettled(); });
     const dialog = await screen.findByRole("dialog", { name: "extrait.txt" });
     expect(dialog.closest("[data-base-ui-portal]")).toBeTruthy();
     fireEvent.keyDown(dialog, { key: "Escape" });

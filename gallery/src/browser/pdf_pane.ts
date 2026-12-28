@@ -84,6 +84,7 @@ function createAtelierPdfPaneApi(){
     const body = document.body, root = document.documentElement;
     /** Où était la page avant que le volet la fasse glisser, et où il l'a mise. */
     let isOpen = false, home = 0, put = 0, turn = 0;
+    const movedByHand = (left: number) => Math.abs(left - put) > 1;
     const wide = () => window.innerWidth >= DOCK;
 
     /** Le volet et la recherche commencent sous la barre, dont la hauteur dépend du mode. */
@@ -100,23 +101,34 @@ function createAtelierPdfPaneApi(){
     function glide(to: {left?: number; top?: number}, done?: () => void){
       const box = options.scroller(), mine = ++turn, from = {left: box.scrollLeft, top: box.scrollTop};
       const most = {left: box.scrollWidth - box.clientWidth, top: box.scrollHeight - box.clientHeight};
-      const end = {left: Math.max(0, Math.min(most.left, Math.round(to.left ?? from.left))), top: Math.max(0, Math.min(most.top, Math.round(to.top ?? from.top)))};
-      if (from.left !== put) home = from.left;
-      put = end.left;
+      const end = {
+        left: to.left == null ? from.left : Math.max(0, Math.min(most.left, Math.round(to.left))),
+        top: to.top == null ? from.top : Math.max(0, Math.min(most.top, Math.round(to.top))),
+      };
+      // Un autre passage peut être choisi en pleine glisse. Comparer à la
+      // dernière position appliquée par le lecteur, jamais à la destination.
+      if (movedByHand(from.left)) home = from.left;
       const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       // loin, on y est ; tout près, on voit le chemin
-      if (still || Math.abs(end.top - from.top) > window.innerHeight) { from.top = end.top; box.scrollTop = end.top; }
-      if (still || (from.left === end.left && from.top === end.top)) { box.scrollLeft = end.left; done?.(); return; }
+      if (to.top != null && (still || Math.abs(end.top - from.top) > window.innerHeight)) { from.top = end.top; box.scrollTop = end.top; }
+      const vertical = from.top !== end.top;
+      if (still || (from.left === end.left && !vertical)) {
+        box.scrollLeft = end.left; put = box.scrollLeft; done?.(); return;
+      }
       const began = performance.now();
-      let set = {left: box.scrollLeft, top: box.scrollTop};
+      put = box.scrollLeft;
+      let lastTop = box.scrollTop;
       const step = (now: number) => {
         if (mine !== turn) return;
-        // la main a repris le défilement : elle garde la place
-        if (Math.abs(box.scrollLeft - set.left) > 1 || Math.abs(box.scrollTop - set.top) > 1) { done?.(); return; }
+        // La main garde la priorité sur le trajet en cours. Pendant un
+        // retour horizontal, WebKit peut recaler la hauteur d'une page
+        // encore en chargement. Laisser cette hauteur et finir le retour.
+        if (movedByHand(box.scrollLeft) || (vertical && Math.abs(box.scrollTop - lastTop) > 1)) { done?.(); return; }
         const part = Math.min(1, Math.max(0, (now - began) / GLIDE_MS)), eased = 1 - (1 - part) ** 3;
-        if (from.top !== end.top) box.scrollTop = Math.round(from.top + (end.top - from.top) * eased);
+        if (vertical) box.scrollTop = Math.round(from.top + (end.top - from.top) * eased);
         if (from.left !== end.left) box.scrollLeft = Math.round(from.left + (end.left - from.left) * eased);
-        set = {left: box.scrollLeft, top: box.scrollTop};
+        put = box.scrollLeft;
+        lastTop = box.scrollTop;
         if (part < 1) requestAnimationFrame(step); else done?.();
       };
       requestAnimationFrame(step);
@@ -152,11 +164,20 @@ function createAtelierPdfPaneApi(){
     });
     const frame: Frame = {
       over: () => isOpen && !wide(),
-      glide: to => glide(to),
+      glide(to){
+        // Une annulation peut elle aussi viser un passage pendant le retour.
+        if (!isOpen) body.classList.remove("pane-room");
+        glide(to);
+      },
       taken: () => isOpen && wide() ? pane.offsetWidth + GAP : 0,
       view: () => window.innerWidth - (isOpen ? pane.offsetWidth : 0),
       open(){
-        if (!isOpen) home = put = options.scroller().scrollLeft;
+        if (!isOpen) {
+          turn++;
+          const left = options.scroller().scrollLeft;
+          if (!body.classList.contains("pane-room") || movedByHand(left)) home = left;
+          put = left;
+        }
         isOpen = true; pane.style.display = "flex"; settle(); tell();
       },
       close(){
@@ -164,9 +185,9 @@ function createAtelierPdfPaneApi(){
         isOpen = false; pane.style.display = "none"; settle(); tell();
         // la page revient, puis sa marge s'en va : l'inverse la ferait sauter
         const empty = () => { if (!isOpen) body.classList.remove("pane-room"); };
-        if (!covered) { empty(); return; }
+        if (!covered) { turn++; empty(); return; }
         const least = Math.min(box.scrollLeft, box.scrollWidth - box.clientWidth - room);
-        glide({left: box.scrollLeft === put ? home : least}, empty);
+        glide({left: movedByHand(box.scrollLeft) ? least : home}, empty);
       },
     };
     return frame;

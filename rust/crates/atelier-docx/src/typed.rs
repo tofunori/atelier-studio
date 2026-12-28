@@ -7,6 +7,7 @@
 //! et les paragraphes comme les positions restent les mêmes. Un numéro qu'on n'est
 //! pas sûr de comprendre reste tapé ([`crate::mention`]).
 
+use crate::batch::Following;
 use crate::caption::{Head, Kind, series};
 use crate::caption_edit::{anew, held};
 use crate::crossref::{citing, enclose, holding};
@@ -50,7 +51,7 @@ impl Automated {
 
 /// Joue `op` sur le document dont les numéros tapés sont devenus automatiques, si
 /// elle en change un. `None` : elle n'en change pas, et rien n'est joué.
-pub(crate) fn through(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result<Option<Value>> {
+pub(crate) fn through(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature, following: Following) -> Result<Option<Value>> {
     if !shuffles(docx, op) {
         return Ok(None);
     }
@@ -58,15 +59,23 @@ pub(crate) fn through(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) 
     let done = automate(&mut trial)?;
     // Une retouche refusée le dit par le chemin ordinaire.
     let Some(result) = done.any().then(|| ops::play(&mut trial, op, tracked, sig).ok()).flatten() else { return Ok(None) };
-    if !recount::settle(&mut trial)? {
+    // Une légende désormais automatique peut être barrée à l'étape
+    // suivante. Conserver son bon numéro dans le suivi, sauf si le nouveau
+    // texte décalerait une position ou changerait une recherche du lot.
+    let previous = (following != Following::End).then(|| trial.clone());
+    let (changed, same_offsets) = recount::settle_and_check_offsets(&mut trial)?;
+    if !changed {
         return Ok(None);
+    }
+    if let Some(before) = previous.filter(|_| !same_offsets || following == Following::Search) {
+        trial = before;
     }
     *docx = trial;
     Ok(Some(done.tell(result)))
 }
 
 /// Ce geste peut-il emporter ou déplacer une légende ?
-fn shuffles(docx: &mut Docx, op: &Op) -> bool {
+pub(crate) fn shuffles(docx: &mut Docx, op: &Op) -> bool {
     match op {
         Op::MoveFigure { .. } | Op::MoveTable { .. } => true,
         // Une figure et sa légende, dans leur cadre.
@@ -79,7 +88,10 @@ fn shuffles(docx: &mut Docx, op: &Op) -> bool {
         Op::DeleteRange { paragraph, start, to, with, paragraphs, .. } => {
             (paragraph != to || *start == 0 && with.is_empty() && paragraphs.is_empty()) && captioned(docx, paragraph, to).unwrap_or(false)
         }
-        Op::Batch { ops } => ops.iter().any(|op| shuffles(docx, op)),
+        // Les rangs sont ceux de l'étape elle-même, après les coupes et
+        // les suppressions précédentes. Seuls les anciens journaux les
+        // examinaient tous sur le document de départ.
+        Op::Batch { ops } => docx.legacy_edits && ops.iter().any(|op| shuffles(docx, op)),
         _ => false,
     }
 }

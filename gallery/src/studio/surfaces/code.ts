@@ -61,6 +61,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     if (fadeTimer !== null) { win.clearTimeout(fadeTimer); fadeTimer = null; }
     state.className = kind === "saved" && FAILURE.test(message) ? "conflict" : kind;
     state.textContent = keys(message);
+    state.title = state.textContent;
     if (fade) fadeTimer = win.setTimeout(() => { state.classList.add("fade"); fadeTimer = null; }, 1500);
   };
   const wrap = createEditorWrapController({
@@ -109,8 +110,10 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   const drafts = createDraftKeeper({
     path,
     getText: documentText,
-    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
+    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0, revision: session?.state.revision}),
+    onFailure: (message) => setState("conflict", message),
     isDirty: () => Boolean(session?.state.dirty),
+    pendingWrite: () => session?.pendingWrite() ?? null,
     save: () => save(),
     postToHost,
     window: win,
@@ -132,6 +135,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
       externalReload: "when-clean",
       merge: createDiskMerge(() => (win as Window & {Diff?: JsDiffLike}).Diff, path),
       conflictPolicy: "merge",
+      onDraftBaseChange: drafts.baseChanged,
       onDirtyChange: (dirty) => drafts.setDirty(dirty),
       onEvent: (event) => {
         if (event.kind === "loaded") {
@@ -164,7 +168,16 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
             diff.push(event.previousText, event.snapshot.text, {source: "external-conflict", status: "applied"});
           }
           setState("conflict", event.message);
-        } else if (event.kind === "error") setState("conflict", event.message);
+        } else if (event.kind === "error") {
+          setState("conflict", event.message);
+          // Le bandeau étroit tronque les consignes de récupération.
+          if (!editor) {
+            const notice = doc.createElement("p");
+            notice.setAttribute("role", "alert");
+            notice.textContent = event.message;
+            doc.getElementById("ed")?.replaceChildren(notice);
+          }
+        }
       },
     });
     return session;
@@ -176,8 +189,10 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
       if (resizeTimer !== null) win.clearTimeout(resizeTimer);
       resizeTimer = win.setTimeout(() => editor?.refresh(), 120);
     });
+    const parent = doc.getElementById("ed") as HTMLElement;
+    parent.querySelector('[role="alert"]')?.remove();
     editor = dependencies.editorFactory.createEditor({
-      parent: doc.getElementById("ed") as HTMLElement,
+      parent,
       value: text,
       ext: extension,
       wrap: true,
@@ -226,6 +241,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     factory: dependencies.diffFactory,
     getEditor: () => editor,
     getSaved: () => opened ? session?.state.baseline ?? null : null,
+    isDirty: () => Boolean(session?.state.dirty),
     path,
     notify: (message) => setState("saved", message),
     restoreText: async (text) => {

@@ -21,9 +21,14 @@ function createAtelierPdfUndoApi(){
     typeof v === "number" ? +v.toPrecision(9)
     : v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]]))
     : v);
-  const same = (a         , b         ) => canon(a) === canon(b);
+  const same = (a         , b         ) => a === b || canon(a) === canon(b);
   const clone =    (value   )    => JSON.parse(JSON.stringify(value));
-  const copy = ({fresh, ...a}       ) => clone(a);
+  // La plupart des notes n'ont pas bougé. Réutiliser leur instantané privé
+  // évite de recréer chaque rectangle et de retrier toutes les propriétés.
+  function copy({fresh, ...a}       , before        )        {
+    const text = JSON.stringify(a);
+    return before && JSON.stringify(before) === text ? before : JSON.parse(text);
+  }
   const pick = (a       , keys          ) => Object.fromEntries(keys.filter(k => k in a).map(k => [k, a[k]]));
 
   function createHistory(){
@@ -37,8 +42,9 @@ function createAtelierPdfUndoApi(){
       const step              = [], now = new Map               ();
       list.forEach((a, at) => {
         if (a.fresh) return;
-        const id = String(a.id), before = base.get(id), after = copy(a);
+        const id = String(a.id), before = base.get(id), after = copy(a, before);
         now.set(id, after);
+        if (after === before) return;
         if (!before) { step.push({id, at, whole: true, before: null, after}); return; }
         const keys = Object.keys({...before, ...after}).filter(k => !same(before[k], after[k]));
         if (keys.length) step.push({id, at, whole: false, before: pick(before, keys), after: pick(after, keys)});
@@ -56,29 +62,59 @@ function createAtelierPdfUndoApi(){
     function seen(list         , mine                        = () => false){
       base = new Map(list.filter(a => !a.fresh).map(a => {
         const id = String(a.id);
-        return [id, base.has(id) && mine(a) ? base.get(id) : copy(a)];
+        const before = base.get(id);
+        return [id, before && mine(a) ? before : copy(a, before)];
       }));
     }
 
+    /** record parcourt les ajouts dans l'ordre des nouvelles places et
+     * les retraits dans celui des anciennes. Réinsérer un lot en une passe,
+     * sans décaler le reste du document à chaque note. */
+    function insert(list         , restored         , positions          ){
+      const out          = [];
+      let next = 0;
+      for (let i = 0; i < restored.length; i++) {
+        while (next < list.length && out.length < positions[i]) out.push(list[next++]);
+        out.push(restored[i]);
+      }
+      while (next < list.length) out.push(list[next++]);
+      return out;
+    }
     /** Rejoue une étape dans un sens, là où la valeur est encore celle qu'elle a laissée. */
     function apply(step             , from                    , to                    , current         )                   {
-      const list = current.slice(), touched          = [], restored          = [];
+      let list = current.slice();
+      const touched          = [], restored          = [];
+      const positions           = [], removed = new Set       ();
+      // Une seule note : une recherche suffit. Anciens fichiers avec des
+      // identifiants en double : conserver la recherche de la première.
+      let index                                ;
+      if (step.length > 1 && new Set(step.map(change => change.id)).size === step.length) {
+        index = new Map();
+        for (const a of current) index.set(String(a.id), a);
+        if (index.size !== current.length) index = undefined;
+      }
       for (const change of step) {
         const was = change[from], goal = change[to];
-        const i = list.findIndex(a => String(a.id) === change.id), live = list[i];
+        const live = index ? index.get(change.id) : list.find(a => String(a.id) === change.id);
         if (!change.whole) {
           const keys = live ? Object.keys({...was, ...goal}).filter(k => same(live[k], was[k])) : [];
           for (const k of keys) if (k in goal) live[k] = clone(goal[k]); else delete live[k];
           if (keys.length) touched.push(live);
         } else if (goal && !live) {
           const back = clone(goal);
-          list.splice(change.at, 0, back);
+          if (index) positions.push(change.at);
+          else list.splice(change.at, 0, back);
           touched.push(back); restored.push(back);
-        } else if (!goal && live && same(copy(live), was)) {
-          list.splice(i, 1);
+        } else if (!goal && live && same(copy(live, was), was)) {
+          if (index) removed.add(live);
+          else list.splice(list.indexOf(live), 1);
           touched.push(live);
         }
       }
+      // Les places désignent toujours la liste d'arrivée. Les notes à
+      // enlever doivent avoir disparu avant l'insertion, dans les deux sens.
+      if (removed.size) list = list.filter(a => !removed.has(a));
+      if (positions.length) list = insert(list, restored, positions);
       return touched.length ? {list, touched, restored} : null;
     }
     /** Une étape devenue sans effet est oubliée : on passe à la suivante. */
@@ -88,12 +124,17 @@ function createAtelierPdfUndoApi(){
         const done = back ? apply(step, "after", "before", list) : apply(step, "before", "after", list);
         if (!done) continue;
         (back ? future : past).push(step);
-        seen(done.list, a => !done.touched.includes(a));
+        const touched = new Set(done.touched);
+        seen(done.list, a => !touched.has(a));
         return done;
       }
       return null;
     }
-    return {record, seen, undo: (list         ) => travel(list, true), redo: (list         ) => travel(list, false)};
+    function clear(){
+      base.clear();
+      past.length = future.length = 0;
+    }
+    return {record, seen, clear, undo: (list         ) => travel(list, true), redo: (list         ) => travel(list, false)};
   }
   return {createHistory};
 }

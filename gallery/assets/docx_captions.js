@@ -211,23 +211,56 @@ function createDocxCaptionsApi() {
       words(s.text.slice(0, s.text.length - n.length));
       if (n) pieces.push({ text: n, seg });
     });
-    const dead = new Set        ();
-    /** Lit la pièce `k` et les suivantes au caractère `at` de `said` ; `null` : elles n'y sont pas. */
-    const read = (k        , at        )                  => {
-      if (k === pieces.length) return at === said.length ? [] : null;
-      const { text, seg } = pieces[k], here = k * (said.length + 1) + at;
-      if (dead.has(here)) return null;
-      let out = said.startsWith(text, at) ? read(k + 1, at + text.length) : null;
-      // Un autre numéro : tout ce qui précède les mots qui le suivent.
-      for (let to = at; !out && seg !== undefined && to <= Math.min(said.length, at + LONG); to++) {
-        if (pieces[k + 1] ? !said.startsWith(pieces[k + 1].text, to) : to < said.length) continue;
-        const rest = read(k + 1, to);
-        out = rest && (to > at ? [seg, ...rest] : rest);
+    // Les mots fixes doivent tous tenir, dans l'ordre, même si un numéro
+    // vient d'être ajouté. Jusqu'où chaque pièce peut-elle commencer ?
+    const latest           = [];
+    let end = said.length;
+    latest[pieces.length] = end;
+    for (let k = pieces.length - 1; k >= 0; k--) {
+      const { text, seg } = pieces[k];
+      if (seg === undefined) {
+        if (end < text.length) return [];
+        end = said.lastIndexOf(text, end - text.length);
+        if (end < 0) return [];
       }
-      if (!out) dead.add(here);
-      return out;
-    };
-    return read(0, 0) || [];
+      latest[k] = end;
+    }
+
+    // Une étape par pièce. Si la suite échoue, on reprend au prochain
+    // numéro possible, sans recopier les numéros déjà reconnus.
+    const dead = new Set        ();
+    const path                                                   = [{ at: 0, next: -1 }];
+    while (path.length) {
+      const k = path.length - 1, step = path[k], { at } = step;
+      if (k === pieces.length) {
+        if (at === said.length) return path.flatMap(({ changed }) => changed === undefined ? [] : [changed]);
+        path.pop();
+        continue;
+      }
+      const { text, seg } = pieces[k], here = k * (said.length + 1) + at;
+      if (step.next < 0) {
+        if (dead.has(here)) { path.pop(); continue; }
+        step.next = at;
+        // Toujours essayer d'abord le texte exact, quelle que soit sa longueur.
+        if (at + text.length <= latest[k + 1] && said.startsWith(text, at)) {
+          path.push({ at: at + text.length, next: -1 });
+          continue;
+        }
+      }
+      if (seg !== undefined) {
+        // La pièce suivante doit commencer ici, même si c'est un autre numéro.
+        const next = pieces[k + 1], limit = Math.min(at + LONG, latest[k + 1]);
+        while (step.next <= limit && (next ? !said.startsWith(next.text, step.next) : step.next < said.length)) step.next++;
+        if (step.next <= limit) {
+          const to = step.next++;
+          path.push({ at: to, next: -1, changed: to > at ? seg : undefined });
+          continue;
+        }
+      }
+      dead.add(here);
+      path.pop();
+    }
+    return [];
   }
   /** Ce qu'était dans `was` le paragraphe d'un rang de `now` : le même paraId,
    *  que Word donne et d'autres logiciels non ; sinon celui qui touchait le même

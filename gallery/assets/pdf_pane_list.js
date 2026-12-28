@@ -7,6 +7,39 @@
   root.AtelierPdfPaneList = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfPaneListApi);
 function createAtelierPdfPaneListApi(){
+  /** Un instantané partagé entre les deux vues du volet. Une requête déjà
+   * résolue peut encore livrer son JSON après abandon ou réouverture. */
+  function createLibrary   (read                                     , changed            ){
+    let value           = null, failed = false, generation = 0;
+    let current                         = null;
+    function release(){
+      generation++;
+      current?.abort();
+      current = null;
+      value = null;
+      failed = false;
+    }
+    async function load(force = false){
+      if (!force && (current || value !== null || failed)) return;
+      generation++;
+      current?.abort();
+      const request = current = new AbortController();
+      failed = false;
+      try {
+        const data = await read(request.signal);
+        if (current !== request) return;
+        value = data;
+      } catch {
+        if (current !== request) return;
+        value = null;
+        failed = true;
+      }
+      current = null;
+      changed();
+    }
+    return {release, load, get value(){ return value; }, get failed(){ return failed; }, get generation(){ return generation; }};
+  }
+
   /** Ce qu'on peut choisir au filtre : le sens d'une couleur, un tampon, un code. */
 
 
@@ -169,5 +202,5 @@ function createAtelierPdfPaneListApi(){
     return {settle};
   }
 
-  return {createFilter, countText, rowOf, reveal, arrows, ICONS};
+  return {createLibrary, createFilter, countText, rowOf, reveal, arrows, ICONS};
 }

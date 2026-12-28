@@ -304,8 +304,11 @@ test('docx: trop étroite, la barre se replie : tout tient, et « … » rend ce
       await select(page, cell ? BAR.cell : BAR.one, cell ? 'Neige' : 'dôme', 1);
       await expect(page.locator('#ddTable')).toBeVisible({visible: cell});
       await expect.poll(() => page.evaluate(() => ['.bar1', '.bar2', '#foot'].map((s) => document.querySelector(s)!).filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className || el.id)), `à ${width} px`).toEqual([]);
-      const gone: string[] = [];
-      for (const [id, name] of TOOLS) if (!await page.locator(id).isVisible()) gone.push(name);
+      // Observer tous les boutons dans la même image, avec le même critère
+      // Playwright qu'isVisible(), sans 20 allers-retours pour chaque largeur.
+      const visible = await page.locator(TOOLS.map(([id]) => id).join(',')).filter({visible: true})
+        .evaluateAll((buttons) => buttons.map((button) => '#' + button.id));
+      const gone = TOOLS.filter(([id]) => !visible.includes(id)).map(([, name]) => name);
       const more = page.locator('#btnOver');
       await expect(more).toBeVisible({visible: gone.length > 0});
       if (!gone.length) continue;

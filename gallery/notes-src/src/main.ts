@@ -1,3 +1,4 @@
+import {createWorkspaceSave} from '../../src/studio/core/workspace_save.ts'
 import { Crepe } from '@milkdown/crepe'
 import '@milkdown/crepe/theme/common/style.css'
 // Plus de thème Nord (GAP-01) : les --crepe-color-* sont dérivés des jetons
@@ -18,9 +19,7 @@ import {
 } from '@milkdown/kit/preset/commonmark'
 import { toggleStrikethroughCommand } from '@milkdown/kit/preset/gfm'
 
-const SAVE_DEBOUNCE_MS = 1000
 const LOAD_RETRY_MS = 3000
-const SAVE_RETRY_MS = 5000
 const indicator = document.getElementById('save-indicator')
 
 // Garde anti-écrasement (audit du 2026-10-18, problème 6) : l'éditeur ne
@@ -62,16 +61,20 @@ function showIndicator(
   }
 }
 
-async function loadNotes(): Promise<{ markdown: string; version: string | null }> {
+async function loadNotes(): Promise<{ markdown: string; version: string } | null> {
   for (;;) {
     try {
       const r = await fetch('/notes/load')
+      if (r.status === 422) {
+        showIndicator('notes.md n’est pas en UTF-8. Le fichier reste intact. Convertissez une copie avant de l’ouvrir.', { error: true })
+        return null
+      }
       if (!r.ok) throw new Error('bad status ' + r.status)
       const data = await r.json()
-      if (data && typeof data.markdown === 'string') {
-        return { markdown: data.markdown, version: typeof data.version === 'string' ? data.version : null }
+      if (data && typeof data.markdown === 'string' && typeof data.version === 'string' && data.version) {
+        return { markdown: data.markdown, version: data.version }
       }
-      throw new Error('réponse sans markdown')
+      throw new Error('réponse sans texte ou version')
     } catch (e) {
       // jamais un document vide à la place du fichier : on attend le serveur
       console.warn('notes/load failed', e)
@@ -84,16 +87,9 @@ async function loadNotes(): Promise<{ markdown: string; version: string | null }
 async function main() {
   // ---- 1. Initial load ----
   const loaded = await loadNotes()
+  if (!loaded) return
   showIndicator(null)
   const initial = loaded.markdown
-  let baseVersion = loaded.version
-  // identifiant de cette fenêtre : le serveur reconnaît sa propre dernière
-  // écriture (beacon dont la réponse n'est jamais lue) et ne la prend pas
-  // pour un conflit (relecture du 2026-10-19)
-  const writer = Math.random().toString(36).slice(2) + Date.now().toString(36)
-  // version du disque reçue avec un 409 : en attente de la décision
-  let conflictVersion: string | null = null
-
   const appEl = document.getElementById('app')
   const sourceEl = document.getElementById('source') as HTMLTextAreaElement
   const toolbar = document.getElementById('toolbar')
@@ -102,6 +98,10 @@ async function main() {
   // changed content, so keep it mutable and factor creation into a function.
   let crepe = null
   let mode = 'rich'
+  const {changed: scheduleSave} = createWorkspaceSave({
+    kind: 'notes', version: loaded.version, notice: showIndicator,
+    read: () => ({markdown: mode === 'source' ? sourceEl.value : crepe.getMarkdown()}),
+  })
   const createCrepe = async (content) => {
     crepe = new Crepe({
       root: appEl,
@@ -260,11 +260,10 @@ async function main() {
     rich: toolbar.querySelector('button[data-mode="rich"]'),
     source: toolbar.querySelector('button[data-mode="source"]'),
   }
-  const currentMarkdown = () =>
-    mode === 'source' ? sourceEl.value : crepe.getMarkdown()
 
+  let switching = false
   const setMode = async (next) => {
-    if (next === mode) return
+    if (switching || next === mode) return
     if (next === 'source') {
       sourceEl.value = crepe.getMarkdown()
       mode = 'source'
@@ -275,8 +274,16 @@ async function main() {
       // back to rich: rebuild only if the source text changed
       const changed = sourceEl.value !== crepe.getMarkdown()
       if (changed) {
-        await crepe.destroy()
-        await createCrepe(sourceEl.value)
+        // Une saisie pendant la reconstruction doit rester en mode source.
+        const source = sourceEl.value
+        switching = true
+        try {
+          await crepe.destroy()
+          await createCrepe(source)
+        } finally {
+          switching = false
+        }
+        if (sourceEl.value !== source) return
         scheduleSave()
       }
       mode = 'rich'
@@ -291,71 +298,6 @@ async function main() {
   // Textarea edits participate in the same debounced autosave
   sourceEl.addEventListener('input', () => scheduleSave())
 
-  // ---- 2. Autosave (debounced) ----
-  let saveTimer = null
-  // frappe arrivée pendant un conflit : envoyée à la fermeture (voir flushOnHide)
-  let typedInConflict = false
-  const saveBody = () => JSON.stringify(baseVersion == null
-    ? { markdown: currentMarkdown() }
-    : { markdown: currentMarkdown(), base: baseVersion, writer })
-  // le serveur garde aussi chaque version refusée dans notes.md.conflit
-  const conflictMessage = 'notes.md a changé ailleurs : ta version reste ici, non enregistrée (copie dans notes.md.conflit). La garder remplace l’autre, qui ira dans notes.md.bak.'
-  const keepMine = () => {
-    // choix explicite : la version de l'onglet remplace celle du disque,
-    // qui reste dans notes.md.bak
-    baseVersion = conflictVersion
-    conflictVersion = null
-    typedInConflict = false
-    showIndicator(null)
-    doSave()
-  }
-  const doSave = () => {
-    saveTimer = null
-    // conflit en attente : rien ne part tant que l'utilisateur n'a pas choisi
-    if (conflictVersion != null) return
-    fetch('/notes/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: saveBody(),
-    })
-      .then(async (r) => {
-        const data = await r.json().catch(() => null)
-        if (r.status === 409 && data && typeof data.version === 'string') {
-          conflictVersion = data.version
-          showIndicator(conflictMessage, { error: true, action: { label: 'Garder cette version', run: keepMine } })
-          return
-        }
-        if (!r.ok) throw new Error('bad status ' + r.status)
-        if (data && typeof data.version === 'string') baseVersion = data.version
-        showIndicator(null)
-      })
-      .catch((e) => {
-        console.warn('notes/save failed', e)
-        showIndicator('Notes non enregistrées, nouvel essai…', { busy: true })
-        if (!saveTimer) saveTimer = setTimeout(doSave, SAVE_RETRY_MS)
-      })
-  }
-  const scheduleSave = () => {
-    if (conflictVersion != null) typedInConflict = true
-    if (saveTimer) clearTimeout(saveTimer)
-    saveTimer = setTimeout(doSave, SAVE_DEBOUNCE_MS)
-  }
-
-  // ---- 3. Flush pending save on hide via sendBeacon ----
-  // En conflit, le beacon part quand même avec l'ancienne base : le serveur
-  // le refuse (409, notes.md intact) et garde le texte dans notes.md.conflit,
-  // si bien que la frappe d'un onglet fermé sans choisir n'est pas perdue.
-  const flushOnHide = () => {
-    if (!saveTimer && !typedInConflict) return
-    if (saveTimer) clearTimeout(saveTimer)
-    saveTimer = null
-    typedInConflict = false
-    navigator.sendBeacon('/notes/save', new Blob([saveBody()], { type: 'application/json' }))
-  }
-  window.addEventListener('pagehide', flushOnHide)
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushOnHide()
-  })
 }
 
 main()

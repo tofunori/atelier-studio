@@ -2,8 +2,8 @@
 // exactes du contrat (Codex {allow, scope}, Claude/Kimi optionId OPAQUE),
 // raccourcis 1–n, consigne de refus ouverte à la demande, repli en une ligne
 // après réponse (verdict + règle retenue), découpe de la commande.
-import { render, screen, fireEvent, cleanup, within } from "@testing-library/react";
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { act, render, screen, fireEvent, cleanup, within } from "@testing-library/react";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { HarnessInteraction, type InteractionEvent } from "./HarnessInteraction";
 import { approvalReasons, approvalWords } from "./approvalWords";
 import { commandLines } from "./commandLines";
@@ -84,9 +84,17 @@ async function pick(trigger: string, item: string) {
   fireEvent.click(row);
 }
 
+// HarnessInteraction charge la carte à la demande. L'aperçu charge à son
+// tour l'éditeur de différences. Attendre les imports réels à froid avant
+// de chercher le contenu de chaque vue.
+async function attendreImports() {
+  await act(async () => { await vi.dynamicImportSettled(); });
+}
+
 describe("ApprovalCard — en attente", () => {
   it("deux lignes : action, commande sur une ligne, raison", async () => {
     render(<HarnessInteraction event={claudeEvent()} threadId={THREAD} />);
+    await attendreImports();
     expect(await screen.findByText(t("interaction.run"))).toBeInTheDocument();
     // chemin personnel raccourci, commande sur une ligne
     expect(screen.getByText("cd ~/projet; npm test")).toBeInTheDocument();
@@ -111,9 +119,11 @@ describe("ApprovalCard — en attente", () => {
         { path: "neuf.py", oldText: "", newText: "x = 1\n" },
       ],
     })} />);
+    await attendreImports();
     fireEvent.click(await screen.findByRole("button", { name: t("interaction.show-all") }));
     const names = ["~/these/Mes notes.md", "neuf.py"];
     expect([...container.querySelectorAll(".appr-code-line")].map((line) => line.textContent)).toEqual(names);
+    await attendreImports();
     await screen.findByLabelText("Diff neuf.py");
     expect([...container.querySelectorAll(".int-preview-file")].map((name) => name.textContent)).toEqual(names);
     expect(container.querySelectorAll(".atelier-diff-view")).toHaveLength(2);

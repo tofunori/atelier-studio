@@ -180,6 +180,54 @@ test('la position part une seconde après la fin du défilement, puis au départ
   expect(sent.y).toBeCloseTo(left.y, 1);
 });
 
+test('fermer un article arrête les lectures lentes et les nouvelles tentatives du serveur indisponible', async ({page}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    let attempts = 0;
+    const pending = new Set<string>();
+    Object.assign(window, {articleReads: () => ({attempts, pending: [...pending].sort()})});
+    window.fetch = (input, init) => {
+      if (typeof input !== 'string' || (init?.method || 'GET') !== 'GET') return fetch(input, init);
+      const path = input.split('?')[0];
+      if (path === '/pdfannot') {
+        attempts++;
+        return Promise.resolve(new Response('', {status: 503}));
+      }
+      if (!['/zotero-annots', '/codebook', '/pdf-position'].includes(path)) return fetch(input, init);
+      pending.add(path);
+      return new Promise<Response>((_, reject) => {
+        const stop = () => { pending.delete(path); reject(new DOMException('Fin', 'AbortError')); };
+        if (init?.signal?.aborted) stop();
+        else init?.signal?.addEventListener('abort', stop, {once: true});
+      });
+    };
+  });
+  await page.goto(url());
+  await painted(page, 1);
+  const reads = () => page.evaluate(() => (window as unknown as {
+    articleReads(): {attempts: number; pending: string[]};
+  }).articleReads());
+  const first = await reads();
+  expect(first.pending).toEqual(['/codebook', '/pdf-position', '/zotero-annots']);
+  expect(first.attempts).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+  });
+  await page.clock.fastForward(31_000);
+  const resumed = await reads();
+  expect(resumed.attempts).toBeGreaterThan(first.attempts);
+  expect(resumed.pending).toEqual(first.pending);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false})));
+  await page.clock.fastForward(31_000);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect(await reads()).toEqual({attempts: resumed.attempts, pending: []});
+  expect(errors).toEqual([]);
+});
+
 test('un serveur lent laisse la première page, sans message, et ne perd pas la position', async ({page}) => {
   const {saved} = await routes(page, {place: {page: 7, pages: 12, y: 0.4, when: 1}, delay: 900});
   await page.goto(url());
@@ -330,4 +378,109 @@ test('ouvert dans un onglet masqué, l’article est à sa page quand on le mont
   await expect(reader.locator('#pgCurN')).toHaveText('7');
   await page.waitForTimeout(1500);
   expect(saved, 'rien n’a bougé : rien à enregistrer').toEqual([]);
+});
+
+/** Une demande de l'hôte sur un canal privé. Le document reste monté si le
+ *  lecteur la refuse (sélection, annotations, mauvais jeton ou cadre visible). */
+async function askToSleep(page: Page, hidden: boolean, nonce = "lecture") {
+  return page.locator('iframe').evaluate((frame: HTMLIFrameElement, args) => {
+    const reader = frame.contentWindow!, origin = new URL(frame.src).origin;
+    frame.hidden = args.hidden;
+    reader.postMessage({type: "atelier-tab-visibility", visible: !args.hidden}, origin);
+    const {port1, port2} = new MessageChannel();
+    return new Promise<string | null>(done => {
+      const stop = setTimeout(() => { port1.close(); done(null); }, 500);
+      port1.onmessage = ({data}) => { clearTimeout(stop); port1.close(); done(data); };
+      reader.postMessage({type: "atelier-pdf-sleep", nonce: args.nonce}, origin, [port2]);
+    });
+  }, {hidden, nonce});
+}
+
+test("un lecteur de Zotero endormi reprend sa page, son zoom et son défilement", async ({page}) => {
+  const {asked, store} = await routes(page, {place: {page: 2, y: 0}});
+  const src = url() + "#atelier_nonce=lecture";
+  await page.goto(await serveHostPage(page, port, `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style><iframe src="${src}"></iframe>`));
+  const reader = page.frameLocator('iframe');
+  await expect(reader.locator('.pg .textLayer span').first()).toBeAttached({timeout: 15_000});
+  await reader.locator('#zIn').click();
+  const zoom = await reader.locator('#zPct').textContent();
+  const target = reader.locator('.pg[data-page="8"]');
+  const position = () => target.evaluate((p: HTMLElement) => (document.scrollingElement!.scrollTop + document.querySelector('header')!.offsetHeight - p.offsetTop) / p.offsetHeight);
+  await target.evaluate((p: HTMLElement) => document.scrollingElement!.scrollTop = p.offsetTop + p.offsetHeight * .25 - document.querySelector('header')!.offsetHeight);
+  await expect(target.locator('.textLayer span').first()).toBeAttached({timeout: 15_000});
+  await expect.poll(position).toBeCloseTo(.25, 2);
+  expect(await askToSleep(page, false)).toBeNull();
+  expect(await askToSleep(page, true, 'autre')).toBeNull();
+  const token = await askToSleep(page, true);
+  expect(token).toBeTruthy();
+  expect(JSON.parse(token!)).toMatchObject({page: 8, zoom: 1.2});
+  // Recréer réellement le cadre. Le serveur renverrait la page 2.
+  await page.locator('iframe').evaluate((old, addr) => {
+    const frame = document.createElement('iframe');
+    frame.src = addr;
+    old.replaceWith(frame);
+  }, src + "&atelier_pdf_place=" + encodeURIComponent(token!));
+  await expect(target.locator('.textLayer span').first()).toBeAttached({timeout: 15_000});
+  await expect.poll(position).toBeCloseTo(.25, 2);
+  await expect(reader.locator('#zPct')).toHaveText(zoom!);
+  expect(asked).toEqual([REL]);
+  expect(store).toEqual([]);
+  // Un geste de sélection peut laisser du travail en mémoire.
+  await target.locator('.textLayer span').first().dispatchEvent("pointerdown");
+  expect(await askToSleep(page, true)).toBeNull();
+});
+
+test("après un refus HTTP, le départ renvoie la position sans nouveau défilement", async ({page}) => {
+  await routes(page);
+  await page.goto(url());
+  await painted(page, 1);
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window);
+    const attempts: unknown[] = [];
+    Object.assign(window, {attempts});
+    window.fetch = (input, init) => {
+      if (input !== '/pdf-position' || init?.method !== 'POST') return fetch(input, init);
+      attempts.push(JSON.parse(String(init.body)));
+      return Promise.resolve(new Response('{}', {status: attempts.length === 1 ? 503 : 200}));
+    };
+    document.querySelector<HTMLElement>('.pg[data-page="4"]').scrollIntoView();
+  });
+  const sent = () => page.evaluate(() => (window as unknown as {attempts: unknown[]}).attempts);
+  await expect.poll(sent).toHaveLength(1);
+  const [first] = await sent();
+  expect(first).toMatchObject({file: REL, page: 4, pages: 12});
+  const leave = () => page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+  });
+  await leave();
+  expect(await sent()).toEqual([first, first]);
+  await leave();
+  expect(await sent()).toEqual([first, first]);
+});
+
+test("fermer l’onglet juste après un saut garde la dernière page sur le serveur réel", async ({page}) => {
+  const src = url() + "#atelier_nonce=lecture";
+  // Une route Playwright pour la page hôte suspend aussi le POST keepalive
+  // dans WebKit, qui n'a déjà plus de cadre pour le reprendre.
+  await page.goto(`http://127.0.0.1:${port}/ping`);
+  await page.setContent(`<style>iframe{width:900px;height:650px}</style><iframe src="${src}"></iframe>`);
+  const frame = page.frameLocator('iframe');
+  await expect(frame.locator('.pg .textLayer span').first()).toBeAttached({timeout: 15_000});
+  // Saut et fermeture dans le même tour, avant l'événement de défilement
+  // et sans laisser une seconde au minuteur de sauvegarde.
+  const closeAt = await page.locator('iframe').evaluate((el: HTMLIFrameElement) => {
+    const doc = el.contentDocument!;
+    const target = doc.querySelector<HTMLElement>('.pg[data-page="5"]')!;
+    const scroller = doc.scrollingElement!;
+    const header = doc.querySelector('header')!.offsetHeight;
+    scroller.scrollTop = target.offsetTop + target.offsetHeight * .33 - header;
+    const y = (scroller.scrollTop + header - target.offsetTop) / target.offsetHeight;
+    el.remove();
+    return y;
+  });
+  const route = `http://127.0.0.1:${port}/pdf-position?file=${encodeURIComponent(REL)}`;
+  const position = async () => (await page.request.get(route)).json();
+  expect(closeAt).toBeCloseTo(.33, 2);
+  await expect.poll(position).toMatchObject({page: 5, pages: 12, y: expect.closeTo(closeAt, 3)});
 });

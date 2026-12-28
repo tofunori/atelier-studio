@@ -17,11 +17,11 @@ fs2 = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
 atelier-zotero = { path = ".", features = ["essai"] }
-tempfile = { workspace = true }
 
 [[example]]
 name = "mesure"

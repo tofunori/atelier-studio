@@ -452,12 +452,26 @@ const SAME_PARAGRAPH = 0.3, SAME_SENTENCE = 0.4, SAME_HALF = 0.6;
 
 /** Mots que deux phrases ont en commun, dans le même ordre. */
 function sharedWords(a: readonly string[], b: readonly string[]): number {
-  let above = new Uint16Array(b.length + 1), row = new Uint16Array(b.length + 1);
-  for (const word of a) {
-    for (let j = 1; j <= b.length; j++) row[j] = word === b[j - 1] ? above[j - 1]! + 1 : Math.max(above[j]!, row[j - 1]!);
-    [above, row] = [row, above];
+  // Une sous-suite commune maximale peut garder les deux extrémités
+  // identiques. Une retouche au milieu ne fait comparer que le reste.
+  let start = 0, endA = a.length, endB = b.length;
+  while (start < endA && start < endB && a[start] === b[start]) start++;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  const edges = start + a.length - endA, width = endB - start;
+  if (!width || start === endA) return edges;
+
+  // Une ligne suffit si l'on garde la diagonale avant de l'écraser.
+  const row = new Uint16Array(width + 1);
+  for (let i = start; i < endA; i++) {
+    const word = a[i];
+    let diagonal = 0;
+    for (let j = 1; j <= width; j++) {
+      const above = row[j]!, left = row[j - 1]!;
+      row[j] = word === b[start + j - 1] ? diagonal + 1 : left > above ? left : above;
+      diagonal = above;
+    }
   }
-  return above[b.length]!;
+  return edges + row[width]!;
 }
 
 type Pair = [number, number];

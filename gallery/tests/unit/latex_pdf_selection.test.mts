@@ -2,10 +2,61 @@
 // imprimée : des morceaux de texte dans l'ordre de TeX, et rien entre eux.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {letterAt, pieceFinder, type Box} from '../../src/studio/features/latex/pdf_selection.ts';
+import {JSDOM} from 'jsdom';
+import {createPdfSelection, letterAt, pieceFinder, type Box} from '../../src/studio/features/latex/pdf_selection.ts';
 
 /** Une ligne de 10 de haut : son bord gauche, son sommet, sa largeur. */
 const line = (left: number, top: number, width: number, height = 10): Box => ({left, top, right: left + width, bottom: top + height});
+
+test("LaTeX : la sélection ne travaille que pendant le défilement et reste copiable après le geste", () => {
+  const dom = new JSDOM('<main><div class="pdfpage"><div class="textLayer"><span>glace</span></div></div></main>',
+    {pretendToBeVisual: true});
+  const win = dom.window, doc = win.document, pane = doc.querySelector('main')!, span = doc.querySelector('span')!;
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  win.requestAnimationFrame = cb => { frames.set(++id, cb); return id; };
+  win.cancelAnimationFrame = key => { frames.delete(key); };
+  win.focus = () => {};
+  const tick = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const cb of callbacks) cb(0);
+  };
+  const rect = (left: number, top: number, width: number, height: number) => new win.DOMRect(left, top, width, height);
+  pane.getBoundingClientRect = () => rect(0, 0, 200, 180);
+  span.parentElement!.getBoundingClientRect = () => rect(0, -pane.scrollTop, 200, 900);
+  span.getBoundingClientRect = () => rect(50, 50 - pane.scrollTop, 50, 10);
+  win.Range.prototype.getBoundingClientRect = function () {
+    return rect(50 + 10 * this.startOffset, 50 - pane.scrollTop, 10 * (this.endOffset - this.startOffset), 10);
+  };
+  const mouse = (type: string, x: number, y: number, buttons = 1) =>
+    span.dispatchEvent(new win.MouseEvent(type, {bubbles: true, buttons, clientX: x, clientY: y}));
+  const selection = createPdfSelection({pane, window: win as unknown as Window, shown: () => true});
+  try {
+    for (const stop of ['mouseup', 'perte', 'blur', 'pagehide', 'suspension']) {
+      pane.scrollTop = 0;
+      mouse('mousedown', 50, 55);
+      expectIdle();
+      mouse('mousemove', 80, 55);
+      tick();
+      assert.equal(String(win.getSelection()), 'gla');
+      expectIdle();
+      mouse('mousemove', 100, 190);
+      tick();
+      assert.ok(pane.scrollTop > 0);
+      assert.equal(frames.size, 1);
+      if (stop === 'suspension') selection.cancel();
+      else if (stop === 'perte') mouse('mousemove', 100, 190, 0);
+      else win.dispatchEvent(new win.Event(stop));
+      assert.equal(selection.dragged(), true, 'le clic qui suit ne remonte pas à la source');
+      assert.equal(String(win.getSelection()), 'glace');
+      expectIdle();
+      pane.dispatchEvent(new win.Event('scroll'));
+      expectIdle();
+    }
+    function expectIdle() { assert.equal(frames.size, 0); }
+  } finally { win.close(); }
+});
 
 test("dans une colonne, la hauteur seule désigne la ligne", () => {
   // Trois lignes, celle du milieu est courte.

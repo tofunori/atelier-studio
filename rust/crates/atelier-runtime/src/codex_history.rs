@@ -6,7 +6,7 @@
 
 use atelier_providers::{bounded_input, command_label, readable_output, ToolOutput};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -23,30 +23,44 @@ fn session_id_from_path(path: &Path) -> Option<String> {
     valid.then(|| id.to_string())
 }
 
-fn collect_rollouts(base: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+// La liste parcourt toute l'arborescence. Pour un seul sous-agent, arrêter
+// la visite au premier chemin correspondant, sans matérialiser le catalogue.
+fn visit_rollouts(
+    base: &Path,
+    depth: usize,
+    visit: &mut impl FnMut(&fs::DirEntry, &str) -> bool,
+) -> std::io::Result<bool> {
     if depth > 6 {
-        return;
+        return Ok(false);
     }
-    let Ok(entries) = fs::read_dir(base) else {
-        return;
+    let entries = match fs::read_dir(base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
+    let mut failure = None;
+    for entry in entries {
+        let (kind, entry) = match entry.and_then(|e| Ok((e.file_type()?, e))) {
+            Ok(pair) => pair,
+            Err(error) => {
+                failure = Some(error);
+                continue;
+            }
         };
         if kind.is_dir() {
-            collect_rollouts(&path, depth + 1, out);
+            match visit_rollouts(&entry.path(), depth + 1, visit) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(error) => failure = Some(error),
+            }
         } else if kind.is_file()
-            && path.extension().and_then(|value| value.to_str()) == Some("jsonl")
-            && path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .is_some_and(|name| name.starts_with("rollout-"))
+            && entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with("rollout-") && name.ends_with(".jsonl") && visit(&entry, name)
+            })
         {
-            out.push(path);
+            return Ok(true);
         }
     }
+    failure.map_or(Ok(false), Err)
 }
 
 fn session_metadata(path: &Path) -> (Option<String>, Option<String>) {
@@ -88,7 +102,10 @@ fn session_metadata(path: &Path) -> (Option<String>, Option<String>) {
 
 pub(crate) fn list_codex_sessions_from_base(base: &Path) -> Vec<Value> {
     let mut paths = Vec::new();
-    collect_rollouts(base, 0, &mut paths);
+    let _ = visit_rollouts(base, 0, &mut |entry, _| {
+        paths.push(entry.path());
+        false
+    });
     let mut sessions = paths
         .into_iter()
         .filter_map(|path| {
@@ -120,15 +137,20 @@ pub(crate) fn list_codex_sessions() -> Vec<Value> {
     list_codex_sessions_from_base(&PathBuf::from(home).join(".codex/sessions"))
 }
 
-fn find_session_file(base: &Path, session_id: &str) -> Option<PathBuf> {
-    if session_id.len() != 36 || session_id.contains(['/', '\\']) {
-        return None;
+fn find_session_file(base: &Path, session_id: &str) -> std::io::Result<Option<PathBuf>> {
+    if session_id.len() != 36 || session_id_from_path(Path::new(session_id)).is_none() {
+        return Ok(None);
     }
-    let mut paths = Vec::new();
-    collect_rollouts(base, 0, &mut paths);
-    paths
-        .into_iter()
-        .find(|path| session_id_from_path(path).as_deref() == Some(session_id))
+    let suffix = format!("{session_id}.jsonl");
+    let mut found = None;
+    visit_rollouts(base, 0, &mut |entry, name| {
+        if !name.ends_with(&suffix) {
+            return false;
+        }
+        found = Some(entry.path());
+        true
+    })?;
+    Ok(found)
 }
 
 /// Borne d'un message d'état (raison d'un échec, dernier mot d'un sous-agent),
@@ -670,7 +692,7 @@ fn assistant_message_text(payload: &Value) -> Option<String> {
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    (!text.is_empty()).then(|| text.to_string())
+    (!text.is_empty()).then_some(text)
 }
 
 fn event_message(payload: &Value) -> Option<String> {
@@ -754,18 +776,65 @@ fn row_timestamp(row: &Value) -> Option<i64> {
 }
 
 pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec<Value> {
-    let Some(path) = find_session_file(base, session_id) else {
+    let Ok(Some(path)) = find_session_file(base, session_id) else {
         return Vec::new();
     };
     let Ok(file) = File::open(path) else {
         return Vec::new();
     };
+    // L’import historique conserve le préfixe lisible. La synchronisation
+    // d'un agent, elle, doit signaler une lecture interrompue au client.
+    read_codex_history(BufReader::new(file).lines().take_while(Result::is_ok)).unwrap_or_default()
+}
+
+pub(crate) fn open_codex_history(session_id: &str) -> std::io::Result<Option<File>> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Ok(None);
+    };
+    let base = PathBuf::from(home).join(".codex/sessions");
+    find_session_file(&base, session_id)?
+        .map(File::open)
+        .transpose()
+}
+
+// Dans un tour, plusieurs types de lignes peuvent répéter la même réponse.
+// Chaque texte sert d'abord de clé, puis rejoint sa rangée sans copie. Les
+// positions sont stables pendant la lecture, qui ne fait qu'ajouter des lignes.
+#[derive(Default)]
+struct AssistantTexts(HashMap<String, usize>);
+
+impl AssistantTexts {
+    fn push(&mut self, events: &mut Vec<Value>, text: String, timestamp: Option<i64>) {
+        if text.is_empty() {
+            return;
+        }
+        if let Entry::Vacant(entry) = self.0.entry(text) {
+            entry.insert(events.len());
+            let mut event = json!({"kind": "text"});
+            if let Some(ts) = timestamp {
+                event["ts"] = json!(ts);
+            }
+            events.push(event);
+        }
+    }
+
+    fn finish(&mut self, events: &mut [Value]) {
+        for (text, index) in self.0.drain() {
+            events[index]["text"] = Value::String(text);
+        }
+    }
+}
+
+pub(crate) fn read_codex_history(
+    lines: impl Iterator<Item = std::io::Result<String>>,
+) -> std::io::Result<Vec<Value>> {
     let mut events = Vec::new();
     // call_id -> (name, input, namespace). Vec plutôt que HashMap pour garder
     // l'ordre d'insertion des appels restés sans sortie (< 10³ appels).
     let mut pending_calls: Vec<(String, String, String, Option<String>)> = Vec::new();
-    let mut seen_assistant_texts = HashSet::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    let mut texts = AssistantTexts::default();
+    for line in lines {
+        let line = line?;
         let Ok(row) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -797,7 +866,6 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                     .and_then(Value::as_str)
                     .map(str::to_string);
                 pending_calls.push((call_id(), name, input, namespace));
-                continue;
             }
             "custom_tool_call_output" | "function_call_output" => {
                 let id = call_id();
@@ -831,19 +899,11 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                         timestamp,
                     ));
                 }
-                continue;
             }
             "message" => {
                 if let Some(text) = assistant_message_text(payload) {
-                    if seen_assistant_texts.insert(text.clone()) {
-                        let mut event = json!({"kind": "text", "text": text});
-                        if let Some(ts) = timestamp {
-                            event["ts"] = json!(ts);
-                        }
-                        events.push(event);
-                    }
+                    texts.push(&mut events, text, timestamp);
                 }
-                continue;
             }
             "item_completed" => {
                 let Some(item) = payload.get("item") else {
@@ -856,38 +916,28 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                 ) {
                     events.push(native_subagent_activity_update(item, timestamp));
                 }
-                continue;
             }
             "task_started" | "turn_started" => {
                 // Un rollout peut contenir plusieurs tours (resume). Le
                 // dédoublonnage ne doit couvrir qu'un tour : deux réponses
                 // identiques sur deux tours restent deux événements.
-                seen_assistant_texts.clear();
+                texts.finish(&mut events);
                 let mut event = json!({"kind": "started"});
                 if let Some(ts) = timestamp {
                     event["ts"] = json!(ts);
                 }
                 events.push(event);
-                continue;
             }
             "task_complete" | "turn_complete" => {
                 let result = event_message(payload).unwrap_or_default();
                 // Certains rollouts ne matérialisent la réponse finale que
                 // dans task_complete.last_agent_message. La rendre visible,
                 // sans la doubler si response_item.message l'a déjà portée.
-                if !result.is_empty() && seen_assistant_texts.insert(result.clone()) {
-                    let mut text = json!({"kind": "text", "text": result.clone()});
-                    if let Some(ts) = timestamp {
-                        text["ts"] = json!(ts);
-                    }
-                    events.push(text);
-                }
+                texts.push(&mut events, result, timestamp);
                 events.push(fin_du_tour(payload, true, timestamp));
-                continue;
             }
             "turn_aborted" | "task_failed" => {
                 events.push(fin_du_tour(payload, false, timestamp));
-                continue;
             }
             "mcp_tool_call_end" => {
                 let invocation = payload.get("invocation").cloned().unwrap_or(Value::Null);
@@ -910,7 +960,6 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                 });
                 ToolOutput::from(output.as_str()).put(&mut event);
                 events.push(event);
-                continue;
             }
             "patch_apply_end" => {
                 let success = payload
@@ -934,7 +983,6 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                 });
                 ToolOutput::from(raw.unwrap_or_default()).put(&mut event);
                 events.push(event);
-                continue;
             }
             "agent_reasoning" => {
                 let text = payload
@@ -945,40 +993,26 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                 if !text.is_empty() {
                     events.push(json!({"kind": "thinking", "text": text}));
                 }
-                continue;
+            }
+            "agent_message" => {
+                if let Some(raw) = payload.get("message").and_then(Value::as_str) {
+                    texts.push(&mut events, raw.trim().to_owned(), None);
+                }
+            }
+            "user_message" => {
+                // Le journal du fournisseur peut inclure les blocs d'outils Atelier.
+                if let Some(raw) = payload.get("message").and_then(Value::as_str) {
+                    let clean = crate::grok_history::strip_gallery_tool_instruction(raw.trim());
+                    let text = clean.trim();
+                    if !text.is_empty() && !text.starts_with('<') && !text.starts_with("# AGENTS") {
+                        events.push(json!({"kind": "user", "text": text}));
+                    }
+                }
             }
             _ => {}
         }
-        let kind = match item_type {
-            "user_message" => "user",
-            "agent_message" => "text",
-            _ => continue,
-        };
-        let Some(raw) = payload
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        else {
-            continue;
-        };
-        // strip des blocs d'outils Atelier (gallery/zotero/kb) sur les tours
-        // utilisateur : le rollout Codex loggue le prompt provider complet
-        let text = if kind == "user" {
-            crate::grok_history::strip_gallery_tool_instruction(raw)
-        } else {
-            raw.to_string()
-        };
-        let text = text.trim();
-        if text.is_empty()
-            || kind == "user" && (text.starts_with('<') || text.starts_with("# AGENTS"))
-        {
-            continue;
-        }
-        if kind == "text" && !seen_assistant_texts.insert(text.to_string()) {
-            continue;
-        }
-        events.push(json!({"kind": kind, "text": text}));
     }
+    texts.finish(&mut events);
     // appels restés sans sortie (rollout coupé) : les rendre quand même
     for (id, name, input, namespace) in pending_calls {
         if is_internal_collaboration_call(&name, namespace.as_deref()) {
@@ -1004,7 +1038,7 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
             ));
         }
     }
-    events
+    Ok(events)
 }
 
 // Un appel sans sortie devient un résultat sans changer le nombre d'événements.
@@ -1027,6 +1061,47 @@ pub(crate) fn load_codex_history(session_id: &str) -> Vec<Value> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn assistant_texts_keep_order_and_move_their_buffers_into_the_transcript() {
+        let mut events = Vec::new();
+        let mut texts = AssistantTexts::default();
+        let long = "Ligne de neige 🌨️\n".repeat(8192);
+        let original = long.as_ptr();
+        texts.push(&mut events, long, Some(12));
+        events.push(json!({"kind":"thinking", "text":"entre les deux"}));
+        texts.push(&mut events, "fin".into(), None);
+        texts.push(&mut events, "Ligne de neige 🌨️\n".repeat(8192), Some(45));
+        texts.finish(&mut events);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["text"].as_str().unwrap().as_ptr(), original);
+        assert_eq!(events[0]["ts"], 12);
+        assert_eq!(events[1]["text"], "entre les deux");
+        assert_eq!(events[2], json!({"kind":"text","text":"fin"}));
+    }
+
+    #[test]
+    fn a_partial_turn_keeps_every_distinct_message_without_repeating_provider_echoes() {
+        let rows = [
+            json!({"payload":{"type":"agent_message","message":" première "}}),
+            json!({"payload":{"type":"agent_message","message":"  "}}),
+            json!({"timestamp":"1970-01-01T00:00:01Z","payload":{"type":"message",
+                "role":"assistant","content":[{"type":"output_text","text":"première"}]}}),
+            json!({"payload":{"type":"user_message","message":"suite ?"}}),
+            json!({"timestamp":"1970-01-01T00:00:02Z","payload":{"type":"message",
+                "role":"assistant","content":[{"type":"output_text","text":"seconde"}]}}),
+            json!({"payload":{"type":"agent_message","message":"seconde"}}),
+        ];
+        let history = read_codex_history(rows.into_iter().map(|row| Ok(row.to_string()))).unwrap();
+        assert_eq!(
+            history,
+            vec![
+                json!({"kind":"text","text":"première"}),
+                json!({"kind":"user","text":"suite ?"}),
+                json!({"kind":"text","text":"seconde","ts":2000}),
+            ]
+        );
+    }
 
     #[test]
     fn pending_tool_result_changes_revision_without_growing_history() {
@@ -1054,6 +1129,30 @@ mod tests {
         let dir = base.join("2026/07/14");
         fs::create_dir_all(&dir).unwrap();
         dir.join(format!("rollout-2026-07-14T10-00-00-{id}.jsonl"))
+    }
+
+    #[test]
+    fn single_session_lookup_stops_at_the_match_and_reports_io_failure() {
+        let base = tempfile::tempdir().unwrap();
+        let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let target = write_rollout(base.path(), id);
+        write_rollout(base.path(), "aaaaaaaa-bbbb-cccc-dddd-000000000000");
+        let mut seen = 0;
+        assert!(visit_rollouts(base.path(), 0, &mut |_, _| {
+            seen += 1;
+            true
+        })
+        .unwrap());
+        assert_eq!(seen, 1);
+        assert_eq!(
+            find_session_file(base.path(), id).unwrap().as_ref(),
+            Some(&target)
+        );
+        assert_eq!(list_codex_sessions_from_base(base.path()).len(), 2);
+        assert!(find_session_file(&target, id).is_err());
+        assert!(find_session_file(&base.path().join("absent"), id)
+            .unwrap()
+            .is_none());
     }
 
     fn write_rollout(base: &Path, id: &str) -> PathBuf {

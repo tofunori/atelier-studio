@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { ThreadEventStoreContext } from '../../hooks/useThreadEvents';
+import { createThreadEventStore } from '../../lib/threadEventStore';
 import { setLanguage } from '../../lib/i18n';
 import { renderUi, resetTestState } from '../../test/render';
 import { ActivityBatch, ActivityStep } from './ActivityBatch';
@@ -67,6 +69,28 @@ describe('ActivityBatch', () => {
 // Une seule feuille, du premier mot de la pensée à sa relecture (2026-12-23).
 describe('la feuille de pensée', () => {
   const head = () => document.querySelector('.activity-thought-head') as HTMLButtonElement;
+  it('la pensée repliée ne lit rien et reprend le texte complet en se dépliant', () => {
+    const ask = {kind: 'user' as const, text: 'Compare.'};
+    const rows = (text: string) => [ask, {kind: 'thinking_live' as const, text}];
+    const store = createThreadEventStore({fil: rows('La mer')});
+    const read = vi.spyOn(store, 'liveText');
+    const update = (text: string) => act(() => store.update({fil: rows(text)}));
+    renderUi(<ThreadEventStoreContext.Provider value={store}>
+      <ActivityBatch {...props} actions={[writing('La mer')]} threadId="fil" />
+    </ThreadEventStoreContext.Provider>);
+    expect(body()).toBeNull();
+    update('La mer monte.');
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(head());
+    expect(body()).toBe('La mer monte.');
+    fireEvent.click(head());
+    read.mockClear();
+    update('La mer monte encore.');
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(head());
+    expect(body()).toBe('La mer monte encore.');
+  });
+
 
   it('suit la vue choisie, et garde la main donnée par un clic', () => {
     const view = renderUi(<ActivityBatch {...props} view="reflexion" actions={[writing('je réfléchis longuement')]} />);
@@ -353,6 +377,8 @@ describe('ActivityStep — étape en cours', () => {
     expect(all('[role=status]').map((status) => status.textContent)).toEqual(['Réflexion']);
     const said = document.querySelector('.activity-thought-live') as HTMLElement;
     expect(said.textContent).toBe('Je compare les deux sorties');
+    expect(said.querySelectorAll('.sw')).toHaveLength(0);
+    expect(said.querySelector('code')?.textContent).toBe('sorties');
     // Un lecteur d'écran ne suit pas une phrase qui change à chaque mot.
     expect(said).toHaveAttribute('aria-hidden', 'true');
     // Ouverte, le texte entier remplace la fenêtre de trois lignes.

@@ -31,6 +31,11 @@ export function splitInsightBlocks(text: string, streaming: boolean): InsightBlo
     }
   }
 
+  if (!text.includes("Insight")) {
+    markdown(0, text.length);
+    return blocks;
+  }
+
   function trackInlineCode(line: string) {
     for (const match of line.matchAll(/`+/g)) {
       // An escaped opener is prose; backslashes inside a code span are literal.

@@ -102,6 +102,16 @@ describe("arrivée de la bibliothèque", () => {
     expect(shown()).toHaveLength(4);
   });
 
+  it("sans sélection la fiche vise la première référence entièrement visible", () => {
+    open();
+    // La première ligne commence à 8 px. Son haut vient de sortir du cadre.
+    list().scrollTop = 9;
+    fireEvent.click(screen.getByRole("button", { name: s().info }));
+    expect(chosen()).toEqual([2]);
+    expect(server.last("zoteroArticle").key).toBe(ITEMS[1].key);
+    fireEvent.click(screen.getByLabelText(s().closeInfo));
+  });
+
   it("5 000 références : quelques dizaines de rangées montées, et toutes comptées", () => {
     open(Array.from({ length: 5000 }, (_, i) => reference(i + 1)));
     expect(shown().length).toBeLessThan(60);
@@ -317,11 +327,11 @@ describe("lire un article", () => {
     const post = vi.spyOn(frame().contentWindow!, "postMessage");
     cite(PASSAGE);
     expect(frame().src).toBe(src);
-    expect(post).toHaveBeenCalledWith({ type: "atelier-pdf-passage", page: 6, quote: PASSAGE.quote }, "*");
+    expect(post).toHaveBeenCalledWith({ type: "atelier-pdf-passage", page: 6, quote: PASSAGE.quote }, "http://gallery");
     // une annotation se dit par son identifiant : une note n'a pas de texte à chercher
     fireEvent.load(frame());
     cite({ key: "KEY1", page: 4, annot: "NOTE1" });
-    expect(post).toHaveBeenLastCalledWith({ type: "atelier-pdf-passage", page: 4, quote: "", annot: "NOTE1" }, "*");
+    expect(post).toHaveBeenLastCalledWith({ type: "atelier-pdf-passage", page: 4, quote: "", annot: "NOTE1" }, "http://gallery");
   });
 
   it("une citation d'un autre outil ne la concerne pas", () => {

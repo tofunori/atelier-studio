@@ -137,6 +137,24 @@ test("garder avec le suivant : un titre suit son texte, une chaîne trop longue 
   assert.deepEqual(cutsOf(run([{n: 31}, {n: 1, next: true}, {n: 6, box: 1}])), [[2, 0]]);
 });
 
+test("une bibliographie solidaire ne relit pas toutes les références à chaque page", () => {
+  const count = 2_000;
+  const {blocks, end} = flow(Array.from({length: count}, () => ({n: 1})));
+  const normal = cut(blocks, SHEET, end);
+  let reads = 0;
+  for (const [i, block] of blocks.entries()) {
+    Object.defineProperty(block, "next", {get() { reads++; return i < count - 1; }});
+  }
+  const linked = cut(blocks, SHEET, end);
+  assert.deepEqual(linked, normal);
+  assert.ok(reads < 4 * count, `${reads} consultations pour ${count} références`);
+  // Une nouvelle coupe doit tenir compte des retouches depuis la précédente.
+  blocks[32].lines = [2, 22, 26, 46];
+  blocks[32].h = 48;
+  for (let i = 33; i < count; i++) blocks[i].y += 24;
+  assert.notDeepEqual(cut(blocks, SHEET, end + 24).cuts, linked.cuts);
+});
+
 test("une chaîne peut tenir la feuille jusqu'au milieu du paragraphe qui la finit", () => {
   // Titre + 40 lignes : seules les deux premières lignes comptent dans la chaîne.
   const r = run([{n: 20}, {n: 1, next: true}, {n: 40}]);

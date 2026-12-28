@@ -239,98 +239,107 @@ pub struct Trouve {
     pub phrase: bool,
 }
 
-/// Position d'un mot du texte qui répond à un terme.
-struct Vu {
-    rang: usize,
-    terme: usize,
+/// Positions des mots de la fenêtre courante. Un même mot peut satisfaire
+/// plusieurs termes, par exemple « glace gla » en cours de frappe.
+struct Mot {
+    termes: u16,
     ou: Range<usize>,
 }
 
-/// Cherche dans un texte : d'abord la phrase entière, sinon les mots proches.
-/// `ecart` : `None` accepte les mots où qu'ils soient (textes courts).
+/// Dernière occurrence d'une des suites demandées, dans l'ordre du texte.
+struct Suite {
+    rang: usize,
+    longueur: usize,
+    ou: Range<usize>,
+}
+
+/// Cherche en une passe. Garder au plus les seize derniers mots suffit
+/// pour reconnaître toute phrase, même avec des termes répétés.
 pub fn chercher(texte: &str, requete: &Requete, ecart: Option<usize>) -> Trouve {
-    let mut vus: Vec<Vu> = Vec::new();
+    let mut trouve = Trouve::default();
+    if requete.vide() {
+        return trouve;
+    }
+    let termes = &requete.termes;
+    if termes.len() == 1 {
+        parcourir(texte, |mot, ou| {
+            if termes[0].va(mot) {
+                if !trouve.phrase {
+                    trouve.meilleur = Some(Endroit { morceaux: vec![ou] });
+                    trouve.phrase = true;
+                }
+                trouve.nombre += 1;
+            }
+            true
+        });
+        return trouve;
+    }
+
+    const { assert!(MOTS_MAX <= u16::BITS as usize) };
+    let mut fenetre = std::collections::VecDeque::with_capacity(termes.len());
+    let mut dernieres: Vec<Option<Suite>> = requete.suites.iter().map(|_| None).collect();
+    let mut serre = usize::MAX;
     let mut rang = 0;
-    let initiales: Vec<u8> = requete.termes.iter().map(|t| t.mot.as_bytes()[0]).collect();
-    parcourir(texte, |mot, ou| {
-        let initiale = mot.as_bytes()[0];
-        for (terme, t) in requete.termes.iter().enumerate() {
-            if initiales[terme] == initiale && t.va(mot) {
-                vus.push(Vu { rang, terme, ou: ou.clone() });
+    let mut examiner = |mots: &std::collections::VecDeque<Mot>| {
+        let debut = rang;
+        rang += 1;
+        let correspond = |suite: Range<usize>| {
+            mots.len() >= suite.len() && suite.enumerate().all(|(i, t)| mots[i].termes & (1 << t) != 0)
+        };
+        // La première phrase remplace les éventuels résultats de proximité.
+        if correspond(0..termes.len()) {
+            if !trouve.phrase {
+                let ou = mots[0].ou.start..mots[termes.len() - 1].ou.end;
+                trouve = Trouve { nombre: 0, meilleur: Some(Endroit { morceaux: vec![ou] }), phrase: true };
+            }
+            trouve.nombre += 1;
+        } else if !trouve.phrase && !requete.exacte && dernieres.len() >= 2 {
+            // À début égal, les suites sont traitées dans l'ordre de la requête.
+            for (i, suite) in requete.suites.iter().enumerate() {
+                if !correspond(suite.clone()) {
+                    continue;
+                }
+                let ou = mots[0].ou.start..mots[suite.len() - 1].ou.end;
+                dernieres[i] = Some(Suite { rang: debut, longueur: suite.len(), ou });
+                if dernieres.iter().any(Option::is_none) {
+                    continue;
+                }
+                let premiere = dernieres.iter().flatten().min_by_key(|p| p.rang).unwrap();
+                let distance = debut.saturating_sub(premiere.rang + premiere.longueur);
+                if ecart.is_some_and(|max| distance > max) {
+                    continue;
+                }
+                trouve.nombre += 1;
+                if distance < serre {
+                    serre = distance;
+                    let mut choisies: Vec<_> = dernieres.iter().flatten().collect();
+                    choisies.sort_by_key(|p| p.rang);
+                    let mut morceaux: Vec<_> = choisies.iter().map(|p| p.ou.clone()).collect();
+                    morceaux.dedup();
+                    trouve.meilleur = Some(Endroit { morceaux });
+                }
+                dernieres.fill_with(|| None);
             }
         }
-        rang += 1;
+    };
+    parcourir(texte, |mot, ou| {
+        let mut masque = 0;
+        for (i, terme) in termes.iter().enumerate() {
+            if terme.mot.as_bytes().first() == mot.as_bytes().first() && terme.va(mot) {
+                masque |= 1 << i;
+            }
+        }
+        fenetre.push_back(Mot { termes: masque, ou });
+        if fenetre.len() == termes.len() {
+            examiner(&fenetre);
+            fenetre.pop_front();
+        }
         true
     });
-    if vus.is_empty() {
-        return Trouve::default();
-    }
-    let phrases = suites(&vus, 0..requete.termes.len());
-    if !phrases.is_empty() {
-        let premier = phrases[0].1.clone();
-        return Trouve { nombre: phrases.len(), meilleur: Some(Endroit { morceaux: vec![premier] }), phrase: true };
-    }
-    if requete.exacte || requete.suites.len() < 2 {
-        return Trouve::default();
-    }
-    proches(&vus, requete, ecart)
-}
-
-/// Occurrences d'une suite de termes : (rang du premier mot, octets).
-fn suites(vus: &[Vu], termes: Range<usize>) -> Vec<(usize, Range<usize>)> {
-    let mut trouvees = Vec::new();
-    for (i, v) in vus.iter().enumerate().filter(|(_, v)| v.terme == termes.start) {
-        let mut fin = v.ou.end;
-        let mut j = i;
-        let complete = (1..termes.len()).all(|k| {
-            while j < vus.len() && vus[j].rang < v.rang + k {
-                j += 1;
-            }
-            let suivant = vus[j..].iter().take_while(|w| w.rang == v.rang + k).find(|w| w.terme == termes.start + k);
-            if let Some(w) = suivant {
-                fin = w.ou.end;
-            }
-            suivant.is_some()
-        });
-        if complete {
-            trouvees.push((v.rang, v.ou.start..fin));
-        }
-    }
-    trouvees
-}
-
-/// Fenêtres qui contiennent toutes les suites, sans se recouvrir.
-fn proches(vus: &[Vu], requete: &Requete, ecart: Option<usize>) -> Trouve {
-    // (rang, longueur en mots, suite, octets), dans l'ordre du texte.
-    let mut places: Vec<(usize, usize, usize, Range<usize>)> = Vec::new();
-    for (s, termes) in requete.suites.iter().enumerate() {
-        places.extend(suites(vus, termes.clone()).into_iter().map(|(rang, ou)| (rang, termes.len(), s, ou)));
-    }
-    places.sort_by_key(|p| (p.0, p.2));
-    let total = requete.suites.len();
-    let mut dernieres: Vec<Option<usize>> = vec![None; total];
-    let mut trouve = Trouve::default();
-    let mut serre = usize::MAX;
-    for (i, place) in places.iter().enumerate() {
-        dernieres[place.2] = Some(i);
-        if dernieres.iter().any(Option::is_none) {
-            continue;
-        }
-        let premiere = dernieres.iter().flatten().min().copied().unwrap_or(i);
-        let distance = place.0.saturating_sub(places[premiere].0 + places[premiere].1);
-        if ecart.is_some_and(|max| distance > max) {
-            continue;
-        }
-        trouve.nombre += 1;
-        if distance < serre {
-            serre = distance;
-            let mut choisies: Vec<usize> = dernieres.iter().flatten().copied().collect();
-            choisies.sort_unstable();
-            let mut morceaux: Vec<Range<usize>> = choisies.into_iter().map(|j| places[j].3.clone()).collect();
-            morceaux.dedup();
-            trouve.meilleur = Some(Endroit { morceaux });
-        }
-        dernieres = vec![None; total];
+    // Les dernières suites courtes peuvent encore compléter une proximité.
+    while !fenetre.is_empty() && !requete.exacte {
+        examiner(&fenetre);
+        fenetre.pop_front();
     }
     trouve
 }
@@ -491,6 +500,21 @@ mod tests {
         let mixte = Requete::lire("\"surface albedo\" fel");
         assert_eq!(mixte.fts_proches().unwrap(), "NEAR(\"surface albedo\" \"fel\" *, 12)");
         assert_eq!(chercher("Surface albedo then fell", &mixte, Some(ECART)).nombre, 1);
+    }
+
+    #[test]
+    fn traite_les_chevauchements_et_les_suites_en_fin_de_texte() {
+        let r = Requete::lire("été été ");
+        let t = chercher("Été été été", &r, None);
+        assert_eq!(t.nombre, 2);
+        assert_eq!(t.meilleur.unwrap().etendue(), 0.."Été été".len());
+        let r = Requete::lire("\"surface albedo\" firn");
+        let t = chercher("surface albedo du firn", &r, Some(1));
+        assert_eq!(t.meilleur.unwrap().morceaux, [0..14, 18..22]);
+        let t = chercher("surface albedo du firn puis surface albedo firn", &r, Some(1));
+        assert!(t.phrase);
+        assert_eq!(t.nombre, 1);
+        assert_eq!(chercher(&"été ".repeat(3000), &Requete::lire(&"été ".repeat(16)), None).nombre, 2985);
     }
 
     #[test]

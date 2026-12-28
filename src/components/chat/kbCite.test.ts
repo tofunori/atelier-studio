@@ -12,6 +12,29 @@ const SOURCES = [
 ];
 
 describe("decorateKbCites", () => {
+  it("indexe chaque catalogue une fois et garde le premier titre d'un id dupliqué", () => {
+    let reads = 0;
+    const items = Array.from({ length: 5_000 }, (_, n) => {
+      const id = n.toString(16).padStart(8, "0");
+      return { ...SRC(id, `Article ${n}`), get id() { reads++; return id; } };
+    });
+    const end = items[items.length - 1].id;
+    const sources = [...items, SRC(end, "Doublon")];
+    reads = 0;
+    decorateKbCites("Aucune citation", sources);
+    expect(reads).toBe(0);
+    for (let i = 0; i < 50; i++) {
+      expect(decorateKbCites(`Lecture ${i} [kb:${end}]`, sources)).toContain("Article 4999");
+    }
+    expect(reads).toBe(items.length);
+    for (let i = 0; i < 50; i++) {
+      expect(decorateKbCites(`[kb:00000001, kb:0000000f, kb:${end}]`, sources))
+        .toContain("Article 4999");
+    }
+    expect(reads).toBeLessThanOrEqual(sources.length * 2);
+    expect(decorateKbCites(`[kb:${end}]`, [SRC(end, "Renommé")])).toContain("Renommé");
+  });
+
   it("remplace l'id par le titre réel, avec la localisation", () => {
     const out = decorateKbCites("Règle X ✓ [kb:1d00b498 · p.4].", SOURCES);
     expect(out).toContain("[Abstract Dos and Don'ts: AGU26 Ed… · p.4](#atelier-kb-src?id=1d00b498&loc=p.4)");

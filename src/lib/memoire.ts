@@ -86,6 +86,7 @@ export function messageErreur(code: string | undefined): string {
     case "memory_empty": return t("memoire.error-empty");
     case "memory_too_long": return t("memoire.error-too-long");
     case "memory_unknown": return t("memoire.error-unknown");
+    case "memory_conflict": return t("memoire.error-conflict");
     default: return code || t("memoire.error");
   }
 }

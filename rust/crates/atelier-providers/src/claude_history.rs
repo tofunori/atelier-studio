@@ -144,6 +144,33 @@ pub fn claude_subagent_events(jsonl: &str) -> Vec<Value> {
     out
 }
 
+pub fn load_claude_subagent_history_from_base(
+    base: &Path,
+    session_id: Option<&str>,
+    agent_id: &str,
+) -> Vec<Value> {
+    find_transcript(base, session_id, agent_id)
+        .ok()
+        .flatten()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| claude_subagent_events(&text))
+        .unwrap_or_default()
+}
+
+// Un projet illisible n'empêche pas de trouver un autre projet. En cas
+// d'échec, différencier un fichier pas encore créé d'un parcours interrompu.
+fn observe<T>(result: std::io::Result<T>, failure: &mut Option<std::io::Error>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                *failure = Some(error);
+            }
+            None
+        }
+    }
+}
+
 /// Cherche le transcript sous `<base>/projects/*/<session>/subagents/`. Le
 /// dossier du projet dépend du répertoire de lancement ; on le parcourt plutôt
 /// que de recalculer l'encodage du CLI.
@@ -153,13 +180,13 @@ pub fn claude_subagent_events(jsonl: &str) -> Vec<Value> {
 /// une autre) : faute de fichier sous cette session, on cherche l'agent dans
 /// toutes les sessions. Son id est unique et le chemin trouvé est retenu, si
 /// bien que le sondage suivant ne refait pas la recherche.
-pub fn load_claude_subagent_history_from_base(
+fn find_transcript(
     base: &Path,
     session_id: Option<&str>,
     agent_id: &str,
-) -> Vec<Value> {
+) -> std::io::Result<Option<PathBuf>> {
     if !safe_id(agent_id) || session_id.is_some_and(|s| !safe_id(s)) {
-        return Vec::new();
+        return Ok(None);
     }
     let file = format!("agent-{agent_id}.jsonl");
     let cache_key = base.join(&file);
@@ -167,37 +194,69 @@ pub fn load_claude_subagent_history_from_base(
         .lock()
         .ok()
         .and_then(|m| m.get(&cache_key).cloned());
-    let path = cached.or_else(|| {
-        let projects: Vec<PathBuf> = std::fs::read_dir(base.join("projects"))
-            .ok()?
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
+    let mut failure = None;
+    let present = |path: &Path, failure: &mut _| {
+        observe(path.metadata(), failure).is_some_and(|m| m.is_file())
+    };
+    let path = cached.filter(|p| present(p, &mut failure)).or_else(|| {
+        let projects: Vec<PathBuf> =
+            observe(std::fs::read_dir(base.join("projects")), &mut failure)?
+                .filter_map(|entry| {
+                    let project = observe(entry, &mut failure)?.path();
+                    observe(project.metadata(), &mut failure)?
+                        .is_dir()
+                        .then_some(project)
+                })
+                .collect();
         let in_session = session_id.and_then(|session| {
             projects
                 .iter()
                 .map(|project| project.join(session).join("subagents").join(&file))
-                .find(|path| path.is_file())
+                .find(|path| present(path, &mut failure))
         });
         let found = in_session.or_else(|| {
             projects.iter().find_map(|project| {
-                std::fs::read_dir(project)
-                    .ok()?
-                    .flatten()
-                    .find_map(|session| {
-                        let path = session.path().join("subagents").join(&file);
-                        path.is_file().then_some(path)
-                    })
+                observe(std::fs::read_dir(project), &mut failure)?.find_map(|session| {
+                    let session = observe(session, &mut failure)?;
+                    let kind = observe(session.file_type(), &mut failure)?;
+                    if !kind.is_dir()
+                        && !(kind.is_symlink()
+                            && observe(session.path().metadata(), &mut failure)?.is_dir())
+                    {
+                        return None;
+                    }
+                    let path = session.path().join("subagents").join(&file);
+                    present(&path, &mut failure).then_some(path)
+                })
             })
         })?;
         if let Ok(mut map) = found_paths().lock() {
-            map.insert(cache_key.clone(), found.clone());
+            // Les identifiants ne se répètent presque jamais d'un tour à
+            // l'autre. Ne pas retenir les chemins pour toute la session.
+            if map.len() >= 128 {
+                map.clear();
+            }
+            map.insert(cache_key, found.clone());
         }
         Some(found)
     });
-    path.and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|text| claude_subagent_events(&text))
-        .unwrap_or_default()
+    match (path, failure) {
+        (None, Some(error)) => Err(error),
+        (path, _) => Ok(path),
+    }
+}
+
+/// Une lecture conditionnelle peut vérifier le contenu avant de le décoder.
+pub fn open_claude_subagent_history(
+    session_id: Option<&str>,
+    agent_id: &str,
+) -> std::io::Result<Option<std::fs::File>> {
+    let Some(base) = claude_config_dir() else {
+        return Ok(None);
+    };
+    find_transcript(&base, session_id, agent_id)?
+        .map(std::fs::File::open)
+        .transpose()
 }
 
 fn found_paths() -> &'static std::sync::Mutex<HashMap<PathBuf, PathBuf>> {
@@ -280,6 +339,31 @@ pas du json
             load_claude_subagent_history_from_base(base.path(), None, "b7c").len(),
             4
         );
+    }
+
+    #[test]
+    fn un_transcript_deplace_est_retrouve_et_une_erreur_de_parcours_est_signalee() {
+        let base = tempfile::tempdir().unwrap();
+        let projects = base.path().join("projects");
+        std::fs::write(&projects, "pas un dossier").unwrap();
+        assert!(find_transcript(base.path(), None, "a9f").is_err());
+        std::fs::rename(&projects, base.path().join("ancien")).unwrap();
+        let first = projects.join("projet/session-a/subagents");
+        let second = projects.join("projet/session-b/subagents");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let file = "agent-a9f.jsonl";
+        std::fs::write(first.join(file), SAMPLE).unwrap();
+        assert_eq!(
+            find_transcript(base.path(), None, "a9f").unwrap(),
+            Some(first.join(file))
+        );
+        std::fs::rename(first.join(file), second.join(file)).unwrap();
+        assert_eq!(
+            find_transcript(base.path(), None, "a9f").unwrap(),
+            Some(second.join(file))
+        );
+        assert_eq!(find_transcript(base.path(), None, "absent").unwrap(), None);
     }
 
     #[test]

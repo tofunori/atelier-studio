@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { ThreadEventStoreContext, useAgentTranscript } from "../../hooks/useThreadEvents";
+import { ChatPaneHidden } from "./useStreamVisibility";
 import type { AgentEvent } from "../../lib/ws";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import type { TranscriptView } from "../../lib/settings";
@@ -89,7 +91,7 @@ function stateOutcome(status: AgentDisplay["status"]) {
   return status === "working" ? "running" : status === "done" ? "done" : status === "failed" ? "failed" : "none";
 }
 
-function SubagentProse({ text, streaming = false, error = false }: { text: string; streaming?: boolean; error?: boolean }) {
+const SubagentProse = memo(function SubagentProse({ text, streaming = false, error = false }: { text: string; streaming?: boolean; error?: boolean }) {
   const mdPlugins = useMdPlugins();
   return (
     <div className={`subagent-prose msg typeset typeset-chat${error ? " is-error" : ""}`}>
@@ -98,7 +100,7 @@ function SubagentProse({ text, streaming = false, error = false }: { text: strin
         components={streaming ? MD_COMPONENTS_STREAMING : MD_COMPONENTS} />
     </div>
   );
-}
+});
 
 function SubagentViewHeader({ agent, title, threadTitle, onClose }: {
   agent: AgentDisplay; title: string; threadTitle: string; onClose: () => void;
@@ -123,7 +125,7 @@ function SubagentViewHeader({ agent, title, threadTitle, onClose }: {
 /** Un sous-agent lu à la place du chat : sa mission, puis son travail en
  * direct sur la grille du fil, jusqu'à son rapport. Le fil d'Ariane, la
  * flèche ou Échap ramènent au chat, resté monté dessous à sa position. */
-export function SubagentView({ agent, events, threadTitle, onClose, renderToolLine, plugins, view, threadId }: {
+export function SubagentView({ agent, events: initial, threadTitle, onClose, renderToolLine, plugins, view, threadId }: {
   agent: AgentDisplay;
   events: AgentEvent[];
   threadTitle: string;
@@ -133,7 +135,10 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
   view?: TranscriptView;
   threadId?: string | null;
 }) {
-  const blocks = transcriptBlocks(events);
+  const store = useContext(ThreadEventStoreContext);
+  const visible = !useContext(ChatPaneHidden);
+  const events = useAgentTranscript(store, agent.threadId, visible, initial);
+  const blocks = useMemo(() => transcriptBlocks(events), [events]);
   const title = agentTitle(agent);
   const { working, prompt, fallback, live, empty } = viewParts(agent, events, blocks);
   const lastBlock = blocks[blocks.length - 1];
@@ -142,6 +147,7 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
   const verdicts = useToolVerdicts(events, useMemo(() => buildChatTurnViewModels(events, working ? 0 : null), [events, working]));
 
   useEffect(() => {
+    if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -149,7 +155,7 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, visible]);
 
   // Suit le bas tant que le lecteur y est, comme le fil ; un défilement vers
   // le haut le laisse lire en paix.
@@ -157,14 +163,16 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
   const atBottom = useRef(true);
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [events, agent.status]);
+    if (visible && el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [events, agent.status, visible]);
 
   return (
-    <section className="subagent-view" data-testid="subagent-view" data-agent-status={agent.status} aria-label={title}>
+    <section className="subagent-view" data-testid="subagent-view" data-agent-status={agent.status}
+      data-activity-hidden={!visible || undefined} aria-label={title}>
       <SubagentViewHeader agent={agent} title={title} threadTitle={threadTitle} onClose={onClose} />
       <div className="subagent-view-scroll" ref={scrollRef}
         onScroll={(event) => {
+          if (!visible) return;
           const el = event.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         }}>

@@ -4,7 +4,7 @@
 // au suivant, (b) fermer gras/fence sur le bloc de queue pendant le stream,
 // (c) ne rien réparer une fois streaming=false (message final).
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import remarkGfm from "remark-gfm";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
@@ -132,23 +132,52 @@ describe("MdBody — non-régression du jitter en streaming (plan 066, L4)", () 
 });
 
 
-it("le code conserve son texte exact et sa couleur pendant la cadence de coloration", () => {
+it("le code conserve son texte exact et sa couleur pendant la cadence de coloration", async () => {
   vi.useFakeTimers();
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn(async (_value: string) => {});
+  Object.defineProperty(navigator, "clipboard", {configurable: true, value: {writeText}});
   const view = (code: string) => <MdBody text={"```python\n" + code} streaming components={MD_COMPONENTS_STREAMING} remarkPlugins={REMARK} rehypePlugins={REHYPE} />;
   const { container, rerender, unmount } = render(view("def hello():"));
   try {
     const code = container.querySelector(".codeblock code")!;
-    expect(code.querySelector(".hljs-keyword")?.textContent).toBe("def");
+    const keyword = code.querySelector(".hljs-keyword");
+    expect(keyword?.textContent).toBe("def");
+    rerender(view("def hello(): # <scr"));
+    expect(code.querySelector(".hljs-keyword") === keyword).toBe(true);
     rerender(view("def hello(): # <script>alert(1)</script>"));
     expect(container.querySelector(".codeblock code")).toBe(code);
     expect(code.textContent).toBe("def hello(): # <script>alert(1)</script>\n");
     expect(code.querySelector("script")).toBeNull();
-    expect(code.querySelector(".hljs-keyword")?.textContent).toBe("def");
+    expect(code.querySelector(".hljs-keyword") === keyword).toBe(true);
     expect(code.querySelector(".hljs-comment")).toBeNull();
+    await act(async () => { fireEvent.click(container.querySelector(".codeblock-bar button")!); });
+    expect(writeText).toHaveBeenCalledWith("def hello(): # <script>alert(1)</script>\n");
     act(() => vi.advanceTimersByTime(160));
-    expect(code.querySelector(".hljs-comment")?.textContent).toContain("<script>");
+    const comment = code.querySelector(".hljs-comment");
+    expect(comment?.textContent).toContain("<script>");
     expect(code.textContent).toBe("def hello(): # <script>alert(1)</script>\n");
+    rerender(view("def hello(): # <script>alert(1)</script>\n    return 42"));
+    expect(code.querySelector(".hljs-comment") === comment).toBe(true);
+    expect(code.textContent).toBe("def hello(): # <script>alert(1)</script>\n    return 42\n");
+    // Une correction en tête remplace le code sans conserver l'ancien HTML.
+    rerender(view("print('nouveau & <autre>')"));
+    expect(code.querySelector(".hljs-keyword")).toBeNull();
+    expect(code.textContent).toBe("print('nouveau & <autre>')\n");
   } finally {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
     unmount(); vi.useRealTimers();
   }
+});
+
+it("écrit le code sans langue reconnue comme du texte et conserve les lignes vides", () => {
+  const view = (body: string) => <MdBody text={"```inconnu\n" + body} streaming
+    components={MD_COMPONENTS_STREAMING} remarkPlugins={REMARK} rehypePlugins={REHYPE} />;
+  const { container, rerender } = render(view("1 < 2"));
+  const code = container.querySelector(".codeblock code")!;
+  expect(code.textContent).toBe("1 < 2\n");
+  rerender(view("1 < 2\n\n<a>&amp;"));
+  expect(code.textContent).toBe("1 < 2\n\n<a>&amp;\n");
+  expect(code.children).toHaveLength(0);
 });

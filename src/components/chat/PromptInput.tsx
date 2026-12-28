@@ -8,6 +8,7 @@ import { ProviderIcon } from "../icons";
 import { FileTypeIcon } from "./toolPresentation";
 import { ANY_MENTION, isValidSkill, MENTION_PILL, mentionLabel, PILLS } from "./mentions";
 import { pastedImages } from "../../lib/pastedImages";
+import { usePromptSize } from "./usePromptSize";
 import { InputGroupTextarea } from "../shadcn/input-group";
 
 export type Suggestion = {
@@ -88,6 +89,7 @@ export function PromptTextarea(p: {
   onPasteText: (text: string) => void;
 }) {
   const { text, setText, taRef, suggestions, selIdx, setSelIdx, applySuggestion } = p;
+  usePromptSize(taRef, text);
   return (
     <>
         <div className={`ta-wrap ${(() => {

@@ -37,6 +37,66 @@ describe("réduction par lots — parité séquentielle", () => {
     expect(reduceHarnessEvents(initial, trace)).toEqual(sequential(initial, trace));
   });
 
+  it("ne relit pas les identités du même historique à chaque image du flux", () => {
+    let reads = 0;
+    const initial: AgentEvent[] = Array.from({ length: 2000 }, (_, i) => {
+      const meta = makeMeta({ eventId: `ancien-${i}` });
+      return { kind: "text", text: "lu", ts: i, get meta() { reads += 1; return meta; } };
+    });
+    let current = reduceHarnessEvents(initial, [delta("A", "a"), delta("B", "b")]);
+    reads = 0;
+    for (let i = 0; i < 120; i++) {
+      const turn = i % 2 ? "t1" : "t2";
+      const chunk = delta("🧊", `nouveau-${i}`, turn);
+      current = reduceHarnessEvents(current, i % 3 ? [chunk] : [chunk, chunk, delta("oublié", "ancien-800", turn)]);
+    }
+    expect(reads).toBe(0);
+    expect(current.slice(-2)).toMatchObject([{ text: "AB" + "🧊".repeat(60) }, { text: "🧊".repeat(60) }]);
+  });
+
+  it("deux suites d'un même instantané ne se prêtent aucune identité", () => {
+    const last = (events: AgentEvent[]) => events[events.length - 1];
+    const history: AgentEvent[] = Array.from({ length: 100 }, (_, ts) => ({ kind: "text", text: "lu", ts }));
+    const base = reduceHarnessEvents(history, [delta("A", "a"), delta("B", "b")]);
+    const left = reduceHarnessEvents(base, [delta("C", "c")]);
+    const right = reduceHarnessEvents(base, [delta("C", "c"), delta("B", "b")]);
+    expect(last(left)).toMatchObject({ text: "ABC" });
+    expect(last(right)).toMatchObject({ text: "ABCB" });
+    expect(reduceHarnessEvents(left, [delta("C", "c")])).toBe(left);
+    expect(reduceHarnessEvents(right, [delta("B", "b")])).toBe(right);
+    expect(reduceHarnessEvents(base, [delta("B", "b")])).toBe(base);
+    expect(last(reduceHarnessEvents(base, [delta("A", "a")]))).toMatchObject({ text: "ABA" });
+    expect(last(base)).toMatchObject({ text: "AB" });
+  });
+
+  it("un remplacement du fil ou une barrière de texte invalide les identités précédentes", () => {
+    const start = reduceHarnessEvents([], [delta("A", "a"), delta("B", "b")]);
+    const changed = start.map(row => ({ ...row, meta: makeMeta({ eventId: "x", turnId: "t1" }) } as AgentEvent));
+    expect(reduceHarnessEvents(changed, [delta("x", "x")])).toBe(changed);
+    expect(reduceHarnessEvents(changed, [delta("B", "b")])[0]).toMatchObject({ text: "ABB" });
+    const final: AgentEvent = { kind: "text", text: "Fin.", ts: 50, meta: makeMeta({ eventId: "fin", turnId: "t1" }) };
+    const trace = [delta("C", "c"), final, delta("non", "fin"), delta("D", "c")];
+    expect(reduceHarnessEvents(start, trace)).toEqual(sequential(start, trace));
+  });
+
+  it("un lot sans identité ne parcourt pas la métadonnée du passé", () => {
+    const read = vi.fn(() => makeMeta({ eventId: "historique" }));
+    const prior: AgentEvent = { kind: "text", text: "avant", ts: 1, get meta() { return read(); } };
+    const legacy: AgentEvent = { kind: "delta", text: "a", ts: 1 };
+    const next = reduceHarnessEvents([prior], [legacy, legacy]);
+    expect(read).not.toHaveBeenCalled();
+    expect(next[1]).toMatchObject({ text: "aa" });
+  });
+
+  it("un identifiant nul se comporte comme en réception événement par événement", () => {
+    const history: AgentEvent[] = Array.from({ length: 40 }, (_, ts) => ({ kind: "text", text: "lu", ts }));
+    const malformed = { ...delta("X", "x"), ts: 100, meta: { ...makeMeta({ turnId: "t1" }), eventId: null } } as unknown as AgentEvent;
+    const trace = [delta("A", "a"), malformed, malformed, delta("B", "b"), malformed];
+    expect(reduceHarnessEvents(history, trace)).toEqual(sequential(history, trace));
+    const active = reduceHarnessEvent(history, malformed);
+    expect(reduceHarnessEvents(active, [malformed])).toBe(active);
+  });
+
   it("rejoue des traces mixtes et des découpages de frames variés à l'identique", () => {
     vi.spyOn(Date, "now").mockReturnValue(100);
     let seed = 271828;

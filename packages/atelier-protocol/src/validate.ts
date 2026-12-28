@@ -1,3 +1,4 @@
+import type { GetHistoryMessage, HistoryCursor } from "./envelopes.ts";
 import { HARNESS_META_REQUIRED, type HarnessEventMeta } from "./meta.ts";
 import type { ClientHelloMessage, ProtocolErrorMessage, WireAgentEvent } from "./envelopes.ts";
 import { protocolError } from "./envelopes.ts";
@@ -178,11 +179,7 @@ export function validateWireAgentEvent(raw: unknown): ParseResult<WireAgentEvent
 }
 
 /** getHistory: threadId required; afterSequence optional number ≥ 0. */
-export function validateGetHistory(msg: Record<string, unknown>): ParseResult<{
-  type: "getHistory";
-  threadId: string;
-  afterSequence?: number;
-}> {
+export function validateGetHistory(msg: Record<string, unknown>): ParseResult<GetHistoryMessage> {
   if (msg.type !== "getHistory") {
     return { ok: false, error: protocolError("invalid_payload", "type getHistory attendu") };
   }
@@ -193,12 +190,18 @@ export function validateGetHistory(msg: Record<string, unknown>): ParseResult<{
     };
   }
   if (msg.afterSequence !== undefined) {
-    if (typeof msg.afterSequence !== "number" || !Number.isFinite(msg.afterSequence) || msg.afterSequence < 0) {
+    if (typeof msg.afterSequence !== "number" || !Number.isSafeInteger(msg.afterSequence) || msg.afterSequence < 0) {
       return {
         ok: false,
         error: protocolError("invalid_payload", "afterSequence doit être un nombre ≥ 0"),
       };
     }
+  }
+  const cursor = msg.historyCursor as Partial<HistoryCursor> | undefined;
+  if (cursor !== undefined && (!cursor || typeof cursor.epoch !== "string" || !cursor.epoch.trim() ||
+      typeof cursor.eventId !== "string" || !cursor.eventId.trim() || typeof cursor.sequence !== "number" ||
+      !Number.isSafeInteger(cursor.sequence) || cursor.sequence <= 0)) {
+    return { ok: false, error: protocolError("invalid_payload", "curseur d’historique invalide") };
   }
   return {
     ok: true,
@@ -206,6 +209,7 @@ export function validateGetHistory(msg: Record<string, unknown>): ParseResult<{
       type: "getHistory",
       threadId: msg.threadId,
       afterSequence: msg.afterSequence as number | undefined,
+      historyCursor: cursor as HistoryCursor | undefined,
     },
   };
 }

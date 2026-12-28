@@ -124,6 +124,8 @@ export interface StudioEditor {
   readonly hasNativeSelectionHighlight: boolean;
   readonly hasNativeMergeDiff?: boolean;
   getValue(): string;
+  /** Texte accepté, dont seule la mise à l'écran attend la fin du glisser. */
+  pendingValue?(): string | null;
   setValue(value: string): void;
   /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */
   isSelecting?(): boolean;

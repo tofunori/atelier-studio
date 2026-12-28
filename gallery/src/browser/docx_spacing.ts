@@ -209,9 +209,14 @@ function createDocxSpacingApi() {
   function spacesOf(list: readonly DocxSpaced[], hidden: (k: number) => boolean, sums = false): Float64Array {
     const out = new Float64Array(2 * list.length);
     const styleOf = (p: DocxSpaced) => p.style || "Normal";
+    const max = Math.max, frameKey = JSON.stringify;
     /** Le dernier paragraphe de chaque cellule : un tableau imbriqué la coupe en deux. */
-    const cells = new Map<number, number>();
+    // Un tableau sans espace automatique ni contextuel n'a pas besoin
+    // d'une entrée par cellule. Attendre la première cellule visible pour
+    // faire ce contrôle, une seule fois pour tout le document.
+    let cells: Map<number, number> | null | undefined;
     const close = () => {
+      if (!cells) return;
       for (const k of cells.values()) {
         // La fin d'une cellule compte comme un paragraphe « Normal ».
         const { look } = list[k];
@@ -228,11 +233,19 @@ function createDocxSpacingApi() {
       const p = list[i], { look, cell } = p, at = p.story || "";
       let first = at !== story;
       if (first) { close(); story = at; flow = framed = -1; }
-      if (cell) { const key = (cell[0] * 65536 + cell[1]) * 1024 + cell[2]; first = !cells.has(key); cells.set(key, i); }
-      let before = first && look?.before_auto ? 0 : Math.max(0, look?.before || 0);
-      out[2 * i + 1] = Math.max(0, look?.after || 0);
+      if (cell && cells === undefined) {
+        cells = list.some(x => x.cell && (x.look?.before_auto || x.look?.after_auto || x.look?.contextual)) ? new Map() : null;
+      }
+      if (cell && cells) {
+        const key = (cell[0] * 65536 + cell[1]) * 1024 + cell[2];
+        // Seul un espace avant automatique a besoin du début de cellule.
+        if (look?.before_auto) first = !cells.has(key);
+        cells.set(key, i);
+      }
+      let before = first && look?.before_auto ? 0 : max(0, look?.before || 0);
+      out[2 * i + 1] = max(0, look?.after || 0);
       let k = -1;
-      const held = p.frame && !cell ? JSON.stringify(p.frame) : "";
+      const held = p.frame && !cell ? frameKey(p.frame) : "";
       if (held) { if (held === frame) k = framed; framed = i; }
       else {
         const near = flow < 0 ? undefined : list[flow].cell;
@@ -243,9 +256,9 @@ function createDocxSpacingApi() {
       if (k >= 0) {
         const up = list[k];
         let after = out[2 * k + 1];
-        if (styleOf(up) === styleOf(p)) {
+        if ((up.look?.contextual || look?.contextual) && styleOf(up) === styleOf(p)) {
           // Chacun retire sa part de l'espace, et rien de celle de l'autre.
-          if (up.look?.contextual) { before = Math.max(0, before - after); after = 0; }
+          if (up.look?.contextual) { before = max(0, before - after); after = 0; }
           if (look?.contextual) before = 0;
         }
         if (up.num?.label && p.num?.label) {
@@ -253,7 +266,7 @@ function createDocxSpacingApi() {
           if (up.look?.after_auto) after = 0;
           if (look?.before_auto) before = 0;
         }
-        if (!sums) before = Math.max(0, before - after);
+        if (!sums) before = max(0, before - after);
         out[2 * k + 1] = after;
       }
       out[2 * i] = before;

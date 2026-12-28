@@ -1,10 +1,10 @@
 // La question dont on lit la réponse, rappelée en une ligne en haut du chat dès
 // que sa bulle est sortie de la vue. Un clic y ramène.
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { t } from "../../lib/i18n";
 import { RowButton } from "../ui";
 import type { TimelineVirtualItem } from "./ChatTimeline";
-import { questionToRecall, type Question } from "./recalledQuestion";
+import { questionToRecall, recallPositions, type Question, type RecallHint } from "./recalledQuestion";
 import "./QuestionRecall.css";
 
 export default function QuestionRecall({ scrollerRef, rows, onJump }: {
@@ -15,21 +15,35 @@ export default function QuestionRecall({ scrollerRef, rows, onJump }: {
   const [question, setQuestion] = useState<Question | null>(null);
   // Le dernier texte reste pendant le fondu de sortie.
   const [shown, setShown] = useState<Question | null>(null);
+  const onSize = useRef<(() => void) | null>(null);
+  // Le volet peut se rétrécir sans changer scrollTop. Un seul observateur
+  // par fil, y compris quand une réponse arrive par fragments.
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
+    const resize = new ResizeObserver(() => onSize.current?.());
+    resize.observe(scroller);
+    return () => resize.disconnect();
+  }, [scrollerRef]);
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const places = recallPositions(rows);
+    const hint: RecallHint = {};
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const found = questionToRecall(scroller, rows);
+      const found = questionToRecall(scroller, rows, places, hint);
       const same = (old: Question | null) => (old?.index === found?.index && old?.text === found?.text ? old : found);
       setQuestion(same);
       if (found) setShown(same);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    onSize.current = schedule;
     schedule();
     scroller.addEventListener("scroll", schedule, { passive: true });
     return () => {
+      onSize.current = null;
       scroller.removeEventListener("scroll", schedule);
       cancelAnimationFrame(frame);
     };

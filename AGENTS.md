@@ -35,6 +35,15 @@
 - Lire l’aperçu avant `npm run rust:targets:prune -- --apply`. Ne jamais écrire
   dans le bundle `.app` au chargement d’un module sidecar.
 
+## Mesures et régressions connues
+
+Pour le chat, les PDF, Zotero, Word, LaTeX, les sauvegardes et la reprise,
+consulter le [guide de la PR 334](docs/performance/pr-334/README.md).
+Il relie les symptômes aux fichiers et tests ciblés. La commande
+`python3 docs/performance/pr-334/mesures.py` relit les mesures historiques
+hors ligne. Vérifier les changements depuis la révision mesurée avant de
+réutiliser un chiffre ou de relancer une campagne.
+
 ## Primitives shadcn et Base UI
 
 - Avant d’ajouter, mettre à jour ou migrer une primitive, lire le

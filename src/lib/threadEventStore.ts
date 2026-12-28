@@ -1,4 +1,5 @@
 import type { AgentEvent } from "./ws";
+import { turnId } from "./turnContext";
 
 export type ThreadEvents = Record<string, AgentEvent[]>;
 const EMPTY_EVENTS: AgentEvent[] = [];
@@ -16,7 +17,7 @@ const NOTE_REVEAL_MS = 200;
 const textOf = (event: AgentEvent): string => (event as { text?: string }).text ?? "";
 
 /** Vrai si `next` ne diffère de `committed` que par ses 1-2 dernières bulles
- * vivantes (même kind, mêmes places) : la liste publiée peut rester la même.
+ * vivantes (même nature, même tour, mêmes places) : la liste publiée peut rester la même.
  * Une bulle restée blanche ne s'affiche pas : son premier mot change la liste. */
 function tailOnly(committed: AgentEvent[] | undefined, next: AgentEvent[] | undefined): boolean {
   if (!committed || !next || committed.length !== next.length || !next.length) return false;
@@ -27,6 +28,9 @@ function tailOnly(committed: AgentEvent[] | undefined, next: AgentEvent[] | unde
   for (let i = from; i < n; i += 1) {
     if (committed[i] === next[i]) continue;
     if (committed[i].kind !== next[i].kind || !LIVE_TAIL_KINDS.has(next[i].kind)) return false;
+    // L'eventId change à chaque fragment. Un changement de tour, même
+    // entre deux réponses de même taille, exige une nouvelle projection.
+    if (turnId(committed[i]) !== turnId(next[i])) return false;
     if (!textOf(committed[i]).trim() && textOf(next[i]).trim()) return false;
     differing += 1;
   }

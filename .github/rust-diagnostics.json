@@ -1,0 +1,14 @@
+{
+  "problemMatcher": [
+    {
+      "owner": "atelier-cargo",
+      "severity": "error",
+      "pattern": [
+        {
+          "regexp": "^((?:error(?:\\[E[0-9]+\\])?: |thread '.+' (?:\\([0-9]+\\) )?panicked at ).+)$",
+          "message": 1
+        }
+      ]
+    }
+  ]
+}

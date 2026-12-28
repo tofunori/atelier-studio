@@ -424,6 +424,10 @@ pub(crate) fn failure(request: &Value, code: &str, message: &str) -> String {
         "threadId":request.get("threadId").or_else(|| request.pointer("/thread/id")),
         "clientMessageId":request["clientMessageId"], "projectRoot":request["projectRoot"],
         "retryable": code == "REQUEST_BUSY"});
+    if request["type"] == "getAgentHistory" {
+        error["threadId"] = request["parentThreadId"].clone();
+        error["agentThreadId"] = request["agentThreadId"].clone();
+    }
     if request["type"] == "listCodexApps" {
         error["type"] = json!("codexApps");
         error["data"] = json!([]);
@@ -683,6 +687,17 @@ where
 mod tests {
     use super::*;
     #[test]
+    fn agent_history_failure_identifies_both_threads() {
+        let request = json!({"type":"getAgentHistory", "requestId":"agent-2",
+            "parentThreadId":"parent", "agentThreadId":"child"});
+        let response: Value =
+            serde_json::from_str(&failure(&request, "REQUEST_BUSY", "busy")).unwrap();
+        assert_eq!(response["requestId"], "agent-2");
+        assert_eq!(response["threadId"], "parent");
+        assert_eq!(response["agentThreadId"], "child");
+    }
+
+    #[test]
     fn audited_route_inventory_cannot_gain_an_implicit_global_barrier() {
         let ordered = [
             "send",
@@ -756,6 +771,8 @@ mod tests {
             "goalClear",
             "setPermissionMode",
             "forgetPermission",
+            "kernelStop",
+            "kernelCommand",
             "pinPassage",
             "unpinPassage",
             "memorySave",
@@ -778,6 +795,24 @@ mod tests {
         }
         assert_eq!(classify("futureUnknownMutation"), Class::Ordered);
     }
+    #[test]
+    fn route_inventory_matches_every_top_level_match_arm() {
+        use std::collections::BTreeSet;
+        let source = include_str!("ws_router.rs");
+        let arms = source.split_once("let mut out = match msg_type {").unwrap().1
+            .split_once("other =>").unwrap().0;
+        let routed: BTreeSet<_> = arms.lines()
+            .filter_map(|line| line.strip_prefix("        "))
+            .map(|line| line.strip_prefix("| ").unwrap_or(line))
+            .filter(|line| line.starts_with('"'))
+            .flat_map(|line| line.split("=>").next().unwrap().split('|'))
+            .map(|name| name.trim().trim_matches('"'))
+            .collect();
+        let declared: BTreeSet<_> = crate::ws_router::ALL_MESSAGE_TYPES.iter().copied().collect();
+        assert_eq!(declared.len(), crate::ws_router::ALL_MESSAGE_TYPES.len());
+        assert_eq!(routed, declared);
+    }
+
     #[tokio::test]
     async fn ragdoc_ingestion_does_not_block_chat_through_global_barriers() {
         let budget = Arc::new(Budget::default());

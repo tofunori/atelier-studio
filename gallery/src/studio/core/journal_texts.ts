@@ -106,7 +106,7 @@ export function applySplice(before: string, {head, tail, middle}: Splice): strin
 
 /** Copie d'un extrait : sans elle, trois mots retiendraient en mémoire tout le
  * document dont ils viennent. */
-function detach(text: string): string {
+export function detachExcerpt(text: string): string {
   return (" " + text).slice(1);
 }
 
@@ -181,7 +181,7 @@ export class JournalTexts {
     if (depth > MAX_DEPTH) return null;
     const splice = spliceOf(this.get(of), text);
     if (splice.middle.length * 2 > text.length) return null;
-    return {...splice, middle: detach(splice.middle), of, depth};
+    return {...splice, middle: detachExcerpt(splice.middle), of, depth};
   }
 
   private keepNear(hash: string, text: string): void {

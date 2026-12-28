@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Checkbox, CheckboxIndicator } from "./checkbox";
 import { Field, FieldGroup, FieldLabel } from "./field";
 import { Input } from "./input";
-import { InputGroup, InputGroupInput, InputGroupTextarea } from "./input-group";
+import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupTextarea } from "./input-group";
 import { RadioGroup, RadioGroupItem } from "./radio-group";
 import { Switch } from "./switch";
 import { Textarea } from "./textarea";
@@ -70,6 +70,24 @@ describe("shadcn form controls", () => {
     fireEvent.click(checkbox);
     expect(switchControl).toHaveAttribute("aria-checked", "true");
     expect(checkbox).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("focuses the input from its addon without stealing focus from the action", () => {
+    render(
+      <InputGroup>
+        <InputGroupInput aria-label="Recherche" />
+        <InputGroupAddon align="block-end">
+          <span>Recherche dans le fil</span>
+          <button type="button">Effacer</button>
+        </InputGroupAddon>
+      </InputGroup>,
+    );
+    fireEvent.click(screen.getByText("Recherche dans le fil"));
+    expect(screen.getByRole("textbox", { name: "Recherche" })).toHaveFocus();
+    const clear = screen.getByRole("button", { name: "Effacer" });
+    clear.focus();
+    fireEvent.click(clear);
+    expect(clear).toHaveFocus();
   });
 
   it("keeps native text and multiline field semantics", () => {

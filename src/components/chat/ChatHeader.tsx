@@ -4,7 +4,7 @@
 // overflow, ≤ 3 actions visibles. Aucune logique métier ici : le renommage
 // reste le workflow existant côté App (callback onRename).
 import { ProjectChatTabs, type ProjectChatTab } from "./ProjectChatTabs";
-import { lazy, Suspense, useRef, useState, type ReactElement } from "react";
+import { lazy, Suspense, useRef, useState, type ComponentProps, type ReactElement } from "react";
 import { Button, IconButton, StatusBadge, SurfaceHeader, Tooltip } from "../ui";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
 import {
@@ -36,6 +36,28 @@ import type { LinkedAgentSummary } from "../../lib/threadLinks";
 import { EllipsisIcon } from "lucide-react";
 // Panneau des agents chargé à la demande : le JS d'entrée est à son budget.
 const AgentsMenu = lazy(() => import("./AgentsMenu"));
+
+// Le nombre d'agents arrive souvent avant le module. Le bouton provisoire
+// et le menu chargé partagent la même demande d'ouverture.
+function AgentsButton(props: Omit<ComponentProps<typeof AgentsMenu>, "trigger" | "open" | "onOpenChange">) {
+  const [open, setOpen] = useState(false);
+  const button = (loading: boolean) => (
+    <Button variant="ghost" size="sm" className="chat-subagents-trigger" data-running={props.running > 0 || undefined}
+      aria-label={t("chat.agents-menu-label", { count: props.running })}
+      aria-haspopup="menu" aria-expanded={!loading && open} aria-busy={loading || undefined}
+      onBlur={loading ? () => setOpen(false) : undefined}
+      onKeyDown={loading ? event => { if (event.key === "Escape") setOpen(false); } : undefined}
+      onClick={loading ? () => setOpen(value => !value) : undefined}>
+      <ToolGlyph icon={{ cat: "agent" }} />
+      {props.running > 0 && <span className="chat-subagents-count">{props.running}</span>}
+    </Button>
+  );
+  return (
+    <Suspense fallback={button(true)}>
+      <AgentsMenu {...props} trigger={button(false)} open={open} onOpenChange={setOpen} />
+    </Suspense>
+  );
+}
 
 /* Vue de la transcription (2026-08-21, façon Claude Code desktop) : le bouton
    ne montre QUE l'icône du mode actif (demande Thierry — pas de texte) ; le
@@ -160,26 +182,15 @@ export function ChatHeader(p: {
           {(p.subagents?.length || specialists.length) && p.onOpenSubagent ? (() => {
             const running = (p.subagents ?? []).filter((entry) => entry.agent.status === "working").length
               + specialists.filter((entry) => entry.running).length;
-            const trigger = (open: boolean) => (
-              <Button variant="ghost" size="sm" className="chat-subagents-trigger" data-running={running > 0 || undefined}
-                aria-label={t("chat.agents-menu-label", { count: running })}
-                aria-haspopup="menu" aria-expanded={open}>
-                <ToolGlyph icon={{ cat: "agent" }} />
-                {/* Chiffre seulement pour ceux qui travaillent. */}
-                {running > 0 && <span className="chat-subagents-count">{running}</span>}
-              </Button>
-            );
             return (
-              <Suspense fallback={trigger(false)}>
-                <AgentsMenu
-                  subagents={p.subagents ?? []}
-                  specialists={specialists}
-                  running={running}
-                  trigger={trigger}
-                  onOpenSubagent={p.onOpenSubagent}
-                  onOpenSpecialist={(id) => p.onOpenLinkedAgent?.(id)}
-                />
-              </Suspense>
+              <AgentsButton
+                key={p.activeId}
+                subagents={p.subagents ?? []}
+                specialists={specialists}
+                running={running}
+                onOpenSubagent={p.onOpenSubagent}
+                onOpenSpecialist={(id) => p.onOpenLinkedAgent?.(id)}
+              />
             );
           })() : null}
           {p.onTranscriptViewChange != null && !fold && (() => {

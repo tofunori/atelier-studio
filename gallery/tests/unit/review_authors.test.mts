@@ -192,6 +192,23 @@ test("sans lecture des passages, l'écart se lit mot à mot", () => {
   assert.equal(textWithoutAgent({since: {base: START, text: START}, writes: [{before: START, after: REWRITTEN}], live}), START.replace("P3 stays", "P3 surely stays"));
 });
 
+test("un même historique se réévalue en changeant de fichier de code ou de lecteur de passages", () => {
+  const before = "i = 1\nj = 4\n", after = before.replace("1", "2");
+  const h = {since: {base: before, text: before}, writes: [{before, after}], live: after.replace("2", "2  # retour")};
+  const read = page().textWithoutAgent;
+  const prose = read({...h, passages});
+  const code = before.replace("1", "1  # retour");
+  assert.equal(read({...h, passages, code: true}), code);
+  assert.equal(read({...h, passages}), prose);
+  let calls = 0;
+  const other = (a: string, b: string) => { calls++; return passages(a, b); };
+  assert.equal(read({...h, passages: other}), prose);
+  assert.ok(calls > 0);
+  const once = calls;
+  assert.equal(read({...h, passages: other}), prose);
+  assert.equal(calls, once);
+});
+
 for (const decisions of [false, true]) {
   test(`au hasard, ${decisions ? "avec" : "sans"} décisions en route : le texte de l'auteur revient entier`, () => {
     const lost: string[] = [], other: string[] = [];
@@ -273,4 +290,27 @@ test("une longue séance se relit en une fois, sans traîner", () => {
   const started = performance.now();
   assert.equal(page().textWithoutAgent({since, writes, live, passages}), expected);
   assert.ok(performance.now() - started < 5000, `${Math.round(performance.now() - started)} ms`);
+});
+
+test("reprendre une séance plus courte ou remanier son milieu conserve les mots de l'auteur", () => {
+  const before = text(...Array.from({length: 25}, (_, n) => `Phrase initiale du passage ${n}.`));
+  const since = {base: before, text: before}, writes: ReviewHistory["writes"][number][] = [];
+  let live = before;
+  for (let k = 0; k < 22; k++) {
+    const after = live.replace(`initiale du passage ${k}.`, `revue du passage ${k}.`);
+    writes.push({before: live, after});
+    live = after;
+  }
+  const read = page().textWithoutAgent;
+  for (const size of [22, 17, 10, 22, 8, 0, 22]) {
+    const start = writes.slice(0, size);
+    const current = (start.at(-1)?.after ?? before) + "\nTexte de l'auteur.\n";
+    assert.equal(read({since, writes: start, live: current, passages}), before + "\nTexte de l'auteur.\n");
+  }
+  const changed = writes.map((entry, i) => i === 4 ? {...entry, before: "Titre de l'auteur.\n\n" + entry.before} : entry);
+  const revision = {since, writes: changed, live, passages};
+  const expected = page().textWithoutAgent(revision);
+  assert.match(expected, /Titre de l'auteur/);
+  assert.equal(read(revision), expected);
+  assert.equal(read({since, writes, live, passages}), before);
 });

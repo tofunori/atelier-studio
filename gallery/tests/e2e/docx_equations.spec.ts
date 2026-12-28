@@ -236,15 +236,22 @@ test('docx: un geste ailleurs termine l\'équation, puis se fait', async ({page,
   await openWith(page, project, ['p1', 10, 'a=1'], ['p12', SPOT, 'b=2']);
   const ops = sent(page);
   // Un clic dans la page : elle s'écrit, et le curseur est où l'on a cliqué.
+  // Laisser « Stations » au bas de la fenêtre : la palette s'ouvre alors
+  // au-dessus de l'équation et ne recouvre pas le point du vrai clic.
+  const stations = page.locator('.d-p[data-idx="13"]');
+  const viewport = page.viewportSize()!;
+  const bottom = await stations.evaluate((p) => p.getBoundingClientRect().bottom);
+  await page.setViewportSize({width: viewport.width, height: Math.ceil(bottom) + 42});
   await chip(page, 1).click();
   await page.keyboard.press('End');
   await page.keyboard.type('+c');
-  await page.locator('.d-p[data-idx="13"]').click({position: {x: 3, y: 8}});
+  await stations.click({position: {x: 3, y: 8}});
   await expect(panel(page)).toHaveCount(0);
   await expect.poll(() => ops.map((o) => o.latex)).toEqual(['b=2+c']);
   expect(await caret(page)).toBe('13 «  »');
   await page.keyboard.type('Les ');
-  await expect(page.locator('.d-p[data-idx="13"]')).toHaveText('Les Stations');
+  await expect(stations).toHaveText('Les Stations');
+  await page.setViewportSize(viewport);
 
   // Un clic sur une autre équation : la première s'écrit, la seconde s'ouvre.
   await chip(page, 1).click();

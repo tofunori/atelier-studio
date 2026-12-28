@@ -20,7 +20,6 @@ import { buildHighlightContext } from "../lib/highlightContext";
 import { annotationCarried, buildAnnotationBlock, snapSelectionToWords, undeliveredMarks } from "../lib/annotations";
 import { changeThreadMarks, subscribeThreadMarks, threadMarks } from "../lib/threadMarks";
 import { useThreadOverlay, useThreadState } from "../hooks/useThreadState";
-import { findTextRanges } from "../lib/markRanges";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
 import { RowButton } from "./ui";
@@ -54,6 +53,7 @@ import { pluginCanAttach, type PluginCatalogEntry } from "../lib/plugins";
 import { sendMotion } from "../lib/chat/sendMotion";
 import { currentGoal } from "../lib/chat/currentGoal";
 import type { ReaderScroll } from "../lib/chat/readerScroll";
+import { ChatPaneHidden } from "./chat/useStreamVisibility";
 import { titresRepris } from "../lib/chat/thinkingDedup";
 import { modePourFournisseur } from "./chat/modeApresPlan";
 import { composerDraftKey, usePromptText, type DraftAttachment, type FollowUpMode, type PromptSource, type QueuedTurn } from "../lib/chatDraftStore";
@@ -232,6 +232,7 @@ export default function Chat(p: {
   onOpenModelSettings?: () => void;
   /** L'application hôte peut ouvrir l'agent dans son panneau secondaire. */
   onOpenAgent?: (agent: AgentDisplay) => void;
+  onReadAgent?: (id: string) => () => void;
   /** `false` : rien n'a été pris, le texte et les fichiers restent au champ. */
   onSubmit: (
     prompt: string,
@@ -255,64 +256,6 @@ export default function Chat(p: {
   const text = p.draftSource ? sourcedText : (p.draftText ?? localText);
   const setText = p.draftSource?.set ?? p.onDraftTextChange ?? setLocalText;
   const taRef = useRef<HTMLTextAreaElement>(null);
-  // resync la hauteur quand le texte change autrement que par frappe
-  // (suggestion appliquée, envoi qui vide la boîte…)
-  useLayoutEffect(() => {
-    const ta = taRef.current;
-    if (!ta) return;
-    const resize = () => {
-      const previousScrollTop = ta.scrollTop;
-      const followCaretToEnd = ta.dataset.composerFollowCaret === "end";
-      delete ta.dataset.composerFollowCaret;
-      // champ vide : hauteur CSS fixe, sans mesure — sous WebKit le placeholder
-      // compte dans scrollHeight et gonfle la boîte au montage (largeur pas prête)
-      if (text === "") {
-        const before = ta.offsetHeight;
-        ta.style.height = "";
-        ta.style.overflowY = "";
-        ta.scrollTop = 0;
-        sendMotion()?.collapseComposer(ta, before);
-        return;
-      }
-      // Mesure sous hauteur extérieure FIGÉE : le passage par height:auto
-      // rétrécit le textarea un instant, le fil au-dessus grandit, son
-      // scrollTop est clampé, puis le filet re-scrollait en animé — le
-      // transcript oscillait à chaque frappe d'un prompt multi-ligne (mesuré
-      // Playwright 2026-08-23 : amplitude 53 px, motif clamp→remontée).
-      const wrap = ta.parentElement;
-      const lockHeight = wrap?.offsetHeight;
-      if (wrap && lockHeight) wrap.style.minHeight = `${lockHeight}px`;
-      ta.style.height = "auto";
-      ta.style.height = Math.min(ta.scrollHeight, 220) + "px";
-      if (wrap) wrap.style.minHeight = "";
-      // au plafond 220px : réactiver le scroll (le CSS le cache pour éviter la
-      // scrollbar fantôme due à l'arrondi WebKit d'1px)
-      const overflows = ta.scrollHeight > 220;
-      ta.style.overflowY = overflows ? "auto" : "";
-      if (overflows) {
-        // Le passage temporaire par height:auto peut remettre WebKit en haut du
-        // textarea. Pendant une frappe en fin de prompt, garder le curseur et les
-        // dernières lignes visibles; pendant une édition au milieu, préserver la
-        // position choisie par l'utilisateur.
-        ta.scrollTop = followCaretToEnd ? ta.scrollHeight : previousScrollTop;
-        const backdrop = ta.parentElement?.querySelector<HTMLElement>(".ta-backdrop");
-        if (backdrop) backdrop.scrollTop = ta.scrollTop;
-      }
-    };
-    resize();
-    window.addEventListener("app-theme-changed", resize);
-    let width = ta.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (ta.clientWidth === width) return;
-      width = ta.clientWidth;
-      resize();
-    });
-    observer.observe(ta);
-    return () => {
-      window.removeEventListener("app-theme-changed", resize);
-      observer.disconnect();
-    };
-  }, [text]);
   const [provider, setProvider] = useState<string>("claude");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
@@ -559,35 +502,6 @@ export default function Chat(p: {
       if (h.threadId === p.threadId && texts.has(h.text)) wsSend({ type: "removeHighlight", id: h.id });
     }
   }
-  // applique les marques via la CSS Custom Highlight API (aucune chirurgie DOM)
-  useEffect(() => {
-    const H = (window as any).Highlight;
-    const reg = (CSS as any).highlights;
-    if (!H || !reg || !messagesRef.current) return;
-    // recherche aplatie (src/lib/markRanges.ts) : un passage qui traverse du
-    // gras, un lien ou deux paragraphes DOIT matcher — la recherche nœud par
-    // nœud d'origine ne trouvait que les sélections d'un seul nœud texte.
-    const find = (needle: string) => findTextRanges(messagesRef.current!, needle);
-    const colors=["amber","green","blue","red"];
-    const refresh = () => {
-      const an = new H();
-      const colored=Object.fromEntries(colors.map(color=>[color,new H()]));
-      for (const m of marks) for (const r of find(m.text)) (m.color&&colored[m.color]?colored[m.color]:an).add(r);
-      reg.set("chat-an", an);
-      for(const color of colors)reg.set(`chat-highlight-${color}`,colored[color]);
-    };
-    let frame = 0;
-    const observer = new MutationObserver(() => {
-      if (!frame) frame = requestAnimationFrame(() => { frame=0; refresh(); });
-    });
-    observer.observe(messagesRef.current, {childList:true, subtree:true, characterData:true});
-    refresh();
-    return () => {
-      observer.disconnect();
-      if(frame) cancelAnimationFrame(frame);
-      reg.delete("chat-an");for(const color of colors)reg.delete(`chat-highlight-${color}`);
-    };
-  }, [marks, p.events]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -931,6 +845,8 @@ export default function Chat(p: {
       || (b.agent.startTs ?? 0) - (a.agent.startTs ?? 0));
   }, [p.events, p.eventsByThreadId, turnViewModels, toolVerdicts]);
   const viewedAgent = viewedAgentId ? threadSubagents.find((entry) => entry.agent.threadId === viewedAgentId)?.agent ?? null : null;
+  const readingId = viewedAgent?.threadId;
+  React.useLayoutEffect(() => readingId ? p.onReadAgent?.(readingId) : undefined, [readingId, p.onReadAgent]);
 
   // Un seul format de durée dans tout le fil (« 44 s », « 3 min 47 s »).
   const fmtWorkDur = fmtClock;
@@ -1009,13 +925,23 @@ export default function Chat(p: {
   // le travail reste tel quel, sans même l'en-tête du pli, qui pousserait le
   // texte lu. Décidé pendant le rendu : rien n'est démonté puis remonté.
   const lastFold = turnViewModels[turnViewModels.length - 1]?.fold?.key ?? null;
-  const [settled, setSettled] = useState({ threadId: p.threadId, fold: lastFold });
-  if (settled.threadId !== p.threadId || settled.fold !== lastFold) {
-    setSettled({ threadId: p.threadId, fold: lastFold });
-    if (lastFold && settled.threadId === p.threadId) {
+  // La vue du sous-agent recouvre le fil parent, mais doit continuer
+  // à afficher ses propres résultats pendant la suspension de celui-ci.
+  const paneHidden = React.useContext(ChatPaneHidden) || viewedAgent != null;
+  const [settled, setSettled] = useState({
+    threadId: p.threadId, fold: lastFold, covered: paneHidden ? [] as string[] : null,
+  });
+  if (settled.threadId !== p.threadId || settled.fold !== lastFold || paneHidden !== (settled.covered != null)) {
+    // Avant le display:none, retenir les clés visibles, jamais les nœuds.
+    // L'ancre seule peut désigner la question juste au-dessus du travail.
+    const foldChanged = lastFold && settled.fold !== lastFold;
+    const watched = settled.threadId === p.threadId && (paneHidden || foldChanged)
+      ? settled.covered ?? readerRef.current?.onScreen().flatMap(row => row.dataset.rowKey ?? []) ?? []
+      : [];
+    setSettled({ threadId: p.threadId, fold: lastFold, covered: paneHidden ? watched : null });
+    if (lastFold && foldChanged && watched.length) {
       const kept = new Set(renderedEvents.map((row) => row.key));
-      const watched = readerRef.current?.onScreen() ?? [];
-      if (watched.some(({ dataset }) => dataset.rowKey && !kept.has(dataset.rowKey))) folds.hold(lastFold);
+      if (watched.some(key => !kept.has(key))) folds.hold(lastFold);
     }
   }
 
@@ -1093,6 +1019,7 @@ export default function Chat(p: {
 
   const chatHeader = p.threadId ? (
         <ChatHeader
+          activeId={p.threadId}
           compact={p.headerInTopBar}
           title={p.threadTitle || t("app.new-chat-title")}
           provider={p.threadProvider ?? ""}
@@ -1152,6 +1079,8 @@ export default function Chat(p: {
         </nav>
       ) : null}
       <ChatTimeline
+        paneHidden={paneHidden}
+        collapsed={p.layout === "atelier"}
         thread={{
           threadId: p.threadId,
           events: p.events,
@@ -1196,6 +1125,7 @@ export default function Chat(p: {
         <Suspense fallback={null}><ReviewStrip session={review} /></Suspense>
       )}
       {notice && <ChatNotice key={notice.clientMessageId || notice.requestType || notice.kind || 'notice'} notice={notice} />}
+      <ChatPaneHidden.Provider value={paneHidden}>
       <ChatComposer
         scopeKey={composerKey}
         input={{
@@ -1264,6 +1194,7 @@ export default function Chat(p: {
           kernel: p.threadId && p.kernelOn !== undefined ? { on: p.kernelOn } : undefined,
         }}
       />
+      </ChatPaneHidden.Provider>
       {vide && (
         // trois gestes qui existent vraiment (palette, accueil des projets,
         // collage d'une image dans le champ) : rien d'autre sur l'écran vide

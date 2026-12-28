@@ -10,6 +10,7 @@
 // pour défiler) : seul compte ce qui a vraiment bougé. Essais dans un vrai
 // navigateur : tests/visual/chat-defilement.spec.ts.
 import { prefersReducedMotion } from "../motion";
+import { rememberPassage } from "./movedSelection";
 
 /** Plus près que cela, la personne est à la fin du fil. */
 const NEAR_END_PX = 32;
@@ -46,6 +47,8 @@ export interface ReaderScroll {
   release(): void;
   /** Une réponse s'écrit : la vue glisse au lieu de sauter. */
   setLive(live: boolean): void;
+  /** La galerie recouvre la vue ou le panneau n'a plus de dimensions. */
+  setHidden(hidden: boolean): void;
   /** Un autre mouvement tient la vue. `cancel` l'arrête si la personne la
    * reprend ; la fonction renvoyée rend la main quand il est terminé. */
   takeOver(cancel: () => void): () => void;
@@ -60,12 +63,21 @@ export interface ReaderScroll {
 /** Ce que la personne lit, sa place dans la vue, et la rangée qui le porte. */
 type Anchor = { el: HTMLElement; row: HTMLElement; top: number; rowTop: number };
 
+// LegendList vient d'écrire la hauteur de ce bloc sans bordure ni remplissage.
+// Lire offsetHeight dans le MutationObserver forcerait la mise en page avant
+// la prochaine image. Garder le même arrondi en pixels sur la hauteur
+// totale et laisser le navigateur résoudre les autres unités.
+function listHeight(block: HTMLElement): number {
+  const height = block.style.height;
+  return /^\d+(?:\.\d+)?px$/.test(height) ? Math.round(parseFloat(height)) : block.offsetHeight;
+}
+
 /** `onChange` reçoit : la vue suit-elle la fin ? la fin est-elle hors de vue ? */
 export function attachReaderScroll(
   scroller: HTMLElement,
   onChange: (following: boolean, away: boolean) => void,
 ): ReaderScroll {
-  const openedAt = performance.now();
+  let openedAt = performance.now();
   let following = true;
   let away = false;
   let told = true;
@@ -77,6 +89,10 @@ export function attachReaderScroll(
   let opened: { trigger: HTMLElement; until: number } | null = null;
   let anchor: Anchor | null = null;
   let frame = 0;
+  let stopped = false;
+  let hidden = false;
+  let waiting = false;
+  let wake: number | undefined;
   let lastFrame = 0;
   // WebKit arrondit scrollTop à l'entier : sans la position exacte, un pas de
   // moins d'un pixel n'avancerait jamais.
@@ -91,6 +107,7 @@ export function attachReaderScroll(
   let inner: { el: HTMLElement; until: number } | null = null;
   let pressed = false;
   let selecting = false;
+  let passage: ReturnType<typeof rememberPassage> = null;
   let pointerX = -1;
   let cancelOther: (() => void) | null = null;
   // Place gardée sous le fil, et sa hauteur sans elle.
@@ -110,11 +127,24 @@ export function attachReaderScroll(
   const left = (now: number) =>
     Math.min(end(), ...recentEnds(now).map((past) => past.top)) - scroller.scrollTop;
   const topOf = (el: HTMLElement) => el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-  const kick = () => { if (!frame) frame = requestAnimationFrame(step); };
+  const kick = () => { if (!stopped && !hidden && !frame) frame = requestAnimationFrame(step); };
   /** La personne agit sur le fil : le suivi attend, sans rien décider. */
   const held = (now: number) => !!cancelOther || pressed || now < handUntil || now < scrollUntil;
+  // Une pression peut durer plusieurs secondes. Le relâchement ou la fin du
+  // mouvement d'envoi nous prévient. Une seule minuterie couvre l'inertie.
+  const waitForHand = () => {
+    if (stopped || hidden || wake != null) return;
+    waiting = pressed || !!cancelOther;
+    if (waiting) return;
+    const delay = Math.ceil(Math.max(handUntil, scrollUntil) - performance.now());
+    if (delay <= 0) { kick(); return; }
+    wake = window.setTimeout(() => {
+      wake = undefined;
+      waitForHand();
+    }, delay);
+  };
   /** Ce mouvement vient-il de la personne, ou de la mise en page ? */
-  const byHand = (now: number) => pressed || now < scrollUntil || now - layoutAt > QUIET_MS
+  const byHand = (issuedAt: number) => pressed || issuedAt < scrollUntil || issuedAt - layoutAt > QUIET_MS
     || (pointerX >= 0 && pointerX >= scroller.getBoundingClientRect().right - SCROLLBAR_PX);
   const smooth = (now: number) => !prefersReducedMotion()
     && (gliding || goal != null || (now > openedAt + OPENING_MS && (live || now < glideUntil)));
@@ -203,12 +233,24 @@ export function attachReaderScroll(
    * viendra la remplir : elle part avec ce qui se replie (le travail du tour),
    * sinon en douceur (giveBack). */
   const keepRoom = () => {
-    if (!list) return;
-    const now = performance.now();
-    const lost = tall - list.offsetHeight;
-    tall = list.offsetHeight;
+    if (!list || hidden) return;
+    // La liste peut rétablir sa hauteur dans la même tâche. Le navigateur
+    // a néanmoins pu ramener la vue au bas intermédiaire. Le scroll arrive
+    // avant le ResizeObserver, même quand la hauteur finale est inchangée.
+    layoutAt = performance.now();
+    const height = listHeight(list);
+    const lost = tall - height;
+    if (!lost) return;
+    tall = height;
+    // Une correction tardive de la hauteur virtuelle peut déplacer la fin
+    // sans redimensionner une seule rangée montée. Reprendre le suivi si
+    // l'allongement dépasse l'espace déjà réservé.
+    if (following && lost < -room) {
+      if (held(layoutAt)) waitForHand();
+      else kick();
+    }
     const wanted = lost < 0 ? Math.max(0, room + lost)
-      : !following || held(now) || !lost ? room
+      : !following || held(performance.now()) ? room
         : !live ? 0 : room + lost <= ROOM_PX ? room + lost : room;
     if (wanted === room) return;
     setRoom(wanted);
@@ -221,7 +263,7 @@ export function attachReaderScroll(
    * Vrai s'il faut continuer à l'image suivante. */
   const giveBack = (now: number, elapsed: number): boolean => {
     if (!room || live) return false;
-    if (held(now)) return true;
+    if (held(now)) { waitForHand(); return false; }
     const seen = Math.min(room, Math.max(0, room - (end() - scroller.scrollTop)));
     const next = !following ? seen : prefersReducedMotion() ? 0 : seen * Math.exp(-elapsed / ROOM_TAU_MS);
     if (next === room) return false;
@@ -281,44 +323,74 @@ export function attachReaderScroll(
       return;
     }
     // La boucle reste en vie : ce qui a poussé entre-temps sera rattrapé.
-    if (cancelOther || (goal == null && held(now))) { kick(); return; }
+    if (cancelOther || (goal == null && held(now))) { waitForHand(); return; }
     if (!smooth(now)) { write(to); goal = null; return; }
     lastFrame = now;
     if (Math.abs(top - exact) > 1) exact = top;
     // De très loin, on se pose près de la fin et on glisse le reste.
     if (to - exact > 2 * scroller.clientHeight) exact = to - 1.5 * scroller.clientHeight;
-    exact = Math.min(to, exact + Math.max(1, (to - exact) * (1 - Math.exp(-elapsed / TAU_MS))));
+    // Pendant la frappe, les derniers pixels d'une ligne relançaient les
+    // mesures de la liste un pixel par image. Terminer la ligne à 320 px/s,
+    // avec un pas borné même si une image tarde. Les sauts demandés par la
+    // personne et le suivi au repos gardent leur amortissement.
+    const floor = live && following && !gliding && goal == null
+      ? Math.max(1, Math.min(6, elapsed * 0.32)) : 1;
+    exact = Math.min(to, exact + Math.max(floor, (to - exact) * (1 - Math.exp(-elapsed / TAU_MS))));
     write(exact);
-    kick();
+    if (wrote >= to) {
+      lastFrame = giving ? now : 0;
+      goal = null;
+      gliding = false;
+    } else kick();
   }
 
   /** Une rangée ou la vue vient de changer de taille, avant la peinture. */
   const onResize = () => {
+    if (hidden) return;
     const now = layoutAt = performance.now();
     recentEnds(now).push({ at: now, top: end() });
     if (opened) { if (!following) keepReading(); reveal(now); }
     if (!following) {
       if (goal == null) keepReading();
       tell();
-    } else if (held(now) || smooth(now)) kick();
+    } else if (held(now) && goal == null) waitForHand();
+    else if (smooth(now)) kick();
     else if (end() - scroller.scrollTop > 1) write(end());
   };
 
-  const onScroll = () => {
+  const onScroll = (event: Event) => {
+    if (hidden) return;
     const now = performance.now();
+    // Le rendu du texte définitif peut retenir l'événement plus longtemps
+    // que le délai d'un geste. Le dater à sa création si les horloges sont
+    // compatibles. Garder l'heure de réception pour la reprise du suivi.
+    const issuedAt = event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now;
     const top = scroller.scrollTop;
     const gap = end() - top;
-    const hand = !cancelOther && Math.abs(top - wrote) >= 1 && byHand(now);
+    const hand = !cancelOther && Math.abs(top - wrote) >= 1 && byHand(issuedAt);
     // Le navigateur finit de glisser après la touche ou le cran de molette.
-    if (hand) scrollUntil = Math.max(scrollUntil, now + GESTURE_MS);
+    if (hand) {
+      // Le geste a déjà dépassé la dernière écriture. S'il y revient, ce
+      // sera bien une nouvelle position choisie par la personne.
+      wrote = -1;
+      scrollUntil = Math.max(scrollUntil, now + GESTURE_MS);
+    }
     if (following) {
       const climbed = peak - top;
       if (!hand || gap <= 1 || climbed <= 0) peak = top;
       else if (climbed >= CLIMB_PX) leave();
-      kick();
+      if (gap > 1 || (room && !live)) {
+        if (following && goal == null && held(now)) waitForHand();
+        else kick();
+      }
     } else if (hand) {
       anchor = pick();
-      if (!selecting && top > lastTop && lastGap - left(now) >= 1 && left(now) <= NEAR_END_PX) back();
+      if (!selecting && top > lastTop) {
+        // La molette a pu toucher la fin peinte avant l'arrivée d'un
+        // paragraphe. Dater aussi la distance du geste qui l'a parcourue.
+        const remaining = left(issuedAt);
+        if (lastGap - remaining >= 1 && remaining <= NEAR_END_PX) back();
+      }
       if (room && !live) kick();
     }
     lastTop = top;
@@ -334,6 +406,7 @@ export function attachReaderScroll(
     const cancel = cancelOther;
     cancelOther = null;
     cancel?.();
+    if (waiting) waitForHand();
   };
 
   /** Le bloc du fil (sortie, code, tableau) qui prend ce cran de molette. */
@@ -364,7 +437,7 @@ export function attachReaderScroll(
     if (event.deltaY > 0 && !following && !selecting && left(now) <= 1) back();
   };
   const onKey = (event: KeyboardEvent) => {
-    if (!SCROLL_KEY.test(event.key)
+    if (hidden || !SCROLL_KEY.test(event.key)
       || (event.target as HTMLElement).closest?.("input, textarea, select, [contenteditable='true']")) return;
     scrolling();
   };
@@ -373,14 +446,18 @@ export function attachReaderScroll(
     if (!pressed) return;
     pressed = false;
     handUntil = performance.now() + GESTURE_MS;
+    if (waiting) waitForHand();
   };
   const onMove = (event: PointerEvent) => {
+    if (hidden) return;
     pointerX = scroller.contains(event.target as Node) ? event.clientX : -1;
     // un bouton lâché hors de la fenêtre, ou sur la barre de défilement
     if (!event.buttons) onUp();
   };
   const onSelection = () => {
+    if (hidden) return;
     const selection = document.getSelection();
+    passage = rememberPassage(scroller, selection);
     const node = selection && !selection.isCollapsed ? selection.anchorNode : null;
     const now = !!node && scroller.contains(node);
     if (now === selecting) return;
@@ -400,11 +477,11 @@ export function attachReaderScroll(
     scrollUntil = 0;
     handUntil = performance.now() + GESTURE_MS;
     requestAnimationFrame((now) => {
-      if (!trigger.isConnected || (trigger.getAttribute("aria-expanded") === "true") === wasOpen) return;
+      if (stopped || hidden || !trigger.isConnected || (trigger.getAttribute("aria-expanded") === "true") === wasOpen) return;
       anchor = place;
       if (!wasOpen) opened = { trigger, until: now + REVEAL_MS };
       // Refermé à la fin du fil : on suit de nouveau, une fois la liste remesurée.
-      else requestAnimationFrame(() => { if (!following && !selecting && end() - scroller.scrollTop <= NEAR_END_PX) back(); });
+      else requestAnimationFrame(() => { if (!stopped && !hidden && !following && !selecting && end() - scroller.scrollTop <= NEAR_END_PX) back(); });
     });
   };
 
@@ -421,7 +498,7 @@ export function attachReaderScroll(
     const block = scroller.querySelector<HTMLElement>(CONTENT)?.lastElementChild as HTMLElement | null | undefined;
     if (block && block !== list) {
       list = block;
-      tall = block.offsetHeight;
+      tall = listHeight(block);
       height.disconnect();
       height.observe(block, { attributes: true, attributeFilter: ["style"] });
     }
@@ -432,7 +509,13 @@ export function attachReaderScroll(
       observer?.observe(box);
     }
   };
-  const rows = new MutationObserver(track);
+  const rows = new MutationObserver(records => {
+    passage?.restore(list, records);
+    // Le ResizeObserver suit déjà tout changement de taille dans une
+    // rangée. L'ajout d'un mot ne crée pas de conteneur à observer.
+    if (records.some(({target, addedNodes}) => addedNodes.length
+      && !(target instanceof Element && target.closest(ROW)))) track();
+  });
   observer?.observe(scroller);
   rows.observe(scroller, { childList: true, subtree: true });
   track();
@@ -463,12 +546,46 @@ export function attachReaderScroll(
       live = value;
       if (room && !live) kick();
     },
+    setHidden(value) {
+      if (hidden === value) return;
+      hidden = value;
+      if (hidden) {
+        // Une mesure à zéro remplacerait l'ancre de lecture. Garder sa
+        // position et interrompre aussi le mouvement d'un envoi en cours.
+        cancelAnimationFrame(frame);
+        frame = 0;
+        window.clearTimeout(wake);
+        wake = undefined;
+        pressed = waiting = gliding = false;
+        passage = null;
+        pointerX = -1;
+        inner = null;
+        opened = null;
+        goal = null;
+        handUntil = scrollUntil = 0;
+        ends.length = 0;
+        const cancel = cancelOther;
+        cancelOther = null;
+        cancel?.();
+        return;
+      }
+      // Comme à l'ouverture, les premières mesures remplacent des valeurs
+      // estimées. Ne pas faire défiler tout le texte arrivé entre-temps.
+      openedAt = layoutAt = performance.now();
+      if (list) tall = listHeight(list);
+      if (room) setRoom(0);
+      if (following) write(end());
+      else keepReading();
+      onSelection();
+      tell();
+    },
     takeOver(cancel) {
       cancelOther?.();
       cancelOther = cancel;
       return () => {
         if (cancelOther !== cancel) return;
         cancelOther = null;
+        waiting = false;
         peak = lastTop = scroller.scrollTop;
         lastGap = end() - lastTop;
         if (!following) anchor = pick();
@@ -477,10 +594,11 @@ export function attachReaderScroll(
     },
     layout() {
       layoutAt = performance.now();
-      if (!following || smooth(layoutAt)) kick();
+      if (following && goal == null && held(layoutAt)) waitForHand();
+      else if (!following || smooth(layoutAt)) kick();
     },
     onScreen() {
-      if (following) return [];
+      if (following || hidden) return [];
       const view = scroller.getBoundingClientRect();
       return [...scroller.querySelectorAll<HTMLElement>(ROW)].filter((row) => {
         const box = row.getBoundingClientRect();
@@ -488,12 +606,16 @@ export function attachReaderScroll(
       });
     },
     stop() {
+      stopped = true;
+      passage = null;
+      window.clearTimeout(wake);
       height.disconnect();
       if (list?.parentElement) list.parentElement.style.borderBottom = "";
       cancelAnimationFrame(frame);
       observer?.disconnect();
       rows.disconnect();
       cancelOther?.();
+      cancelOther = null;
       scroller.removeEventListener("scroll", onScroll);
       scroller.removeEventListener("wheel", onWheel);
       scroller.removeEventListener("touchmove", scrolling);

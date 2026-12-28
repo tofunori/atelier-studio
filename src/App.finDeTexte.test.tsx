@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => false,
   invoke: vi.fn(async (cmd: string) => {
     if (cmd === "sidecar_port") return { port: 4242, token: "tok-fixture" };
     if (cmd === "start_atelier") return "http://127.0.0.1:18790/";
@@ -30,6 +31,40 @@ const reponse = () => {
 const attendre = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); await flushMicrotasks(4); });
 
 describe("la fin d'une réponse", () => {
+  it("au retour dans la fenêtre, lit aussi les fragments reçus sans image d’animation", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await type("explique le bilan de masse");
+    const delta = (seq: number, text: string) =>
+      pushEvent(sock, "thread-A", { kind: "delta", text, meta: serverMeta(`d-${seq}`, seq, { durable: false }) });
+    await delta(10, "Le bilan ");
+    await attendre(1000);
+    expect(reponse()).toBe("Le bilan");
+    const hidden = vi.spyOn(document, "hidden", "get");
+    const visibility = (value: boolean) => {
+      hidden.mockReturnValue(value);
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    };
+    try {
+      visibility(true);
+      // La fenêtre réduite ne fournit plus de requestAnimationFrame.
+      const fragment = "tient compte de la neige et de la fonte. ";
+      await delta(11, fragment);
+      await delta(12, "🏔️");
+      expect(reponse()).toBe("Le bilan");
+      visibility(false);
+      const texte = "Le bilan " + fragment + "🏔️";
+      expect(reponse()).toBe(texte);
+      await attendre(120);
+      expect(reponse()).toBe(texte);
+      await delta(13, " Suite.");
+      await attendre(1000);
+      expect(reponse()).toBe(texte + " Suite.");
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
   it("le texte définitif prend la place de la bulle sans se retaper", async () => {
     const { sock } = await mountApp();
     await openThread(sock);

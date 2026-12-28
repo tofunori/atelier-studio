@@ -83,6 +83,15 @@ describe("Insight presentation", () => {
     ]) expect(splitInsightBlocks(source, false).every((block) => block.kind === "markdown")).toBe(true);
   });
 
+  it("preserves blank lines and code while a possible Insight title is still arriving", () => {
+    const before = "Exemple\n\n```md\n★ autre titre\n```\n\n";
+    for (const suffix of ["", "★ Insig", "★ Insight", "★ Insight ──"]) {
+      const text = before + suffix;
+      expect(splitInsightBlocks(text, true)).toEqual([{kind: "markdown", text, start: 0, complete: true}]);
+    }
+    expect(splitInsightBlocks(" \n\t\r\n", true)).toEqual([]);
+  });
+
   it("does not consume a final message with an unmatched opening delimiter", () => {
     const source = `Avant.\n\n${OPEN}\nTexte sans fermeture.`;
     expect(splitInsightBlocks(source, false)).toEqual([{ kind: "markdown", start: 0, text: source, complete: true }]);

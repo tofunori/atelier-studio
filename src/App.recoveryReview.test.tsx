@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, within } from "@testing-library/react";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async (command: string) => {
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn(async (command: string) => {
   if (command === "sidecar_port") return { port: 4242, token: "review-fixture" };
   if (command === "start_atelier") return "http://127.0.0.1:18790/";
   return null;

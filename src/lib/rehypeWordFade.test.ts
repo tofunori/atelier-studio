@@ -53,6 +53,55 @@ function fullText(node: HastNode): string {
 }
 
 describe("rehypeWordFade — fenêtre bornée aux 40 derniers mots", () => {
+  it("respecte la référence DOM d'une extension sur une rangée", () => {
+    const ref = () => {};
+    const item: HastNode = {type: "element", tagName: "li", properties: {ref}, children: textTree("Mont Blanc").children};
+    rehypeWordFade({mark() {}, selection: () => undefined})({type: "root", children: [item]});
+    expect(item.properties?.ref).toBe(ref);
+  });
+
+  it.each([512, 513])("respecte le seuil sur une liste de %i mots avec des formules et du code", (n) => {
+    const words = Array.from({ length: n }, (_, i) => `mot${i}`);
+    const items: HastNode[] = [];
+    for (let i = 0; i < n; i += 6) {
+      items.push({ type: "element", tagName: "li", children: [
+        { type: "element", tagName: "code", children: textTree("du code").children },
+        { type: "element", tagName: "span", properties: { className: ["katex"] }, children: textTree("x = 2").children },
+        { type: "text", value: words.slice(i, i + 6).join(" ") },
+      ] });
+    }
+    const tree: HastNode = { type: "root", children: items };
+    const before = fullText(tree);
+    const first = items[0].children;
+    transform(tree);
+    expect(items[0].children).toBe(first);
+    expect(fullText(tree)).toBe(before);
+    expect(swWords(tree)).toEqual(n === 512 ? words.slice(-40) : []);
+    if (n === 513) expect(tree.children).toBe(items);
+  });
+
+  it("garde les grands blocs structurés sans tableau ni nœud par mot", () => {
+    const text = "résultat ".repeat(150_000);
+    const tree = textTree(text);
+    const children = tree.children;
+    transform(tree);
+    expect(tree.children).toBe(children);
+    expect(fullText(tree)).toBe(text);
+  });
+
+  it("borne aussi le total réparti entre éléments", () => {
+    const tree: HastNode = {
+      type: "root",
+      children: Array.from({ length: 50 }, () => ({
+        type: "element", tagName: "em", children: textTree("mot ".repeat(20)).children,
+      })),
+    };
+    const before = fullText(tree);
+    transform(tree);
+    expect(fullText(tree)).toBe(before);
+    expect(swWords(tree)).toEqual([]);
+  });
+
   it("300 mots ⇒ ≤ 40 spans animés (exactement 40, pas 300)", () => {
     const words = Array.from({ length: 300 }, (_, i) => `mot${i + 1}`);
     const tree = transform(textTree(words.join(" ")));

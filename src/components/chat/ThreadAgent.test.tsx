@@ -28,10 +28,18 @@ describe("ThreadAgent subscription and polling boundary", () => {
     act(() => store.update(p => ({ ...p, child: [{ kind: "text", text: "résultat" }] })));
     expect(root).toBe(initial);
     expect(screen.getByTestId("agent-events").textContent).toContain("résultat");
+    act(() => store.update(p => ({ ...p, child: [{ kind: "streaming", text: "un" }] })));
+    act(() => store.update(p => ({ ...p, child: [{ kind: "streaming", text: "un et deux" }] })));
+    expect(root).toBe(initial);
+    expect(screen.getByTestId("agent-events").textContent).toContain("un et deux");
     view.rerender(<Workspace visible={false} />);
     const hidden = renders.panel;
+    act(() => store.update(p => ({ ...p, child: [{ kind: "streaming", text: "un et deux et trois" }] })));
+    expect(renders.panel).toBe(hidden);
     act(() => store.update({ parent: [{ kind: "streaming", text: "parent" }], child: [{ kind: "text", text: "next" }] }));
     expect(renders.panel).toBe(hidden);
+    view.rerender(<Workspace visible />);
+    expect(screen.getByTestId("agent-events").textContent).toContain("next");
     view.unmount();
   });
   it("history polling stops when hidden, unmounted or after the parent settles", () => {

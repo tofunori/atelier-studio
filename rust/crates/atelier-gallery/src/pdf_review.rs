@@ -7,7 +7,7 @@
 //! dans son propre processus) à côté du PDF : `<nom>_corrigé.pdf`. Le PDF de
 //! l'élève n'est jamais modifié.
 
-use crate::documents::{is_zotero_pdf_rel, legacy_pdf_annots_path, read_pdf_store};
+use crate::documents::{PdfStore, is_zotero_pdf_rel, legacy_pdf_annots_path};
 use crate::{AppState, request_allowed};
 use atelier_core::safe_project_path;
 use atelier_pdf::corrige;
@@ -200,9 +200,9 @@ pub async fn corrected(State(state): State<AppState>, headers: HeaderMap, Json(b
     let root = state.root.clone();
     let rel = body.rel.clone();
     let prepare = move || -> Result<(PathBuf, TempJson, usize), String> {
-        let store = read_pdf_store(&legacy_pdf_annots_path(&root))?;
+        let annots = PdfStore::read(&legacy_pdf_annots_path(&root))?.document(&rel)?;
         let signer = atelier_docx::marks::pdf_signer(&path, &root);
-        let request = comments_for(store.get(&rel).unwrap_or(&Value::Null), &signer);
+        let request = comments_for(&annots, &signer);
         let count = request.comments.len();
         let raw = serde_json::to_vec(&json!({"comments": request.comments.iter().map(comment_json).collect::<Vec<_>>()}))
             .map_err(|e| e.to_string())?;

@@ -45,13 +45,23 @@ fn http_with_origin(
     body: Option<&str>,
     origin: Option<&str>,
 ) -> (u16, String) {
+    http_with_header(port, method, path, body, origin.map(|value| ("Origin", value)))
+}
+
+fn http_with_header(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    header: Option<(&str, &str)>,
+) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
     let body_bytes = body.unwrap_or("").as_bytes();
     let mut req =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
-    if let Some(origin) = origin {
-        req.push_str(&format!("Origin: {origin}\r\n"));
+    if let Some((name, value)) = header {
+        req.push_str(&format!("{name}: {value}\r\n"));
     }
     if body.is_some() {
         req.push_str(&format!(
@@ -193,6 +203,16 @@ fn start_server_opts(extra_env: &[(&str, String)], seed_index: bool) -> Server {
         fs::write(root.join("figures_index.html"), b"<html></html>\n").unwrap();
     }
 
+    let (child, port) = launch_server(&root, extra_env);
+    Server {
+        child,
+        port,
+        root,
+        _test_guard: test_guard,
+    }
+}
+
+fn launch_server(root: &std::path::Path, extra_env: &[(&str, String)]) -> (Child, u16) {
     let (binary, assets) = server_paths();
 
     let port = free_port();
@@ -242,12 +262,7 @@ fn start_server_opts(extra_env: &[(&str, String)], seed_index: bool) -> Server {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Server {
-        child,
-        port,
-        root,
-        _test_guard: test_guard,
-    }
+    (child, port)
 }
 
 #[test]
@@ -617,7 +632,9 @@ fn un_brouillon_d_editeur_survit_puis_s_efface_sans_toucher_au_fichier() {
     let (st, _) = http(srv.port, "POST", "/draft", Some(&outside));
     assert_eq!(st, 403);
 
-    let clear = serde_json::json!({"path": path, "clear": true}).to_string();
+    let no_revision = serde_json::json!({"path": path, "clear": true}).to_string();
+    assert_eq!(http(srv.port, "POST", "/draft", Some(&no_revision)).0, 409);
+    let clear = serde_json::json!({"path": path, "clear": true, "revision": v["revision"]}).to_string();
     let (st, body) = http(srv.port, "POST", "/draft", Some(&clear));
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("\"cleared\":true"), "{body}");
@@ -2060,6 +2077,244 @@ fn reflow_deadline_includes_pipes_inherited_by_a_helper_descendant() {
 }
 
 #[test]
+fn pdf_departure_cannot_be_undone_by_a_slower_post_from_the_same_reader() {
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    for rel in ["zotero/ABCD1234/paper.pdf", "article.pdf"] {
+        let write = |reader: &str, seq: u64, note: &str| {
+            let value = serde_json::json!({
+                "rel": rel,
+                "pdfWriter": {"reader": reader, "sequence": seq},
+                "known": [], "annots": [{"id": reader, "note": note}]
+            });
+            http(server.port, "POST", "/pdfannot", Some(&value.to_string())).0
+        };
+        assert_eq!(write("reader-1", 3, "sortie"), 200);
+        assert_eq!(write("reader-2", 1, "autre"), 200);
+        assert_eq!(write("reader-1", 1, "retard"), 409);
+        assert_eq!(write("reader-1", 3, "doublon"), 409);
+        assert_eq!(write("reader-1", 0, "incorrect"), 400);
+        let (status, text) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+        assert_eq!(status, 200);
+        let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let notes = data["annots"].as_array().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().any(|n| n["note"] == "sortie"));
+        assert!(notes.iter().any(|n| n["note"] == "autre"));
+        assert_eq!(write("reader-1", 4, "suite"), 200);
+    }
+}
+
+#[test]
+fn pdf_concurrent_tex_editors_cannot_overwrite_or_remove_a_newer_note() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let port = server.port;
+    let post = |body: &Value| http(port, "POST", "/pdfannot", Some(&body.to_string())).0;
+    for rel in ["zotero/ABCD1234/article.pdf", "article.pdf"] {
+        let get = || {
+            let (status, body) = http(port, "GET", &format!("/pdfannot?rel={rel}"), None);
+            assert_eq!(status, 200);
+            serde_json::from_str::<Value>(&body).unwrap()["annots"].clone()
+        };
+        let old = json!({"id":"a","memo":"ancien","page":3});
+        let neighbour = json!({"id":"b","note":"voisine"});
+        assert_eq!(post(&json!({"rel":rel,"annots":[old]})), 200);
+        let expected = get()[0].clone();
+        // Une autre note ajoutée entre GET et POST ne gêne aucun des deux éditeurs.
+        assert_eq!(
+            post(&json!({"rel":rel,"known":[],"annots":[neighbour]})),
+            200
+        );
+        let edit = |memo: &str| {
+            json!({"rel":rel,"known":["a"],"expectedAnnotation":expected,
+            "annots":[{"id":"a","memo":memo,"page":3}]})
+        };
+        let left = edit("éditeur 1");
+        let right = edit("éditeur 2");
+        let gate = std::sync::Barrier::new(2);
+        let send = |body: &Value| {
+            gate.wait();
+            post(body)
+        };
+        let (one, two) = std::thread::scope(|s| {
+            let background = s.spawn(|| send(&left));
+            let two = send(&right);
+            (background.join().unwrap(), two)
+        });
+        assert!(matches!((one, two), (200, 409) | (409, 200)), "{one} {two}");
+        let winner = if one == 200 { &left } else { &right };
+        assert_eq!(post(winner), 200);
+        let mut remove = json!({"rel":rel,"known":["a"],"expectedAnnotation":expected,"annots":[]});
+        assert_eq!(post(&remove), 409);
+        let current = get();
+        assert_eq!(current.as_array().unwrap().len(), 2);
+        assert!(current.as_array().unwrap().contains(&neighbour));
+        assert!(current.as_array().unwrap().contains(&winner["annots"][0]));
+        remove["expectedAnnotation"] = winner["annots"][0].clone();
+        assert_eq!(post(&remove), 200);
+        assert_eq!(post(&remove), 200);
+        assert_eq!(post(winner), 409);
+        assert_eq!(get(), json!([neighbour]));
+        remove["known"] = json!(["b"]);
+        assert_eq!(post(&remove), 400);
+        assert_eq!(get(), json!([neighbour]));
+    }
+}
+
+#[test]
+fn pdf_departure_can_update_just_the_pending_ids_and_reject_ambiguous_requests() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    for rel in ["zotero/ABCD1234/paper.pdf", "article.pdf"] {
+        let post = |body: &Value| http(server.port, "POST", "/pdfannot", Some(&body.to_string())).0;
+        let get = || {
+            let (status, text) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+            assert_eq!(status, 200);
+            serde_json::from_str::<Value>(&text).unwrap()["annots"].clone()
+        };
+        let first = json!({"id":"a","note":"voisin"});
+        let initial = json!({
+            "rel":rel, "pdfWriter":{"reader":"me","sequence":1},
+            "annots":[first,{"id":2,"memo":"avant"},{"id":"x"}]
+        });
+        assert_eq!(post(&initial), 200);
+        let mut packet = json!({
+            "rel":rel,"pdfWriter":{"reader":"me","sequence":3,"partial":true},
+            "annots":[{"id":2,"memo":"après"},{"id":"nouvelle"}]
+        });
+        assert_eq!(post(&packet), 400);
+        packet["known"] = json!(["2"]);
+        assert_eq!(post(&packet), 400);
+        packet["known"] = json!(["2","x","nouvelle"]);
+        packet["pdfWriter"]["partial"] = json!("true");
+        assert_eq!(post(&packet), 400);
+        assert_eq!(get(), initial["annots"]);
+        packet["pdfWriter"]["partial"] = json!(true);
+        assert_eq!(post(&packet), 200);
+        let mut delayed = initial.clone();
+        delayed["pdfWriter"]["sequence"] = json!(2);
+        assert_eq!(post(&delayed), 409);
+        assert_eq!(get(), json!([first,{"id":2,"memo":"après"},{"id":"nouvelle"}]));
+    }
+}
+
+#[test]
+fn annotation_migration_on_the_first_post_does_not_overwrite_the_confirmed_change() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let local = server.root.join(".fig_thumbs/pdf_annots.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let common = app_dir.path().join("pdf_annots.json");
+    let rel = "zotero/ABCD1234/test.pdf";
+    let other = "zotero/DCBA4321/autre.pdf";
+    let untouched = r#"[{"id":1,"x":0.43300000000000005,"label":"\u00e9"}]"#;
+    fs::write(&common, format!(r#"{{"zotero/EFGH5678/tiers.pdf":{untouched}}}"#)).unwrap();
+    let replies = json!([{"id":"m1","at":7,"text":"réponse extérieure"}]);
+    let hidden = json!({"id":"h","memo":"hors de la vue du lecteur"});
+    let legacy = json!({rel:[{"id":"a","thread":replies}, hidden], other:[{"id":"b"}]});
+    fs::write(&local, legacy.to_string()).unwrap();
+    let request = json!({"rel":rel,"known":["a"],"annots":[{"id":"a","memo":"confirmée"}]});
+    assert_eq!(
+        http(server.port, "POST", "/pdfannot", Some(&request.to_string())).0,
+        200
+    );
+    let persisted: Value = serde_json::from_slice(&fs::read(&common).unwrap()).unwrap();
+    assert_eq!(persisted[rel], json!([{"id":"a","memo":"confirmée","thread":replies},hidden]));
+    assert_eq!(persisted[other], json!([{"id":"b"}]));
+    assert!(fs::read_to_string(&common).unwrap().contains(untouched));
+    let (code, response) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["annots"], persisted[rel]);
+}
+
+#[test]
+fn annotation_migration_failure_never_commits_an_unacknowledged_deletion() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let local = server.root.join(".fig_thumbs/pdf_annots.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let common = app_dir.path().join("pdf_annots.json");
+    let rel = "zotero/ABCD1234/test.pdf";
+    let legacy = json!({rel:[{"id":"a"},{"id":"b"}]});
+    fs::write(&local, legacy.to_string()).unwrap();
+    // Le nouveau fichier commun peut être créé. Le journal, déjà présent,
+    // ne peut pas être sauvegardé tant que "backups" est un simple fichier.
+    let blocker = app_dir.path().join("backups");
+    fs::write(&blocker, b"").unwrap();
+    fs::write(app_dir.path().join("pdf_annots_migrations.json"), b"{}").unwrap();
+    let request = json!({"rel":rel,"removeIds":["a"]}).to_string();
+    let remove = || http(server.port, "POST", "/pdfannot", Some(&request)).0;
+    let persisted = || serde_json::from_slice::<Value>(&fs::read(&common).unwrap()).unwrap();
+    assert_eq!(remove(), 500);
+    assert_eq!(persisted(), legacy);
+    fs::remove_file(&blocker).unwrap();
+    assert_eq!(remove(), 200);
+    let (code, response) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["annots"], json!([{"id":"b"}]));
+    assert_eq!(persisted()[rel], json!([{"id":"b"}]));
+}
+
+#[test]
+fn annotation_library_combines_large_and_small_stores_without_leaking_other_projects() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let local = server.root.join(".fig_thumbs/pdf_annots.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let common = app_dir.path().join("pdf_annots.json");
+    let rel = "zotero/ABCD1234/test.pdf";
+    let query = format!("/pdfannot?rel={rel}");
+    let get = |url: &str| -> Value {
+        let (status, body) = http(server.port, "GET", url, None);
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()["annots"].take()
+    };
+    // Enregistrer la migration avant d'ajouter une entrée Zotero locale périmée.
+    assert_eq!(get(&query), json!([]));
+    for (a, b) in [(10, 160_000), (160_000, 10), (160_000, 160_000)] {
+        let notes = json!([{"id": "local", "memo": "a".repeat(a)}]);
+        let shared = json!([{
+            "id": 123, "rects":[[0.1,0.3,0.2,0.1]],
+            "thread":[{"id":"m1","by":"user","at":1,"text":"b".repeat(b)}]
+        }]);
+        fs::write(
+            &local,
+            json!({"article.pdf":notes,rel:[{"id":"ancien"}]}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &common,
+            serde_json::to_vec_pretty(&json!({
+                rel:shared,"article.pdf":[{"id":"autre"}],"tex-comments:a.tex":[{"id":"privé"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(get(&query), shared);
+        assert_eq!(get("/pdfannot?rel=article.pdf"), notes);
+        assert_eq!(
+            get("/pdfannot-all"),
+            json!({"article.pdf":notes,rel:shared})
+        );
+        let edit = json!({"rel":rel,"annots":[{"id":"123","memo":"corrigé"}],"known":["123"]});
+        assert_eq!(
+            http(server.port, "POST", "/pdfannot", Some(&edit.to_string())).0,
+            200
+        );
+        let changed = get("/pdfannot-all");
+        assert_eq!(changed[rel][0]["thread"], shared[0]["thread"]);
+        assert_eq!(changed[rel][0]["memo"], "corrigé");
+        assert_eq!(changed["article.pdf"], notes);
+    }
+}
+
+#[test]
 fn cached_annotations_see_external_writes_and_keep_concurrent_document_updates() {
     let app_dir = tempfile::tempdir().unwrap();
     let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
@@ -2611,7 +2866,7 @@ fn synctex_edit_opens_the_project_file_when_the_pdf_sits_in_a_subfolder() {
 /// Archive au format des releases tectonic : une seule entrée `tectonic`.
 fn fake_tectonic_archive() -> Vec<u8> {
     // Faux tectonic : note ses arguments et écrit un PDF.
-    let script = b"#!/bin/sh\necho \"$@\" > tectonic-args.txt\necho '%PDF-1.4' > main.pdf\n";
+    let script = b"#!/bin/sh\necho \"$@\" > tectonic-args.txt\necho '%PDF-1.4' > main.pdf\necho '%%EOF' >> main.pdf\n";
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     {
         let mut builder = tar::Builder::new(&mut gz);
@@ -2725,10 +2980,62 @@ fn fake_latexmk(bin: &std::path::Path) {
            printf \"$log\" > main.log; printf \"$log\"\n\
            echo 'Transcript written on main.log.'; exit 12\n\
          fi\n\
-         printf '%%PDF-1.4' > main.pdf\n",
+         echo '%PDF-1.4' > main.pdf\n\
+         if [ ! -e truncated ]; then echo '%%EOF' >> main.pdf; fi\n",
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn un_succes_du_compilateur_ne_valide_pas_un_pdf_tronque() {
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let Some(path) = path_without_tex(&bin) else {
+        return;
+    };
+    fake_latexmk(&bin);
+    let srv = start_server_with(&[("PATH", path)]);
+    fs::write(srv.root.join("main.tex"), "\\documentclass{article}\n").unwrap();
+    let original = b"%PDF-1.7\nancienne edition\n%%EOF\n";
+    fs::write(srv.root.join("main.pdf"), original).unwrap();
+    fs::write(srv.root.join("main.synctex.gz"), b"reperes").unwrap();
+    fs::write(srv.root.join("truncated"), "").unwrap();
+    let (st, body) = http(srv.port, "POST", "/compile", Some(r#"{"path":"main.tex"}"#));
+    assert_eq!(st, 200, "{body}");
+    let got: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(got["ok"], false, "{body}");
+    assert!(got["pdf"].is_null(), "{body}");
+    assert_ne!(got["stale"], true, "{body}");
+    assert!(got["error"].as_str().unwrap().contains("sans PDF complet"), "{body}");
+    let diagnostic = got["issues"].as_array().unwrap().last().unwrap();
+    let (_, dir) = diagnostic["message"].as_str().unwrap().split_once("conservée dans ").unwrap();
+    let dir = std::path::Path::new(dir);
+    assert_eq!(fs::read(dir.join("main.pdf")).unwrap(), original);
+    assert_eq!(fs::read(dir.join("main.synctex.gz")).unwrap(), b"reperes");
+}
+
+#[cfg(unix)]
+#[test]
+fn un_pdf_qui_est_un_lien_se_compile_sans_perdre_le_lien() {
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let Some(path) = path_without_tex(&bin) else {
+        return;
+    };
+    fake_latexmk(&bin);
+    let srv = start_server_with(&[("PATH", path)]);
+    fs::write(srv.root.join("main.tex"), "\\documentclass{article}\n").unwrap();
+    let elsewhere = tools.path().join("remise.pdf");
+    fs::write(&elsewhere, b"%PDF-1.7\nancienne edition\n%%EOF\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, srv.root.join("main.pdf")).unwrap();
+    let (st, body) = http(srv.port, "POST", "/compile", Some(r#"{"path":"main.tex"}"#));
+    assert_eq!(st, 200, "{body}");
+    let got: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(got["ok"], true, "{body}");
+    assert_eq!(fs::read_link(srv.root.join("main.pdf")).unwrap(), elsewhere);
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"%PDF-1.4\n%%EOF\n");
 }
 
 #[cfg(unix)]
@@ -3278,6 +3585,8 @@ fn le_panneau_en_seance_recoit_des_deltas_et_ecrit_d_un_coup() {
         assert_eq!(st, 200, "{g} : {body}");
         let v = json_of(&body);
         assert!(v.get("model").is_none(), "pas de modèle complet en séance");
+        assert!(v["pending"].as_u64().is_some_and(|n| n > 0));
+        assert_eq!(v["saveError"], serde_json::Value::Null);
         let d = &v["delta"];
         assert_eq!(d["base"], rev.as_str());
         rev = v["revision"].as_str().unwrap().to_string();
@@ -3799,6 +4108,12 @@ fn enregistrer_ne_rend_pas_la_date_d_un_agent_qui_ecrit_juste_apres() {
             let in_place = move || fs::read_to_string(&file).is_ok_and(|text| text == expected).then_some(true);
             let (_, status, date) = save_beside_an_agent(&server, save, &ours, in_place);
             assert_eq!(status, 200, "{}", save.1);
+            assert_eq!(fs::read_to_string(server.root.join(save.0)).unwrap(), AGENT);
+            if save.1 == "/save-svg" {
+                let bytes = fs::read(server.root.join("figure.edits.json")).unwrap();
+                let layer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(layer["texts"][0]["text"], "a");
+            }
             let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
             assert!(date.unwrap() < now + 1800.0, "{}, essai {round} : date de l'agent", save.1);
         }
@@ -3871,4 +4186,387 @@ fn lire_ne_rend_jamais_une_date_plus_neuve_que_le_texte() {
     done.store(true, Ordering::Relaxed);
     agent.join().unwrap();
     assert_eq!(late, 0, "lectures datées d'une version plus neuve que leur texte");
+}
+
+#[test]
+fn durabilite_deux_serveurs_une_seule_ecriture_par_revision() {
+    struct Peer(Child);
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let server = start_server();
+    let (child, other) = launch_server(&server.root, &[]);
+    let _peer = Peer(child);
+    for (file, route) in SAVES {
+        let read = if route == "/codesave" { "/code" } else { "/svg-layer" };
+        let load = || {
+            let (status, text) = http(server.port, "GET", &format!("{read}?path={file}"), None);
+            assert_eq!(status, 200, "{text}");
+            json_of(&text)
+        };
+        let path = server.root.join(file);
+        fs::write(&path, "<svg/>").unwrap();
+        for (round, port) in [other, server.port].into_iter().enumerate() {
+            let opened = load();
+            assert!(opened["revision"].is_string());
+            let barrier = std::sync::Barrier::new(2);
+            let write = |port, label: &str| {
+                let text = format!("<svg>{round}{label}{}</svg>", "x".repeat(128 * 1024));
+                let body = serde_json::json!({
+                    "path": file, "rel": file, "text": text, "svg": text,
+                    "revision": opened["revision"], "mtime": opened["mtime"],
+                }).to_string();
+                barrier.wait();
+                http(port, "POST", route, Some(&body))
+            };
+            let mut replies = thread::scope(|scope| {
+                let a = scope.spawn(|| write(server.port, "A"));
+                let b = write(port, "B");
+                [a.join().unwrap(), b]
+            });
+            replies.sort_by_key(|r| r.0);
+            assert_eq!([replies[0].0, replies[1].0], [200, 409], "{route} {replies:?}");
+            let saved = load();
+            assert_eq!(json_of(&replies[0].1)["revision"], saved["revision"]);
+            assert_ne!(saved["revision"], opened["revision"]);
+        }
+
+        let opened = load();
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, AGENT).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+        let body = serde_json::json!({
+            "path":file, "rel":file, "text":"<svg/>", "svg":"<svg/>",
+            "revision":opened["revision"], "mtime":opened["mtime"],
+        }).to_string();
+        assert_eq!(http(other, "POST", route, Some(&body)).0, 409);
+        assert_eq!(fs::read_to_string(&path).unwrap(), AGENT);
+    }
+}
+
+#[test]
+fn la_derniere_frappe_peut_devancer_l_accuse_de_son_propre_editeur() {
+    let s = start_server();
+    let send = |data: serde_json::Value| http(s.port, "POST", "/draft", Some(&data.to_string())).0;
+    let get = || json_of(&http(s.port, "GET", "/draft?path=a.tex", None).1);
+    let a = "00000000-0000-4000-8000-000000000001";
+    let b = "00000000-0000-4000-8000-000000000002";
+    let matched = |editor: &str, sequence: u32| {
+        let expected = format!("{editor}/{sequence}");
+        let (status, reply) = http_with_header(
+            s.port, "GET", "/draft?path=a.tex", None, Some(("X-Atelier-Draft-Write", &expected)),
+        );
+        assert_eq!(status, 200);
+        assert!(!reply.contains(a) && !reply.contains(b));
+        json_of(&reply)["writeMatched"].as_bool().unwrap()
+    };
+    let draft = |editor: &str, sequence: u32, revision: &str, text: &str| {
+        serde_json::json!({"path":"a.tex", "revision":revision, "text":text,
+            "write":{"editor":editor,"sequence":sequence}})
+    };
+    assert!(!matched(a, 1));
+    assert_eq!(send(draft(a, 1, "", "A")), 200);
+    let first = get();
+    assert!(!first.to_string().contains(a));
+    assert!(first.get("writeMatched").is_none());
+    assert!(matched(a, 1));
+    assert!(!matched(a, 2));
+    assert!(!matched(b, 1));
+    assert_eq!(send(draft(b, 2, "", "autre onglet")), 409);
+    assert_eq!(send(draft(b, 2, "", "A")), 409);
+    assert_eq!(send(draft(a, 1, "", "A")), 200);
+    assert_eq!(get()["revision"], first["revision"]);
+    assert_eq!(send(draft(a, 2, "périmée", "autre base")), 409);
+    let mut clear = draft(a, 2, "", "");
+    clear["clear"] = true.into();
+    assert_eq!(send(clear), 409);
+    assert_eq!(send(draft(a, 2, "", "AB")), 200);
+    assert!(!matched(a, 1));
+    assert!(matched(a, 2));
+    assert_eq!(send(draft(a, 1, "", "A")), 409);
+    assert_eq!(send(draft(a, 2, "", "autre")), 409);
+    assert_eq!(get()["draft"]["text"], "AB");
+    let revision = get()["revision"].as_str().unwrap().to_owned();
+    assert_eq!(send(serde_json::json!({"path":"a.tex","clear":true,"revision":revision})), 200);
+    assert!(!matched(a, 2));
+    let mut next = draft(a, 4, &revision, "après enregistrement");
+    assert_eq!(send(next.clone()), 409);
+    next["afterClear"] = true.into();
+    assert_eq!(send(next.clone()), 200);
+    let latest = get();
+    assert_eq!(send(draft(b, 1, latest["revision"].as_str().unwrap(), "B")), 200);
+    assert_eq!(send(next), 409);
+    assert_eq!(send(draft(a, 5, &revision, "trop tard")), 409);
+    assert_eq!(get()["draft"]["text"], "B");
+}
+
+#[test]
+fn durabilite_anciens_textes_et_conflits_de_brouillons() {
+    let s = start_server();
+    let post = |route, data: serde_json::Value| http(s.port, "POST", route, Some(&data.to_string()));
+    let bad = s.root.join("donnees.txt");
+    fs::write(&bad, b"\xff\0\xfe").unwrap();
+    assert_eq!(http(s.port, "GET", "/code?path=donnees.txt", None).0, 422);
+    assert_eq!(post("/codesave", serde_json::json!({"path":"donnees.txt","text":"autre"})).0, 422);
+    assert_eq!(fs::read(&bad).unwrap(), b"\xff\0\xfe");
+    let draft = |rev, text| post("/draft", serde_json::json!({
+        "path":"notes.md", "revision":rev, "baseRevision":"ab", "text":text,
+    }));
+    let get = || json_of(&http(s.port, "GET", "/draft?path=notes.md", None).1);
+    let clear = |rev| post("/draft", serde_json::json!({"path":"notes.md","revision":rev,"clear":true}));
+    assert_eq!(get()["revision"], "");
+    let (code, reply) = draft("", "un");
+    assert_eq!(code, 200, "{reply}");
+    let first = json_of(&reply);
+    assert_eq!(get()["revision"], first["revision"]);
+    assert_eq!(get()["draft"]["baseRevision"], "ab");
+    let (code, duplicate) = draft("", "un");
+    assert_eq!(code, 200);
+    assert_eq!(json_of(&duplicate)["revision"], first["revision"]);
+    assert_eq!(post("/draft", serde_json::json!({"path":"notes.md","text":"ancien client"})).0, 409);
+    assert_eq!(post("/draft", serde_json::json!({"path":"notes.md","clear":true})).0, 409);
+    assert_eq!(get()["draft"]["text"], "un");
+    assert_eq!(post("/draft", serde_json::json!({"path":"notes.md","text":"un","revision":"","baseRevision":"cd"})).0, 409);
+    assert_eq!(draft("", "écrasement").0, 409);
+    assert_eq!(draft(first["revision"].as_str().unwrap(), "deux").0, 200);
+    assert_eq!(clear(first["revision"].clone()).0, 409);
+    assert_eq!(get()["draft"]["text"], "deux");
+    assert_eq!(clear(get()["revision"].clone()).0, 200);
+    assert_eq!(get()["revision"], "");
+}
+
+#[test]
+fn un_texte_qui_n_est_pas_en_utf8_s_ouvre_et_garde_son_encodage() {
+    use serde_json::json;
+    let s = start_server();
+    let open = |name: &str| {
+        let (code, body) = http(s.port, "GET", &format!("/code?path={name}"), None);
+        assert_eq!(code, 200, "{name} : {body}");
+        json_of(&body)
+    };
+    let save = |name: &str, text: &str, revision: &serde_json::Value| {
+        let body = json!({"path":name, "text":text, "revision":revision}).to_string();
+        let (code, reply) = http(s.port, "POST", "/codesave", Some(&body));
+        (code, json_of(&reply))
+    };
+    // Windows-1252, une ligne UTF-8 abîmée, UTF-16 avec sa marque.
+    let cases: [(&str, &[u8], &str, &[u8]); 3] = [
+        ("latin.tex", b"L'\xe9t\xe9 \x96 \x8cuvre\r\n", "L'été – Œuvre\r\nÀ suivre", b"L'\xe9t\xe9 \x96 \x8cuvre\r\n\xc0 suivre"),
+        ("notes.bib", b"\xc3\xa9t\xc3\xa9, No\xebl\n", "été, No\u{efeb}l\nÀ suivre", b"\xc3\xa9t\xc3\xa9, No\xebl\n\xc3\x80 suivre"),
+        ("export.txt", b"\xff\xfe\xe9\0\n\0", "é\nÀ", b"\xff\xfe\xe9\0\n\0\xc0\0"),
+    ];
+    for (name, before, text, after) in cases {
+        let path = s.root.join(name);
+        fs::write(&path, before).unwrap();
+        let read = open(name);
+        let shown = read["text"].as_str().unwrap();
+        assert!(text.starts_with(shown), "{name} : {shown:?}");
+        // Enregistrer sans rien changer rend le fichier à l'octet près.
+        let (code, same) = save(name, shown, &read["revision"]);
+        assert_eq!(code, 200, "{name} : {same}");
+        assert_eq!(fs::read(&path).unwrap(), before, "{name}");
+        let (code, reply) = save(name, text, &same["revision"]);
+        assert_eq!(code, 200, "{name} : {reply}");
+        assert_eq!(fs::read(&path).unwrap(), after, "{name}");
+        assert_eq!(open(name)["revision"], reply["revision"], "{name}");
+        assert_eq!(save(name, "ancien", &read["revision"]).0, 409, "{name}");
+    }
+    // Un signe sans écriture dans cet encodage : rien n'est remplacé.
+    let latin = fs::read(s.root.join("latin.tex")).unwrap();
+    let (code, refused) = save("latin.tex", "été ≤ hiver", &open("latin.tex")["revision"]);
+    assert_eq!(code, 422);
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.contains('≤') && why.contains("Windows-1252"), "{why}");
+    assert_eq!(fs::read(s.root.join("latin.tex")).unwrap(), latin);
+    // notes.md s'enregistre seul : même lecture, mêmes octets.
+    let notes = s.root.join("notes.md");
+    fs::write(&notes, b"\xc9t\xe9\n").unwrap();
+    let load = || json_of(&http(s.port, "GET", "/notes/load", None).1);
+    let first = load();
+    assert_eq!(first["markdown"], "Été\n");
+    let body = json!({"markdown":"Été\nà voir", "base":first["version"], "writer":"w", "sequence":1}).to_string();
+    let (code, reply) = http(s.port, "POST", "/notes/save", Some(&body));
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(fs::read(&notes).unwrap(), b"\xc9t\xe9\n\xe0 voir");
+    assert_eq!(load()["version"], json_of(&reply)["version"]);
+    let body = json!({"markdown":"Été ≤", "base":load()["version"], "writer":"w", "sequence":2}).to_string();
+    assert_eq!(http(s.port, "POST", "/notes/save", Some(&body)).0, 200);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "Été ≤");
+    assert_eq!(fs::read(s.root.join("notes.md.bak")).unwrap(), b"\xc9t\xe9\n\xe0 voir");
+}
+
+#[test]
+fn un_brouillon_peut_reutiliser_sa_base_confirmee_sans_perdre_la_protection_concurrente() {
+    use serde_json::json;
+    let s = start_server();
+    let post = |data: serde_json::Value| http(s.port, "POST", "/draft", Some(&data.to_string()));
+    let get = || json_of(&http(s.port, "GET", "/draft?path=chapitre.tex", None).1);
+    let base = "Résumé d’un chapitre.\r\n".repeat(1000);
+    let mut data = json!({
+        "path":"chapitre.tex","text":"premier","base":base,"baseMtime":1.5,
+        "baseRevision":"disque","revision":""
+    });
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    let receipt = json_of(&body);
+    assert_eq!(receipt["reuseBase"], true);
+    let first = receipt["revision"].clone();
+    data["revision"] = first.clone();
+    data["base"] = json!({"fromDraft": first});
+    data["text"] = json!("second");
+    for (key, mismatch) in [
+        ("revision", json!("")),
+        ("base", json!({"fromDraft":"autre"})),
+        ("baseMtime", json!(2.0)),
+        ("baseRevision", json!("tiers")),
+        ("afterClear", json!(true)),
+    ] {
+        let mut invalid = data.clone();
+        invalid[key] = mismatch;
+        assert_eq!(post(invalid).0, 412, "{key}");
+        assert_eq!(get()["revision"], first);
+    }
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    let next = get();
+    assert_eq!(next["draft"]["text"], "second");
+    assert_eq!(next["draft"]["base"], base);
+    assert_eq!(next["draft"]["baseRevision"], "disque");
+    // Un reçu perdu se récupère avec le corps complet et l'ancienne révision.
+    assert_eq!(post(data.clone()).0, 412);
+    data["base"] = json!(base);
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(json_of(&body)["revision"], next["revision"]);
+    data["text"] = json!("écriture concurrente");
+    assert_eq!(post(data).0, 409);
+    assert_eq!(get(), next);
+    assert!(!s.root.join("chapitre.tex").exists());
+}
+
+#[test]
+fn durabilite_une_copie_impossible_bloque_le_remplacement() {
+    let s = start_server();
+    fs::create_dir(s.root.join("notes.md.bak")).unwrap();
+    assert_eq!(http(s.port, "POST", "/notes/save", Some(r#"{"markdown":"test"}"#)).0, 500);
+    assert_eq!(fs::read_to_string(s.root.join("notes.md")).unwrap(), "# notes\n");
+    fs::create_dir(s.root.join("plot.edits.json")).unwrap();
+    fs::write(s.root.join("plot.svg"), AGENT).unwrap();
+    let data = r#"{"rel":"plot.svg","svg":"<svg/>","edits":[{}]}"#;
+    assert_eq!(http(s.port, "POST", "/save-svg", Some(data)).0, 500);
+    assert_eq!(fs::read_to_string(s.root.join("plot.svg")).unwrap(), AGENT);
+}
+
+#[test]
+fn une_ancienne_requete_de_la_meme_fenetre_ne_remplace_pas_la_plus_recente() {
+    let s = start_server();
+    for kind in ["notes", "board"] {
+        let load = || json_of(&http(s.port, "GET", &format!("/{kind}/load"), None).1);
+        let base = load()["version"].clone();
+        let save = |sequence: u64, value: &str| {
+            let mut data = serde_json::json!({"writer":"fenêtre", "sequence":sequence, "base":base});
+            if kind == "notes" {
+                data["markdown"] = serde_json::json!(value);
+            } else {
+                data["snapshot"] = serde_json::json!({"version":value});
+            }
+            http(s.port, "POST", &format!("/{kind}/save"), Some(&data.to_string()))
+        };
+        assert_eq!(save(2, "après").0, 200);
+        let accepted = load();
+        let (code, old) = save(1, "avant");
+        assert_eq!(code, 409, "{old}");
+        assert_eq!(load(), accepted);
+        let first_copy = json_of(&old)["rescue"].clone();
+        let (code, other) = save(1, "autre");
+        assert_eq!(code, 409);
+        assert_ne!(json_of(&other)["rescue"], first_copy);
+        assert_eq!(json_of(&save(1, "avant").1)["rescue"], first_copy);
+        assert_eq!(load(), accepted);
+        assert_eq!(save(3, "suite").0, 200, "la base restée en arrière est licite");
+        assert_ne!(load(), accepted);
+    }
+}
+
+#[test]
+fn svg_un_calque_seul_modifie_la_revision_meme_a_date_identique() {
+    let s = start_server();
+    let svg = "<svg><text id=\"t\">A</text></svg>";
+    let path = s.root.join("graph.svg");
+    let layer = s.root.join("graph.edits.json");
+    fs::write(&path, svg).unwrap();
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let load = || json_of(&http(s.port, "GET", "/svg-layer?path=graph.svg", None).1);
+    let save = |rev: &serde_json::Value, id: &str| {
+        let body = serde_json::json!({
+            "rel":"graph.svg", "svg":svg, "edits":[{"id":id}], "revision":rev,
+        });
+        http(s.port, "POST", "/save-svg", Some(&body.to_string()))
+    };
+    let initial = load();
+    let (status, receipt) = save(&initial["revision"], "u");
+    assert_eq!(status, 200, "{receipt}");
+    fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+    let next = load();
+    assert_eq!(next["mtime"], initial["mtime"]);
+    assert_ne!(next["revision"], initial["revision"]);
+    assert_eq!(next["revision"], json_of(&receipt)["revision"]);
+    assert_eq!(next["recovered"], false);
+    assert_eq!(save(&initial["revision"], "t").0, 409);
+    assert_eq!(load()["layer"]["edits"][0]["id"], "u");
+    fs::write(&layer, b"\xff").unwrap();
+    assert_eq!(save(&next["revision"], "v").0, 409);
+    assert_eq!(save(&load()["revision"], "v").0, 422);
+    assert_eq!(fs::read(layer).unwrap(), [255]);
+}
+
+#[test]
+fn notes_et_tableau_rejouent_un_recu_sans_reecrire_ni_accepter_une_ancienne_frappe() {
+    use serde_json::{Value, json};
+    let srv = start_server();
+    for (kind, field, first, second) in [
+        ("notes", "markdown", json!("Hier"), json!("Aujourd’hui")),
+        ("board", "snapshot", json!({"shape":1}), json!({"shape":2})),
+    ] {
+        let read = || {
+            let (status, raw) = http(srv.port, "GET", &format!("/{kind}/load"), None);
+            assert_eq!(status, 200, "{raw}");
+            serde_json::from_str::<Value>(&raw).unwrap()
+        };
+        let save = |payload: &Value| {
+            let (status, raw) = http(srv.port, "POST", &format!("/{kind}/save"), Some(&payload.to_string()));
+            (status, serde_json::from_str::<Value>(&raw).unwrap())
+        };
+        let base = read()["version"].clone();
+        let first = json!({(field): first, "base":base, "writer":"w", "sequence":1});
+        let second = json!({(field): second, "base":base, "writer":"w", "sequence":2});
+        let (status, receipt) = save(&second);
+        assert_eq!(status, 200, "{receipt}");
+        assert_eq!(save(&second), (200, receipt.clone()));
+        assert_eq!(save(&first).0, 409);
+        let mut wrong = first.clone();
+        wrong["sequence"] = json!(2);
+        assert_eq!(save(&wrong).0, 409);
+        wrong["sequence"] = json!(3);
+        wrong.as_object_mut().unwrap().remove("base");
+        assert_eq!(save(&wrong).0, 409);
+        let after = read();
+        assert_eq!(after["version"], receipt["version"]);
+        assert_eq!(after[field], second[field]);
+    }
+}
+
+#[test]
+fn un_tableau_illisible_ne_presente_pas_un_document_vide() {
+    let srv = start_server();
+    let board = srv.root.join(".fig_thumbs/board.tldr.json");
+    fs::create_dir_all(board.parent().unwrap()).unwrap();
+    for raw in ["null", "[]", "{", "1"] {
+        fs::write(&board, raw).unwrap();
+        assert_eq!(http(srv.port, "GET", "/board/load", None).0, 422);
+        assert_eq!(fs::read_to_string(&board).unwrap(), raw);
+    }
 }

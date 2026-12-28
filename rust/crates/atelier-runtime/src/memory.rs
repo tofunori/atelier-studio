@@ -13,7 +13,7 @@
 //!   propositions.
 
 use crate::state::AppState;
-use atelier_store::{ImportedMemory, Memory, MemoryOrigin, MemoryQuery};
+use atelier_store::{ExpectedMemory, ImportedMemory, Memory, MemoryOrigin, MemoryQuery, MemoryStore};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -160,12 +160,9 @@ pub async fn bloc_du_tour(
     if !reglages(settings).injection {
         return None;
     }
-    let choisis =
-        state
-            .memories()
-            .lock()
-            .await
-            .relevant(project_root, prompt, exclude, BLOC_MAX_ITEMS);
+    let choisis = current_memories(state)
+        .await
+        .relevant(project_root, prompt, exclude, BLOC_MAX_ITEMS);
     let (bloc, ids) = rendre_bloc(
         &choisis,
         crate::agent_mcp::is_mcp_compatible_provider(provider),
@@ -197,6 +194,37 @@ fn origin_de(v: Option<&Value>) -> MemoryOrigin {
 
 // ---- Messages du front (Réglages › Mémoire, cartes) ----
 
+async fn current_memories(state: &AppState) -> tokio::sync::MutexGuard<'_, MemoryStore> {
+    let mut store = state.memories().lock().await;
+    store.refresh();
+    store
+}
+
+// L'autre processus peut déjà tenir le verrou du fichier. Attendre et
+// écrire le JSON sur un fil de travail, sans bloquer le flux WebSocket.
+async fn edit_memories<T: Send + 'static>(
+    state: &AppState,
+    edit: impl FnOnce(&mut MemoryStore) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || edit(&mut state.memories().blocking_lock()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+// Facultatif pour les anciens clients. Une précondition présente mais
+// illisible doit bloquer l'opération, au même titre qu'une fiche périmée.
+fn expected_memory(msg: &Value) -> Result<Option<ExpectedMemory<'_>>, String> {
+    let Some(expected) = msg.get("expected") else { return Ok(None) };
+    let project_root = match expected.get("projectRoot") {
+        Some(Value::Null) => "",
+        Some(Value::String(root)) => root,
+        _ => return Err("memory_conflict".into()),
+    };
+    let text = expected.get("text").and_then(Value::as_str).ok_or("memory_conflict")?;
+    Ok(Some(ExpectedMemory { project_root, text }))
+}
+
 pub async fn handle_list(state: &AppState, msg: &Value) -> Value {
     let q = MemoryQuery {
         project_root: msg
@@ -220,8 +248,7 @@ pub async fn handle_list(state: &AppState, msg: &Value) -> Value {
             .unwrap_or(50)
             .min(500) as usize,
     };
-    let mut store = state.memories().lock().await;
-    store.refresh();
+    let store = current_memories(state).await;
     let (items, total) = store.list(&q);
     let mut reply = json!({
         "type": "memories",
@@ -241,19 +268,24 @@ pub async fn handle_list(state: &AppState, msg: &Value) -> Value {
 
 pub async fn handle_save(state: &AppState, msg: &Value) -> Value {
     let request_id = msg.get("requestId").cloned().unwrap_or(Value::Null);
-    let memory = msg.get("memory").cloned().unwrap_or(Value::Null);
-    let text = str_of(&memory, "text");
-    let id = str_of(&memory, "id");
-    let replace_id = str_of(msg, "replaceId");
-    let origin = origin_de(msg.get("origin"));
-    let mut store = state.memories().lock().await;
-    let result = if !id.is_empty() {
-        store.update(id, text, memory.get("projectRoot").and_then(Value::as_str))
-    } else if !replace_id.is_empty() {
-        store.supersede(replace_id, text, origin)
-    } else {
-        store.add(str_of(&memory, "projectRoot"), text, origin)
-    };
+    let msg = msg.clone();
+    let result = edit_memories(state, move |store| {
+        let memory = &msg["memory"];
+        let text = str_of(memory, "text");
+        let id = str_of(memory, "id");
+        let replace_id = str_of(&msg, "replaceId");
+        let expected = expected_memory(&msg)?;
+        let origin = origin_de(msg.get("origin"));
+        if !id.is_empty() {
+            store.update_if_current(id, text, memory.get("projectRoot").and_then(Value::as_str), expected)
+        } else if expected.is_some() {
+            Err("memory_conflict".into())
+        } else if !replace_id.is_empty() {
+            store.supersede(replace_id, text, origin)
+        } else {
+            store.add(str_of(memory, "projectRoot"), text, origin)
+        }
+    }).await;
     match result {
         Ok(m) => {
             json!({"type":"memorySaved","requestId":request_id,"ok":true,"memory":memory_json(&m)})
@@ -264,27 +296,28 @@ pub async fn handle_save(state: &AppState, msg: &Value) -> Value {
 
 pub async fn handle_delete(state: &AppState, msg: &Value) -> Value {
     let request_id = msg.get("requestId").cloned().unwrap_or(Value::Null);
-    let mut store = state.memories().lock().await;
-    let result = if let Some(source) = msg.get("importedFrom").filter(|v| !v.is_null()) {
-        // `"<projet Claude Science>"` (`""` : sans projet) ou `true` : tout
-        match source {
-            Value::String(name) => store.remove_imported(Some(name)),
-            Value::Bool(true) => store.remove_imported(None),
-            _ => Ok(0),
+    let msg = msg.clone();
+    let result = edit_memories(state, move |store| {
+        let expected = expected_memory(&msg)?;
+        if let Some(source) = msg.get("importedFrom").filter(|v| !v.is_null()) {
+            if expected.is_some() {
+                return Err("memory_conflict".into());
+            }
+            // `""` : sans projet, `true` : tout l'import.
+            return match source {
+                Value::String(name) => store.remove_imported(Some(name)),
+                Value::Bool(true) => store.remove_imported(None),
+                _ => Ok(0),
+            };
         }
-    } else {
-        let ids: Vec<String> = msg
-            .get("ids")
-            .and_then(Value::as_array)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let ids = msg.get("ids").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        if let Some(expected) = expected {
+            let [Value::String(id)] = ids else { return Err("memory_conflict".into()) };
+            return store.remove_if_current(id, expected);
+        }
+        let ids: Vec<String> = ids.iter().filter_map(Value::as_str).map(str::to_string).collect();
         store.remove(&ids)
-    };
+    }).await;
     match result {
         Ok(removed) => {
             json!({"type":"memoryDeleted","requestId":request_id,"ok":true,"removed":removed})
@@ -315,7 +348,7 @@ pub async fn handle_claude_science_preview(state: &AppState, msg: &Value) -> Val
             return json!({"type":"memoryClaudeScience","requestId":request_id,"ok":false,"error":error,"projects":[]})
         }
     };
-    let store = state.memories().lock().await;
+    let store = current_memories(state).await;
     let (deja, _) = store.list(&MemoryQuery {
         origin: Some("claude-science".into()),
         include_superseded: true,
@@ -394,7 +427,7 @@ pub async fn handle_claude_science_import(state: &AppState, msg: &Value) -> Valu
             })
         })
         .collect();
-    match state.memories().lock().await.import(batch) {
+    match edit_memories(state, move |store| store.import(batch)).await {
         Ok(r) => json!({"type":"memoryImported","requestId":request_id,"ok":true,
             "added":r.added,"updated":r.updated,"unchanged":r.unchanged,
             "forgotten":r.forgotten}),
@@ -429,7 +462,7 @@ pub async fn action_memories(
         .and_then(Value::as_u64)
         .unwrap_or(15)
         .clamp(1, 50) as usize;
-    let store = state.memories().lock().await;
+    let store = current_memories(state).await;
     let items: Vec<Memory> = if query.is_empty() {
         let mut recents = store
             .list(&MemoryQuery {
@@ -534,9 +567,9 @@ fn poser_carte(
     proposition: &Value,
     origin: &str,
     turn_id: Option<&str>,
-) -> String {
+) -> Result<String, String> {
     let id = format!("mp_{}", &Uuid::new_v4().simple().to_string()[..16]);
-    let sequence = state.journal().last_sequence(thread_id) + 1;
+    let sequence = state.journal().next_sequence(thread_id);
     let durable = proposal_event(
         thread_id,
         &id,
@@ -546,13 +579,16 @@ fn poser_carte(
         now_ms(),
         turn_id,
     );
-    let _ = state.journal().append(&durable);
+    state
+        .journal()
+        .try_append(&durable)
+        .map_err(|e| format!("Carte non enregistrée dans l’historique : {e}"))?;
     state.publish(crate::ws_router::json_msg(json!({
         "type": "event",
         "threadId": thread_id,
         "event": durable,
     })));
-    id
+    Ok(id)
 }
 
 /// Action `propose_memory` : pose la carte dans le fil appelant.
@@ -563,11 +599,11 @@ pub async fn action_propose_memory(
 ) -> Result<Value, String> {
     let root = racine_du_fil(state, caller_id).await;
     let proposition = {
-        let store = state.memories().lock().await;
+        let store = current_memories(state).await;
         parse_proposition(req, &store, &root)?
     };
     let turn_id = state.capabilities().lock().await.turn_id_of(caller_id);
-    let id = poser_carte(state, caller_id, &proposition, "agent", turn_id.as_deref());
+    let id = poser_carte(state, caller_id, &proposition, "agent", turn_id.as_deref())?;
     Ok(json!({
         "ok": true,
         "proposalId": id,
@@ -625,9 +661,7 @@ pub async fn extraire_apres_le_tour(
         return;
     };
     let echange = echange_du_tour(&state, &thread_id, &turn_id, &prompt);
-    let connus: Vec<String> = state
-        .memories()
-        .lock()
+    let connus: Vec<String> = current_memories(&state)
         .await
         .relevant(&project_root, &echange, &HashSet::new(), 15)
         .into_iter()
@@ -655,13 +689,16 @@ pub async fn extraire_apres_le_tour(
         .take(EXTRACTION_MAX)
     {
         let proposition = json!({"text": text, "replaceId": null, "replacedText": null, "projectRoot": project_root});
-        poser_carte(
+        if let Err(error) = poser_carte(
             &state,
             &thread_id,
             &proposition,
             "extraction",
             Some(&turn_id),
-        );
+        ) {
+            tracing::warn!("{error}");
+            break;
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 // Défilement du chat pendant qu'une réponse s'écrit, dans un vrai navigateur :
 // la vue suit la fin sans à-coups, et ne reprend jamais la main à quelqu'un
 // qui lit. Règles : src/lib/chat/readerScroll.ts.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installerPiloteur, type Image } from "./fil-pilote";
 
 test.use({ reducedMotion: "no-preference", viewport: { width: 900, height: 720 } });
@@ -41,6 +41,236 @@ const versLeHaut = async (page: Page, px: number) => {
   await messages(page).hover();
   await page.mouse.wheel(0, -px);
 };
+
+const couvrir = (page: Page, mode: "atelier" | "plein" | null) =>
+  page.evaluate((voile) => window.__fil!.couvrir(voile), mode);
+
+const animationsActives = (zone: Locator) => zone.evaluate(root =>
+  root.getAnimations({subtree: true}).filter(a =>
+    a.playState === "running" && a.effect?.getComputedTiming().endTime === Infinity,
+  ).length,
+);
+
+for (const mode of ["atelier", "plein"] as const) {
+  test(`chat masqué (${mode}) : la réponse commence à couvert et reprend sans perdre le brouillon`, async ({ page }) => {
+    const erreurs: string[] = [];
+    page.on("pageerror", error => erreurs.push(error.message));
+    await commencer(page, { tours: 100 });
+    await page.evaluate(() => window.__essai.finir());
+    const champ = page.locator(".composer .ta-wrap textarea").last();
+    await champ.fill("Revoir les glaciers");
+    await couvrir(page, mode);
+    if (mode === "atelier") await expect(champ).toBeHidden();
+    await page.evaluate(() => window.__essai.demander());
+    await ecrire(page, { mots: 421, paquet: 30, cadence: 45 });
+    await expect(messages(page)).toHaveCount(1);
+    await expect(messages(page)).not.toContainText("Paragraphe-8");
+    await couvrir(page, null);
+    await expect(champ).toHaveValue("Revoir les glaciers");
+    await expect(messages(page).locator(".is-streaming")).toContainText("Paragraphe-8");
+    await ecrire(page, { mots: 60, paquet: 30 });
+    await page.evaluate(() => window.__essai.finir());
+    await expect(messages(page)).toContainText("Paragraphe-9");
+    await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+    expect(erreurs).toEqual([]);
+  });
+}
+
+test("chat masqué : lire un sous-agent suspend le rendu du fil parent seulement", async ({ page }) => {
+  await commencer(page);
+  // Le premier clic peut précéder le chargement de la liste des agents.
+  let charger!: () => void;
+  const attente = new Promise<void>(resolve => { charger = resolve; });
+  await page.route("**/AgentsMenu-*.js", async route => {
+    await attente;
+    await route.continue();
+  }, { times: 1 });
+  const reponse = messages(page).locator(".is-streaming");
+  try {
+    await page.evaluate(() => window.__fil!.recevoir({
+      kind: "tool_update", id: "delegation", name: "agent:spawnAgent", ts: Date.now(),
+      output: "", status: "inProgress", source: "codex",
+      agentActivity: {
+        tool: "spawnAgent", receiverThreadIds: ["lecteur"], description: "Vérification",
+        agentsStates: { lecteur: { status: "running" } }, prompt: "Lire les légendes des figures.",
+      },
+    }));
+    await ecrire(page, { mots: 12, paquet: 12 });
+    await expect(reponse).toContainText("Paragraphe-1");
+    const bouton = page.locator(".chat-subagents-trigger");
+    await expect(bouton).toHaveAttribute("aria-busy", "true");
+    await bouton.press("Enter");
+    await bouton.press("Escape");
+    await bouton.click();
+  } finally {
+    charger();
+  }
+  await page.locator(".agents-menu-item").click();
+  const agent = page.getByTestId("subagent-view");
+  await expect(agent).toBeVisible();
+  await expect(agent).toContainText("Lire les légendes");
+  await expect.poll(() => animationsActives(agent)).toBeGreaterThan(0);
+  await couvrir(page, "plein");
+  await expect.poll(() => animationsActives(agent)).toBe(0);
+  await couvrir(page, null);
+  await expect.poll(() => animationsActives(agent)).toBeGreaterThan(0);
+  await page.evaluate(() => window.__fil!.agent("lecteur", "1", [{ kind: "delta", text: "Figure une" }]));
+  await expect(agent).toContainText("Figure une");
+  const passage = await reponse.textContent();
+  await ecrire(page, { mots: 360, paquet: 30, cadence: 35 });
+  await page.evaluate(() => window.__fil!.agent("lecteur", "2", [{ kind: "delta", text: "Figure une et figure deux" }]));
+  await expect(agent).toContainText("Figure une et figure deux");
+  expect(await reponse.textContent()).toBe(passage);
+  await page.keyboard.press("Escape");
+  await expect(agent).toBeHidden();
+  await expect(reponse).toContainText("Paragraphe-7");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});
+
+test("chat masqué : le lecteur retrouve son paragraphe même si la réponse se termine à couvert", async ({ page }) => {
+  await commencer(page, { tours: 100 });
+  await ecrire(page, { mots: 61, paquet: 20 });
+  await versLeHaut(page, 850);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await page.waitForTimeout(350);
+  const { repere, avant } = await messages(page).evaluate(m => {
+    const vue = m.getBoundingClientRect();
+    const lu = [...m.querySelectorAll("p")].find(p => {
+      const boite = p.getBoundingClientRect();
+      return p.textContent?.startsWith("Phrase ") && boite.top >= vue.top && boite.top < vue.bottom;
+    })!;
+    return { repere: lu.textContent!.slice(0, 40), avant: lu.getBoundingClientRect().top - vue.top };
+  });
+  await couvrir(page, "atelier");
+  await expect(messages(page)).toBeHidden();
+  await ecrire(page, { mots: 480, paquet: 40, cadence: 25 });
+  await page.evaluate(() => window.__essai.finir());
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  await relever(page, repere);
+  await page.waitForTimeout(650);
+  const apres = (await arreter(page)).at(-1)!.repere;
+  expect(apres).not.toBeNull();
+  expect(Math.abs(apres! - avant)).toBeLessThanOrEqual(1);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await revenirEnBas(page);
+  await expect(messages(page)).toContainText("Paragraphe-10");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});
+
+test("chat masqué : la fin reçue à couvert est lisible dès le retour, sans nouvelle frappe", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 90, paquet: 30 });
+  await expect(messages(page).locator(".is-streaming")).toContainText("Paragraphe-1");
+  await couvrir(page, "atelier");
+  await expect(messages(page)).toBeHidden();
+  await ecrire(page, { mots: 480, paquet: 60, cadence: 25 });
+  await page.evaluate(() => window.__essai.finir());
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  const retour = await messages(page).evaluate(async m => {
+    // Laisser la liste remesurer ses rangées et le flux relire son instantané.
+    for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    return { entier: m.innerText.includes("Paragraphe-10"), distance: m.scrollHeight - m.clientHeight - m.scrollTop };
+  });
+  expect(retour.entier).toBe(true);
+  expect(retour.distance).toBeLessThanOrEqual(1);
+});
+
+test("chat masqué : un fil ouvert sous l'atelier suit aussi les fragments reçus après son retour", async ({ page }) => {
+  await couvrir(page, "atelier");
+  await expect(page.locator('[data-panel-id="chat"]')).toBeHidden();
+  await commencer(page, { tours: 80 });
+  await ecrire(page, { mots: 61, paquet: 10 });
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  await expect(messages(page)).toContainText("Paragraphe-2");
+  await ecrire(page, { mots: 360, paquet: 20, cadence: 30 });
+  await expect(messages(page).locator(".is-streaming")).toContainText("Paragraphe-8");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await versLeHaut(page, 550);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("chat masqué : la commande suspend ses animations sous la galerie, même si elle finit à couvert", async ({ page }) => {
+  await commencer(page, { tours: 1 });
+  const loops = () => animationsActives(page.locator(".timeline-scroll-wrap").last());
+  await page.evaluate(() => window.__essai.outil("lecture"));
+  await expect.poll(loops).toBeGreaterThan(0);
+  await couvrir(page, "plein");
+  await expect.poll(loops).toBe(0);
+  await couvrir(page, null);
+  await expect.poll(loops).toBeGreaterThan(0);
+  await couvrir(page, "plein");
+  await page.evaluate(() => {
+    window.__essai.outil("lecture", true);
+    window.__essai.finir();
+  });
+  await expect.poll(loops).toBe(0);
+  await couvrir(page, null);
+  await expect(messages(page).locator(".activity-cluster.is-active")).toHaveCount(0);
+  await expect.poll(loops).toBe(0);
+});
+
+test("chat masqué : un travail en cours de lecture ne se replie pas à couvert", async ({ page }) => {
+  await commencer(page, { tours: 1 });
+  await ecrire(page, { mots: 200, paquet: 10, cadence: 15 });
+  await page.evaluate(() => {
+    window.__essai.poser();
+    for (const id of ["a", "b", "c", "d"]) { window.__essai.outil(id); window.__essai.outil(id, true); }
+  });
+  await ecrire(page, { mots: 60, paquet: 10 });
+  await page.waitForTimeout(450);
+  await versLeHaut(page, 420);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await page.waitForTimeout(350);
+  await couvrir(page, "atelier");
+  await expect(messages(page)).toBeHidden();
+  await page.evaluate(() => window.__essai.finir());
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  const pli = messages(page).locator(".ui-activity.is-summary .ui-activity-trigger");
+  await expect(pli).toHaveCount(0);
+  await bouton(page).click();
+  await expect(pli.last()).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});
+
+test("les tableaux s'adaptent au volet pendant la réponse et à la relecture", async ({ page }) => {
+  await page.emulateMedia({reducedMotion: "reduce"});
+  await commencer(page, {tours: 0});
+  const sizes = [2, 3, 4, 5, 9, 10];
+  const grid = (n: number) => {
+    const line = (cell: (i: number) => string) => "|" + Array.from({length: n}, (_, i) => cell(i)).join("|") + "|";
+    return [line(i => "C" + i), line(() => "---"), line(i => String(i))].join("\n");
+  };
+  await ecrire(page, {mots: 1, prefixe: sizes.map(grid).join("\n\n") + "\n\n"});
+  for (const live of [true, false]) {
+    if (!live) await page.evaluate(() => window.__essai.finir());
+    const tables = messages(page).locator((live ? ".is-streaming " : ".chat-md:not(.is-streaming) ") + ".md-table");
+    await expect(tables).toHaveCount(sizes.length);
+    const layouts = await tables.evaluateAll((panels) => panels.map(panel => {
+      const width = panel as HTMLElement;
+      const table = width.querySelector("table")!, cell = width.querySelector<HTMLElement>("tbody td + td")!;
+      const original = width.style.cssText;
+      try {
+        width.style.maxWidth = "none";
+        return [28, 38, 56].map(em => {
+          width.style.width = em + "em";
+          const css = getComputedStyle(cell);
+          return [getComputedStyle(table).display, css.display, cell.dataset.label,
+            css.paddingInlineStart, width.scrollWidth <= width.clientWidth + 1];
+        });
+      } finally { width.style.cssText = original; }
+    }));
+    expect(layouts).toEqual(sizes.map(n => [28, 38, 56].map(em => {
+      const stack = em === 28 && n >= 3 || em === 38 && n >= 5;
+      return [stack ? "block" : "table", stack ? "grid" : "table-cell", "C1",
+        stack ? "0px" : n >= 10 && em === 56 ? "4px" : "12px", true];
+    })));
+  }
+});
 
 test("la vue glisse avec la réponse, sans saut ni bouton « Aller en bas »", async ({ page }) => {
   await commencer(page, { outils: 2 });
@@ -201,7 +431,7 @@ test("la molette dans une conversation courte ne coupe pas le suivi", async ({ p
 test("sélectionner du texte arrête la vue sous la souris", async ({ page }) => {
   await commencer(page);
   await ecrire(page, { mots: 200, cadence: 8 });
-  // un paragraphe terminé : le navigateur perd la sélection d'un texte qui change
+  // Un paragraphe terminé reste sous la souris pendant la sélection.
   await expect(page.locator("p", { hasText: "Paragraphe-4" }).last()).toBeVisible();
   await ecrirePendant(page, { mots: 300, cadence: 25 });
   const paragraphe = page.locator("p", { hasText: "Paragraphe-3" }).last();
@@ -216,6 +446,55 @@ test("sélectionner du texte arrête la vue sous la souris", async ({ page }) =>
   expect(derive(await arreter(page))).toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => getSelection()!.toString().length)).toBeGreaterThan(5);
   await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("le paragraphe en cours garde la sélection quand les mots perdent leur animation", async ({ page }) => {
+  await commencer(page, { tours: 40 });
+  await ecrire(page, { mots: 1, prefixe: "La neige tombe. ".repeat(20) });
+  const fil = messages(page).locator(".is-streaming");
+  const paragraphe = fil.locator("p").first();
+  await expect(paragraphe).toContainText("Paragraphe-1");
+  const passage = await paragraphe.evaluate(p => {
+    const debut = p.firstChild!;
+    const fin = p.querySelectorAll(".sw")[3].firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(fin, 2, debut, 3);
+    return selection.toString();
+  });
+  expect(passage).toMatch(/^neige tombe/);
+  await ecrire(page, { mots: 1, prefixe: "Le vent souffle. ".repeat(16) + "Au matin. " });
+  await expect(paragraphe).toContainText("Au matin.");
+  expect(await page.evaluate(() => window.getSelection()!.toString())).toBe(passage);
+  await ecrire(page, { mots: 1, prefixe: "\n\nLe soleil revient. " });
+  await expect(fil).toContainText("Le soleil revient.");
+  expect(await page.evaluate(() => window.getSelection()!.toString())).toBe(passage);
+});
+
+test("une liste en cours conserve le passage sélectionné sans accumuler une balise par mot", async ({ page }) => {
+  await commencer(page, {tours: 40});
+  const lignes = (de: number, taille: number) => Array.from({length: taille}, (_, i) =>
+    `- **Nord${de + i}** gel blanc sur le vallon très tôt`).join("\n");
+  await ecrire(page, {mots: 1, prefixe: lignes(1, 4) + " "});
+  const liste = messages(page).locator(".is-streaming ul");
+  await expect(liste).toContainText("Paragraphe-1");
+  const avant = await liste.evaluate(ul => {
+    const [a, b] = ul.querySelectorAll("li");
+    const debut = a.querySelector(".sw")!.firstChild!;
+    const fin = b.querySelector(".sw")!.firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(fin, 4, debut, 0);
+    return selection.toString();
+  });
+  expect(avant).toContain("Nord1");
+  await ecrire(page, {mots: 1, prefixe: "\n" + lignes(5, 20) + " "});
+  await expect(liste).toContainText("Nord24");
+  expect(await page.evaluate(() => window.getSelection()!.toString())).toEqual(avant);
+  // Deux extrémités protégées et les 40 mots actifs, lignes complètes.
+  expect(await liste.locator("li span").count()).toBeLessThanOrEqual(64);
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await ecrire(page, {mots: 1, prefixe: "\n" + lignes(25, 2) + " "});
+  await expect(liste).toContainText("Nord26");
+  expect(await liste.locator("li span").count()).toBeLessThanOrEqual(48);
 });
 
 test("Page précédente au clavier quitte la fin, le bouton y ramène", async ({ page }) => {
@@ -385,4 +664,98 @@ test("une source tient sur une ligne, même avec un tiret dans son domaine", asy
   }
   const domaine = pastilles.first().locator(".source-chip-domain");
   expect(await domaine.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("relire le début du fil arrête le fondu hors champ et le retour retrouve toute la réponse", async ({ page }) => {
+  await commencer(page, { tours: 8 });
+  await ecrire(page, { mots: 36, cadence: 12 });
+  const live = messages(page).locator(".assistant-message .is-streaming");
+  await expect(live).toContainText("Paragraphe-1");
+  await versLeHaut(page, 1500);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(1);
+  await ecrire(page, { mots: 165, paquet: 5, cadence: 14 });
+  await ecrire(page, { mots: 1, prefixe: "DernierRelevé " });
+  await expect(live).toContainText("DernierRelevé");
+  const received = await live.textContent();
+  expect(await live.evaluate(el => el.getAnimations({ subtree: true })
+    .filter(animation => "animationName" in animation && animation.animationName === "word-in").length)).toBe(0);
+  expect(await reste(page)).toBeGreaterThan(500);
+  await revenirEnBas(page);
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(0);
+  expect(await live.textContent()).toBe(received);
+  await page.evaluate(() => window.__essai.finir());
+  await expect(live).toHaveCount(0);
+  await expect(messages(page).locator(".assistant-message .chat-md").last()).toContainText("DernierRelevé");
+});
+
+test("la saisie garde une ligne stable, grandit avec la consigne et redescend après effacement", async ({ page }) => {
+  await commencer(page);
+  const field = page.locator(".composer .ta-wrap textarea").last();
+  const height = () => field.evaluate(el => el.clientHeight);
+  const initial = await height();
+  expect(initial).toBeGreaterThan(0);
+  await field.pressSequentially("Glacier");
+  expect(await height()).toBe(initial);
+  await field.fill("Glacier\nAlbédo");
+  expect(await height()).toBeGreaterThan(initial * 1.5);
+  await field.fill("Glacier\n".repeat(40));
+  await expect(field).toHaveCSS("overflow-y", "auto");
+  expect(await height()).toBeLessThanOrEqual(220);
+  await field.press("ControlOrMeta+End");
+  await field.press("x");
+  expect(await field.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+  await field.fill("Glacier");
+  expect(await height()).toBe(initial);
+  await expect(field).toHaveCSS("overflow-y", "hidden");
+  await field.clear();
+  expect(await height()).toBe(initial);
+});
+
+test("relire le début de la réponse en cours suffit à suspendre le fondu de sa fin", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 800, paquet: 10, cadence: 16 });
+  await ecrire(page, { mots: 1, prefixe: "RepèreNord " });
+  const live = messages(page).locator(".is-streaming");
+  const tail = messages(page).locator(".assistant-message > .stream-tail");
+  await expect(live).toContainText("RepèreNord");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await expect(tail).toBeInViewport();
+  await versLeHaut(page, 410);
+  await expect(tail).not.toBeInViewport();
+  await expect(live).toBeInViewport();
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(1);
+  await ecrire(page, { mots: 100, paquet: 5, cadence: 16, prefixe: "RepèreSud " });
+  await expect(live).toContainText("RepèreSud");
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await revenirEnBas(page);
+  await expect(tail).toBeInViewport();
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(0);
+  await expect(live).toContainText("RepèreNord");
+});
+
+test("la réflexion garde son texte en passant de trois lignes au détail", async ({ page }) => {
+  await commencer(page);
+  const text = "La neige a fondu dans la vallée. ".repeat(140) + "Fin du relevé.";
+  await page.evaluate(value => window.__essai.penser(value), text);
+  const preview = messages(page).locator(".activity-thought-live").last();
+  await expect(preview).toHaveText(text);
+  await expect(preview.locator(".sw")).toHaveCount(0);
+  await preview.locator("..").locator(".ui-activity-trigger").click();
+  const body = messages(page).locator(".activity-thought-body").last();
+  await expect(body).toHaveText(text);
+  // Le clic garde la ligne ouverte sous les yeux. L'animation ne doit
+  // reprendre que lorsqu'on revient effectivement vers les derniers mots.
+  const tail = body.locator(".stream-tail");
+  await versLeHaut(page, 360);
+  await expect(tail).not.toBeInViewport();
+  await expect(body.locator(".sw")).toHaveCount(0);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await revenirEnBas(page);
+  await expect(tail).toBeInViewport();
+  await expect(body).toHaveText(text);
+  await expect(body.locator(".sw")).toHaveCount(40);
+  await expect.poll(() => body.evaluate(el => el.getAnimations({subtree: true})
+    .filter(a => "animationName" in a && a.animationName === "word-in").length)).toBe(0);
 });

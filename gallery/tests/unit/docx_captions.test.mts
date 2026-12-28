@@ -127,6 +127,23 @@ test("seuls les numéros qui ont changé se teintent, ceux qu'on avait tapés co
   assert.ok(performance.now() - start < 500, "la lecture ne revient pas sur ses pas");
 });
 
+test("les renvois accolés gardent la priorité du numéro exact, puis du plus court", () => {
+  const read = (was: string, a: string, b: string) => plain(recounted(text(was), para([number(a, "ref"), number(b, "ref")])));
+  assert.deepEqual(read("122", "1", "2"), [1], "le premier numéro se lit tel quel");
+  assert.deepEqual(read("9292", "8", "2"), [0, 1], "le premier 2 suffit à délimiter le numéro précédent");
+  assert.deepEqual(read("22", "8", "2"), [1], "le premier renvoi vient d'être ajouté");
+  assert.deepEqual(read("19", "8", "2"), [], "aucun 2 pour délimiter le premier renvoi");
+  const long = "x".repeat(41);
+  assert.deepEqual(read(long + "3", long, "4"), [1], "la limite de longueur ne touche pas le texte exact");
+  assert.deepEqual(plain(recounted(text("aY"), para([number("a"), words("a"), number("Z")]))), [2], "la première lecture aurait pris le a du texte fixe");
+});
+
+test("des milliers de renvois renumérotés gardent leur rang dans le paragraphe", () => {
+  const count = 6000;
+  const now = para(Array.from({length: count}, () => [words("a "), number("2", "ref")]).flat());
+  assert.deepEqual(plain(recounted(text("a 1".repeat(count)), now)), Array.from({length: count}, (_, k) => 2 * k + 1));
+});
+
 test("un paragraphe se retrouve à son paraId, sinon à ses voisins", () => {
   const root = (p: object) => (p as {like?: object}).like || p;
   const was = [text("a"), text("Figure 1"), text("b"), text("c")];

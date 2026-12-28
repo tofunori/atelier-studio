@@ -19,12 +19,13 @@ import { failureText, isTurnEnd, type TurnEnd, stoppedAfterMs } from "../../lib/
 import { checkpointAfterUser } from "../../lib/turnCheckpoint";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { attachReaderScroll, type ReaderScroll } from "../../lib/chat/readerScroll";
+import { ChatPaneHidden } from "./useStreamVisibility";
 import { loadSendMotion, sendMotion } from "../../lib/chat/sendMotion";
 import type { ClockFormat } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { prefersReducedMotion } from "../../lib/motion";
 import { useThreadOverlay } from "../../hooks/useThreadState";
-import { findTextRanges } from "../../lib/markRanges";
+import { createTextRangeFinder, findTextRanges } from "../../lib/markRanges";
 import { parseAnnotationBlock, type Mark } from "../../lib/annotations";
 import { AnnotatedBubble } from "./AnnotatedBubble";
 import { isValidSkill } from "./mentions";
@@ -65,6 +66,7 @@ import { CheckIcon, ListChecksIcon, TriangleAlertIcon } from "lucide-react";
 import "./ChatTimeline.css";
 import { ActivityStep } from './ActivityBatch';
 import { activeTurnStatus } from './activeTurnStatus';
+import { StreamHandoffs } from "./useSmoothedStream";
 // Carte de calcul (rare) : chargée à la première tâche proposée, hors de l'entrée.
 const ComputeJobCard = lazy(() => import("./ComputeJobCard").then((m) => ({ default: m.ComputeJobCard })));
 // Ligne « Relecture » (variante B) : chargée à la première relecture du fil.
@@ -182,7 +184,37 @@ function tourACherche(events: AgentEvent[], index: number): boolean {
   return false;
 }
 
+// Derrière la galerie plein écran le panneau garde ses dimensions. Conserver
+// le dernier rendu du même fil et publier ses nouvelles rangées au retour,
+// sans réinstaller les observateurs des messages déjà lus.
+const VisibleList = React.memo(function VisibleList({hidden, children}: {hidden: boolean; children: ReactNode}) {
+  return hidden ? null : children;
+}, (_, next) => next.hidden);
+
+// À 0 × 0 la liste virtuelle peut remesurer ses rangées en boucle. Couper
+// aussi ses effets quand le panneau est replié, sans démonter l'éditeur.
+function TimelineActivity({ hidden, collapsed, children }: { hidden: boolean; collapsed: boolean; children: ReactNode }) {
+  const [resuming, setResuming] = useState(hidden);
+  useLayoutEffect(() => {
+    if (hidden) { setResuming(true); return; }
+    if (!resuming) return;
+    // Laisser le temps à la liste de retrouver ses rangées. La première
+    // publication du flux montre tout le texte accumulé, sans le retaper.
+    const id = requestAnimationFrame(() => setResuming(false));
+    return () => cancelAnimationFrame(id);
+  }, [hidden, resuming]);
+  return (
+    <React.Activity mode={hidden && collapsed ? "hidden" : "visible"}>
+      <ChatPaneHidden.Provider value={hidden || resuming}>
+        <VisibleList hidden={hidden}>{children}</VisibleList>
+      </ChatPaneHidden.Provider>
+    </React.Activity>
+  );
+}
+
 export function ChatTimeline(p: {
+  paneHidden: boolean;
+  collapsed: boolean;
   thread: TimelineThread;
   rev: TimelineReview;
   list: TimelineList;
@@ -206,6 +238,10 @@ export function ChatTimeline(p: {
   };
 }) {
   const { threadId, events, workingSince, latestTurnSettled } = p.thread;
+  // Une rangée virtualisée peut reprendre sa frappe dans la même liste.
+  // Quitter le fil abandonne ses relais, même si on y revient aussitôt.
+  const streamHandoffs = useMemo(() => new Map<string, number>(), [threadId]);
+  const { paneHidden } = p;
   // Bornes du DERNIER tour terminé : c'est le seul qui porte une carte
   // « fichiers modifiés », donc le seul dont les lignes `edit` inline
   // feraient doublon avec elle. Un tour en échec compte s'il a des fichiers à
@@ -376,16 +412,22 @@ export function ChatTimeline(p: {
     return () => { observer.disconnect(); window.removeEventListener("resize", place); };
   }, [noteDraft?.x, noteDraft?.y, noteDraft?.text]);
   React.useEffect(()=>{
-    const host=messagesRef.current;if(!host)return;
+    if (paneHidden) return;
+    const host=messagesRef.current;if(!host || !marks.some(mark => mark.color))return;
     const click=(event:MouseEvent)=>{
       if(window.getSelection()?.toString().trim())return;
-      for(const mark of marks.filter(m=>m.color)){
-        const hit=findTextRanges(host,mark.text).flatMap(range=>Array.from(range.getClientRects())).find(r=>event.clientX>=r.left&&event.clientX<=r.right&&event.clientY>=r.top&&event.clientY<=r.bottom);
-        if(hit){setNoteDraft({x:hit.left+hit.width/2,y:hit.bottom+44,text:mark.text,note:mark.note||""});break;}
+      const find = createTextRangeFinder(host);
+      for (const mark of marks) {
+        if (!mark.color) continue;
+        for (const range of find(mark.text)) for (const rect of range.getClientRects()) {
+          if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) continue;
+          setNoteDraft({x:rect.left+rect.width/2,y:rect.bottom+44,text:mark.text,note:mark.note||""});
+          return;
+        }
       }
     };
     host.addEventListener("click",click);return()=>host.removeEventListener("click",click);
-  },[marks,messagesRef]);
+  },[marks,messagesRef,threadId,paneHidden]);
   void onQuote; // utilisé par des handlers copiés verbatim
   const timelineListRef = React.useRef<LegendListRef>(null);
   const timelineWrapRef = React.useRef<HTMLDivElement>(null);
@@ -530,51 +572,42 @@ export function ChatTimeline(p: {
   );
   const [margeAll, setMargeAll] = React.useState(false);
   const mode = margeAll ? "all" : margeMode(promptCount);
-  // Cache incrémental de résolution des marques (Tâche 20) : sans lui,
-  // deriveMargeEntries refait un findIndex(includes) sur tout le fil par
-  // marque à chaque render — jusqu'à ~20 M de comparaisons par token sur un
-  // long fil annoté. Reset au rétrécissement du fil (rejeu d'historique) et
-  // au changement de fil (un index caché d'un AUTRE fil est sans rapport).
-  const markCacheRef = React.useRef(createMarkIndexCache());
-  const prevEventsLenRef = React.useRef(0);
-  React.useEffect(() => {
-    if (events.length < prevEventsLenRef.current) markCacheRef.current.reset();
-    prevEventsLenRef.current = events.length;
-  }, [threadId, events.length]);
-  React.useEffect(() => {
-    markCacheRef.current.reset();
-  }, [threadId]);
+  // Changer de fil ou effacer une marque libère aussi les passages mis en
+  // cache. L'ancien index ne doit même pas servir à la première peinture.
+  const resolveMark = useMemo(() => createMarkIndexCache().resolve, [threadId, marks]);
   const margeEntries = useMemo(() => {
-    const next = deriveMargeEntries(events, pins, marks, { mode, resolveMark: markCacheRef.current.resolve });
+    const next = deriveMargeEntries(events, pins, marks, { mode, resolveMark });
     if (sameMargeEntries(margeRef.current, next)) return margeRef.current;
     margeRef.current = next;
     return next;
-  }, [events, pins, marks, mode]);
-  // « Où j'en suis » : mesuré au défilement, jamais maintenu à la main. Cadencé
-  // par rAF comme le reste du composant, et seules les rangées RÉELLEMENT
-  // rendues sont mesurables (liste virtualisée).
-  const [hereIndex, setHereIndex] = React.useState<number | null>(null);
+  }, [events, pins, marks, mode, resolveMark]);
+  // En suivi, viser le dernier repère même pendant le rattrapage d'une
+  // grande réponse. Seule la lecture manuelle a besoin de mesurer les rangées.
+  const [readIndex, setReadIndex] = React.useState<number | null>(null);
+  const hereIndex = autoFollow ? margeEntries[margeEntries.length - 1]?.index ?? null : readIndex;
   React.useEffect(() => {
+    if (autoFollow || paneHidden) return;
     // le scroller natif est posé dans messagesRef par un AUTRE effet : le
     // résoudre ici aussi, sinon l'ordre de montage décide si la mesure marche
     const host = messagesRef.current
       ?? timelineWrapRef.current?.querySelector<HTMLDivElement>(".messages")
       ?? null;
-    if (!host || !margeEntries.length) { setHereIndex(null); return; }
+    if (!host || !margeEntries.length) { setReadIndex(null); return; }
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const hostTop = host.getBoundingClientRect().top;
+      const height = host.clientHeight;
+      const atBottom = host.scrollHeight - height - host.scrollTop <= 32;
       const tops: Record<number, number> = {};
-      for (const entry of margeEntries) {
-        const row = document.getElementById(`message-${entry.index}`);
-        if (row) tops[entry.index] = row.getBoundingClientRect().top - hostTop;
+      if (!atBottom) {
+        const hostTop = host.getBoundingClientRect().top;
+        for (const entry of margeEntries) {
+          const row = document.getElementById(`message-${entry.index}`);
+          if (row) tops[entry.index] = row.getBoundingClientRect().top - hostTop;
+        }
       }
-      // ligne de lecture au tiers de la fenêtre (le bord haut désignait la
-      // question précédente pendant la lecture de la réponse) ; au bas du
-      // fil, la dernière entrée est active — le lecteur est à la fin.
-      const atBottom = host.scrollHeight - host.clientHeight - host.scrollTop <= 32;
-      setHereIndex(activeMargeIndex(margeEntries, tops, Math.max(8, host.clientHeight / 3), atBottom));
+      // Ligne de lecture au tiers de la fenêtre pendant la remontée du fil.
+      setReadIndex(activeMargeIndex(margeEntries, tops, Math.max(8, height / 3), atBottom));
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     schedule();
@@ -588,7 +621,7 @@ export function ChatTimeline(p: {
       host.removeEventListener("scroll", schedule);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [messagesRef, margeEntries, threadId, events.length]);
+  }, [autoFollow, paneHidden, messagesRef, margeEntries, threadId, events.length]);
   // Marge B (choix de Thierry 2026-11-09) : invisible pendant la lecture, elle
   // s'éveille quand on fait défiler soi-même puis s'efface. Molette, doigt ou
   // clavier seulement : le suivi automatique d'un tour en cours défile aussi,
@@ -597,6 +630,7 @@ export function ChatTimeline(p: {
   const margeElRef = React.useRef<HTMLDivElement>(null);
   const hasMarge = margeEntries.length > 0;
   React.useEffect(() => {
+    if (paneHidden) return;
     const host = messagesRef.current
       ?? timelineWrapRef.current?.querySelector<HTMLDivElement>(".messages")
       ?? null;
@@ -621,7 +655,7 @@ export function ChatTimeline(p: {
       host.removeEventListener("touchmove", wake);
       host.removeEventListener("keydown", onKey);
     };
-  }, [messagesRef, hasMarge, threadId]);
+  }, [messagesRef, hasMarge, threadId, paneHidden]);
   const virtualIndexForEvent = React.useCallback((eventIndex: number) => (
     virtualItems.findIndex((row) => row.type === "rendered" && row.item.type === "event" && row.item.index === eventIndex)
   ), [virtualItems]);
@@ -669,11 +703,12 @@ export function ChatTimeline(p: {
   React.useLayoutEffect(() => {
     const hadTimelineEvents = hadTimelineEventsRef.current;
     hadTimelineEventsRef.current = hasTimelineEvents;
-    if (!hasTimelineEvents) {
+    // Un changement de fil annule aussi le rappel qui devait révéler le
+    // tout premier tour. L'historique suivant peut déjà être prêt.
+    if (paneHidden || !hasTimelineEvents || hadTimelineEvents) {
       setIsFirstTurnSettling(false);
       return;
     }
-    if (hadTimelineEvents) return;
 
     setIsFirstTurnSettling(true);
     let animationFrame = 0;
@@ -699,12 +734,26 @@ export function ChatTimeline(p: {
     };
     animationFrame = requestAnimationFrame(revealWhenStable);
     return () => cancelAnimationFrame(animationFrame);
-  }, [hasTimelineEvents, threadId]);
+  }, [hasTimelineEvents, threadId, paneHidden]);
 
   // La vue du fil est tenue par readerScroll, dès le premier message : la page
   // d'accueil, elle, se lit depuis le haut.
   const working = workingSince != null;
+  // Seul le changement de fil détruit son ancre. Une conversation ouverte
+  // derrière la galerie n'aura de conteneur mesurable qu'à son retour.
+  React.useLayoutEffect(() => () => {
+    readerRef.current?.stop();
+    readerRef.current = null;
+    (messagesRef as MutableRefObject<HTMLDivElement | null>).current = null;
+    setAutoFollow(true);
+    setIsScrolledFromBottom(false);
+  }, [hasTimelineEvents, messagesRef, readerRef, threadId]);
   React.useLayoutEffect(() => {
+    if (readerRef.current) {
+      readerRef.current.setHidden(paneHidden);
+      return;
+    }
+    if (paneHidden) return;
     const listScrollRef = timelineListRef.current?.getNativeScrollRef();
     const native = listScrollRef instanceof HTMLDivElement
       ? listScrollRef
@@ -716,15 +765,8 @@ export function ChatTimeline(p: {
         setIsScrolledFromBottom(away);
       });
     }
-    return () => {
-      readerRef.current?.stop();
-      readerRef.current = null;
-      (messagesRef as MutableRefObject<HTMLDivElement | null>).current = null;
-      setAutoFollow(true);
-      setIsScrolledFromBottom(false);
-    };
-  }, [hasTimelineEvents, messagesRef, threadId]);
-  React.useLayoutEffect(() => { readerRef.current?.setLive(working); }, [hasTimelineEvents, threadId, working]);
+  }, [hasTimelineEvents, messagesRef, readerRef, threadId, paneHidden]);
+  React.useLayoutEffect(() => { readerRef.current?.setLive(working); }, [hasTimelineEvents, threadId, working, paneHidden, readerRef]);
   React.useLayoutEffect(() => { readerRef.current?.layout(); });
   React.useEffect(() => { if (autoFollow) onFollow(); }, [autoFollow, onFollow]);
 
@@ -742,18 +784,21 @@ export function ChatTimeline(p: {
     const reader = readerRef.current;
     if (!native || !reader) return;
     reader.follow();
+    if (paneHidden) return;
     // PAS de nettoyage lié aux dépendances : l'accusé (≈ 60 ms) retire le
     // drapeau provisoire et relancerait l'effet en plein vol.
     let landed: (() => void) | undefined;
     const cancel = sendMotion()?.landAtBottom(native, () => landed?.());
     if (cancel) landed = reader.takeOver(cancel);
-  }, [sentMessageId, messagesRef]);
+  }, [sentMessageId, messagesRef, paneHidden]);
   React.useEffect(loadSendMotion, []);
 
   const scrollToBottom = React.useCallback(() => { readerRef.current?.follow(true); }, []);
   return (
     <>
-      <div ref={timelineWrapRef} className="timeline-scroll-wrap">
+      <div ref={timelineWrapRef} className="timeline-scroll-wrap" data-activity-hidden={paneHidden || undefined}>
+      <StreamHandoffs.Provider value={streamHandoffs}>
+      <TimelineActivity key={threadId} hidden={paneHidden} collapsed={p.collapsed}>
       <LegendList
         key={threadId ?? "atelier-home"}
         ref={timelineListRef}
@@ -951,7 +996,7 @@ export function ChatTimeline(p: {
               />
             );
           if (e.kind === "streaming")
-            return <StreamingText key={i} text={e.text} threadId={threadId} working={workingSince != null} streamKey={`${threadId ?? "home"}:${item.key}`} />;
+            return <StreamingText key={i} text={e.text} position={item} threadId={threadId} working={workingSince != null} streamKey={item.key} />;
           if (e.kind === "text") {
             const closing = row.done;
             const isLastDone = closing != null && closing.index === lastDoneIndex;
@@ -962,7 +1007,7 @@ export function ChatTimeline(p: {
                 showActions={!row.narration && (activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd)}
                 latest={row.key === latestAnswerKey}
                 index={i}
-                streamKey={`${threadId ?? "home"}:${item.key}`}
+                streamKey={item.key}
                 timeFormat={defaults.timeFormat}
                 pinned={pins.some((c) => c.index === i)}
                 onFork={onFork}
@@ -1055,13 +1100,15 @@ export function ChatTimeline(p: {
           );
         }}
       />
-      {promptCount > 0 && (
+      </TimelineActivity>
+      </StreamHandoffs.Provider>
+      {!paneHidden && promptCount > 0 && (
         <Suspense fallback={null}><QuestionRecall key={threadId} scrollerRef={messagesRef} rows={virtualItems} onJump={jumpToEvent} /></Suspense>
       )}
       <ScrollToBottomButton
         label={t("chat.jump-bottom")}
         show={isScrolledFromBottom}
-        signal={workingSince != null && !latestTurnSettled ? <GrainGlyph /> : undefined}
+        signal={workingSince != null && !latestTurnSettled ? <GrainGlyph moving={isScrolledFromBottom} /> : undefined}
         onClick={scrollToBottom}
       />
       {margeEntries.length > 0 && (
@@ -1165,7 +1212,9 @@ export function ChatTimeline(p: {
       {quote && !noteDraft && (
         <div className="sel-toolbar atelier-chat-selection" ref={selToolbarRef} style={{left:selToolbarLeft ?? quote.x,top:quote.y-44}} />
       )}
-      <ChatAnnotationBadges hostRef={timelineWrapRef} marks={marks} revision={events} onOpen={setNoteDraft} />
+      {/* La liste est montée par fil. Les mutations du texte sont déjà
+          observées, un fragment reçu ne doit pas démonter les surlignages. */}
+      {!paneHidden && <ChatAnnotationBadges hostRef={timelineWrapRef} marks={marks} revision={threadId} onOpen={setNoteDraft} />}
       {noteDraft && (
         <div className="atelier-chat-note" ref={annoEditorRef} role="dialog" aria-label={t("chat.annotate")} style={{left:noteDraft.x,top:noteDraft.y-44}} />
       )}

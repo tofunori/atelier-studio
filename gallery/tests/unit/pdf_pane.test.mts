@@ -1,11 +1,140 @@
 // Le volet du lecteur PDF : où la page glisse quand il se pose dessus.
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
+import {runInNewContext} from "node:vm";
+import {JSDOM} from "jsdom";
 
 await import("../../assets/pdf_pane.js");
 await import("../../assets/pdf_thumbs.js");
 const {aim, columnAt, firstColumn, widthOf, withPins} = globalThis.AtelierPdfPane;
 const view = {left: 0, width: 280};
+
+// Découper le déplacement de 150 ms aux instants exacts d'un second
+// clic ou d'un défilement manuel, indépendamment de la charge du poste.
+function gliding(){
+  const {window} = new JSDOM('<aside></aside>', {url: 'https://test.local/'});
+  const {document} = window;
+  const pane = document.querySelector("aside")!;
+  Object.defineProperty(pane, "offsetWidth", {value: 320});
+  Object.defineProperty(window, "innerWidth", {value: 600});
+  const box = {scrollTop: 0, scrollLeft: 20, scrollWidth: 1300, clientWidth: 600, scrollHeight: 2600, clientHeight: 720};
+  let now = 0;
+  const queue: FrameRequestCallback[] = [];
+  const {createFrame} = runInNewContext(
+    readFileSync(new URL("../../assets/pdf_pane.js", import.meta.url), "utf8") + "\nglobalThis.AtelierPdfPane",
+    {window, document, localStorage: window.localStorage, CustomEvent: window.CustomEvent, performance: {now: () => now},
+      requestAnimationFrame: (fn: FrameRequestCallback) => queue.push(fn)},
+  ) as typeof globalThis.AtelierPdfPane;
+  const frame = createFrame(pane, {key: "width", scroller: () => box as Element});
+  frame.open();
+  const advance = (ms: number) => {
+    now += ms;
+    for (const fn of queue.splice(0)) fn(now);
+  };
+  return {frame, advance, box, window};
+}
+
+test("deux sauts rapprochés ou une fermeture en plein trajet retrouvent l'origine du volet", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 300});
+  advance(75);
+  assert.equal(box.scrollLeft, 265);
+  frame.glide({left: 400});
+  advance(150);
+  assert.equal(box.scrollLeft, 400);
+  frame.close();
+  advance(150);
+  assert.equal(box.scrollLeft, 20);
+  assert.ok(!window.document.body.classList.contains("pane-room"));
+  frame.open();
+  frame.glide({left: 280});
+  advance(60);
+  frame.close();
+  advance(150);
+  assert.equal(box.scrollLeft, 20);
+});
+
+test("une page qui change de hauteur en cours de retour ne vole pas la colonne d'origine", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 389, top: 1600});
+  advance(150);
+  frame.close();
+  advance(35);
+  assert.ok(box.scrollLeft > 20 && box.scrollLeft < 389);
+  // WebKit recale la hauteur après le dessin de la page tournée.
+  box.scrollTop -= 372;
+  advance(120);
+  assert.equal(box.scrollLeft, 20);
+  assert.equal(box.scrollTop, 1228);
+  assert.ok(!window.document.body.classList.contains("pane-room"));
+});
+
+test("seule la colonne bouge après un saut lointain, même si la hauteur change", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 389, top: 1600});
+  advance(35);
+  box.scrollTop -= 372;
+  advance(120);
+  assert.equal(box.scrollLeft, 389);
+  assert.equal(box.scrollTop, 1228);
+  box.scrollTop = 1228.5;
+  frame.close();
+  advance(150);
+  assert.equal(box.scrollTop, 1228.5);
+});
+
+test("pendant un déplacement vertical animé, la lecture à la main garde sa place", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 200, top: 300});
+  advance(35);
+  box.scrollTop = 87;
+  advance(120);
+  assert.equal(box.scrollTop, 87);
+});
+
+test("un vrai déplacement manuel devient le point de retour du saut suivant", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 300});
+  advance(75);
+  box.scrollLeft = 120;
+  advance(40);
+  assert.equal(box.scrollLeft, 120);
+  frame.glide({left: 420});
+  advance(150);
+  frame.close();
+  advance(150);
+  assert.equal(box.scrollLeft, 120);
+});
+
+test("rouvrir pendant le retour ou viser un nouveau passage ne laisse aucune marge fantôme", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 360});
+  advance(150);
+  frame.close();
+  advance(35);
+  const here = box.scrollLeft;
+  frame.open();
+  advance(150);
+  assert.equal(box.scrollLeft, here);
+  frame.close();
+  advance(150);
+  assert.equal(box.scrollLeft, 20);
+  frame.open();
+  frame.glide({left: 360});
+  advance(150);
+  frame.close();
+  frame.glide({left: 76});
+  advance(150);
+  assert.equal(box.scrollLeft, 76);
+  assert.ok(!window.document.body.classList.contains("pane-room"));
+});
 
 test("la colonne du passage se met au milieu de ce que le volet laisse voir", () => {
   assert.equal(aim({x0: 320, x1: 540}, {x0: 310, x1: 570}, view), 300);

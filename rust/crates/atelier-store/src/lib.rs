@@ -4,6 +4,7 @@
 
 mod agent_mailbox;
 mod automations;
+pub mod connector_settings;
 pub mod context_projection;
 pub mod durable;
 mod highlights;
@@ -27,7 +28,7 @@ pub use highlights::{Highlight, HighlightStore};
 pub use journal::{CutAt, HarnessJournal, JournalError};
 pub use ledger::{append_ledger, get_all_ledgers, get_ledger, project_id, slug_for};
 pub use memories::{
-    fold as fold_memory_text, ImportReport, ImportedMemory, Memory, MemoryOrigin, MemoryQuery,
+    fold as fold_memory_text, ExpectedMemory, ImportReport, ImportedMemory, Memory, MemoryOrigin, MemoryQuery,
     MemoryStore, MEMORY_TEXT_MAX,
 };
 pub use receipts::{request_fingerprint, CommandReceipt, CommandReceiptStore, ReceiptError, ReceiptReservation};

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createThreadEventStore } from "./threadEventStore";
 import { mergeHarnessHistory, reduceHarnessEvent } from "./harnessEvents";
+import { makeMeta } from "../test/fixtures";
 
 describe("thread event transactions", () => {
   it("back-to-back updates and synchronous refs cannot lose a fragment", () => {
@@ -41,6 +42,27 @@ describe("thread event transactions", () => {
 // republie pas la liste — `Chat`, la timeline et la liste virtuelle gardent
 // leur instantané, seule la bulle abonnée au canal live se re-rend.
 describe("canal vivant : un delta de queue ne republie pas la liste", () => {
+  it.each(["streaming", "thinking_live"] as const)("distingue les tours entrelacés de même nature (%s)", kind => {
+    const row = (turnId: string, text: string) => ({kind, text, meta: makeMeta({turnId})});
+    const a = row("un", "A"), b = row("deux", "B");
+    const store = createThreadEventStore({fil: [a, b]});
+    const publish = vi.fn();
+    store.subscribe("fil", publish);
+    // Les identifiants des fragments changent à chaque arrivée.
+    const first = row("un", "A1"), second = row("deux", "B1");
+    store.update({fil: [first, second]});
+    expect(publish).not.toHaveBeenCalled();
+    expect(store.getCommitted("fil")).toEqual([a, b]);
+    expect(store.liveText("fil", kind, 0)).toBe("A1");
+    store.update({fil: [second, first]});
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(store.getCommitted("fil")).toEqual([second, first]);
+    store.update({fil: [second, row("trois", "A1")]});
+    expect(publish).toHaveBeenCalledTimes(2);
+    store.update({fil: [second, {kind, text: "A1"}]});
+    expect(publish).toHaveBeenCalledTimes(3);
+  });
+
   it("garde l'instantané committed et ne notifie que les abonnés live", () => {
     const store = createThreadEventStore({ a: [{ kind: "user", text: "q" }] });
     const timeline = vi.fn(); const home = vi.fn(); const live = vi.fn();

@@ -639,39 +639,39 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    lecteurs d'écran. Trois colonnes sous 480 px, cinq sous 640 px pour un texte
    de 15 px ; en em, le seuil suit la taille du texte (12 px dans un plan). */
 @container (max-width: 32em) {
-  .md-table table:has(thead th:nth-child(3)) { display: block; width: 100%; }
-  .md-table table:has(thead th:nth-child(3)) :is(tbody, tr, td) { display: block; }
-  .md-table table:has(thead th:nth-child(3)) thead { position: absolute; width: 1px; height: 1px;
+  .md-table table[data-stack] { display: block; width: 100%; }
+  .md-table table[data-stack] :is(tbody, tr, td) { display: block; }
+  .md-table table[data-stack] thead { position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .md-table table:has(thead th:nth-child(3)) tr { padding: 8px 0;
+  .md-table table[data-stack] tr { padding: 8px 0;
     border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-  .md-table table:has(thead th:nth-child(3)) td { padding: 0; border: 0; text-align: start !important; }
-  .md-table table:has(thead th:nth-child(3)) td:first-child { font-weight: 500; }
-  .md-table table:has(thead th:nth-child(3)) td + td { margin-top: 4px; }
-  .md-table table:has(thead th:nth-child(3)) td + td[data-label] { display: grid;
+  .md-table table[data-stack] td { padding: 0; border: 0; text-align: start !important; }
+  .md-table table[data-stack] td:first-child { font-weight: 500; }
+  .md-table table[data-stack] td + td { margin-top: 4px; }
+  .md-table table[data-stack] td + td[data-label] { display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; align-items: baseline; }
-  .md-table table:has(thead th:nth-child(3)) td + td[data-label]::before { content: attr(data-label);
+  .md-table table[data-stack] td + td[data-label]::before { content: attr(data-label);
     font-size: var(--fs-s); font-weight: 500; line-height: 1.5; color: var(--text-muted); }
 }
 @container (max-width: 42.7em) {
-  .md-table table:has(thead th:nth-child(5)) { display: block; width: 100%; }
-  .md-table table:has(thead th:nth-child(5)) :is(tbody, tr, td) { display: block; }
-  .md-table table:has(thead th:nth-child(5)) thead { position: absolute; width: 1px; height: 1px;
+  .md-table table[data-stack="medium"] { display: block; width: 100%; }
+  .md-table table[data-stack="medium"] :is(tbody, tr, td) { display: block; }
+  .md-table table[data-stack="medium"] thead { position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .md-table table:has(thead th:nth-child(5)) tr { padding: 8px 0;
+  .md-table table[data-stack="medium"] tr { padding: 8px 0;
     border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-  .md-table table:has(thead th:nth-child(5)) td { padding: 0; border: 0; text-align: start !important; }
-  .md-table table:has(thead th:nth-child(5)) td:first-child { font-weight: 500; }
-  .md-table table:has(thead th:nth-child(5)) td + td { margin-top: 4px; }
-  .md-table table:has(thead th:nth-child(5)) td + td[data-label] { display: grid;
+  .md-table table[data-stack="medium"] td { padding: 0; border: 0; text-align: start !important; }
+  .md-table table[data-stack="medium"] td:first-child { font-weight: 500; }
+  .md-table table[data-stack="medium"] td + td { margin-top: 4px; }
+  .md-table table[data-stack="medium"] td + td[data-label] { display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; align-items: baseline; }
-  .md-table table:has(thead th:nth-child(5)) td + td[data-label]::before { content: attr(data-label);
+  .md-table table[data-stack="medium"] td + td[data-label]::before { content: attr(data-label);
     font-size: var(--fs-s); font-weight: 500; line-height: 1.5; color: var(--text-muted); }
 }
 /* Dix colonnes et plus (une par année) : marges serrées, sinon la dernière sort
    de la colonne du chat. */
 @container (min-width: 42.8em) {
-  .md-table table:has(thead th:nth-child(10)) :is(th, td) + :is(th, td) { padding-inline: 4px; }
+  .md-table table[data-dense] :is(th, td) + :is(th, td) { padding-inline: 4px; }
 }
 .md-table :is(a, code, .long-word) { white-space: normal; overflow-wrap: anywhere; }
 .tool, .done { color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
@@ -1098,7 +1098,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 }
 .turn-tail-row.is-settled .turn-activity-glyph { color: var(--text-muted); }
 .turn-tail-row.is-settled .turn-working-shimmer,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-working-shimmer {
+.messages[data-activity-motion] .turn-working-shimmer {
   animation: none; background: none; color: var(--text-secondary); -webkit-text-fill-color: currentColor; }
 @media (prefers-reduced-motion: reduce) {
   .turn-working-shimmer { animation: none; background: none; color: var(--text-primary); -webkit-text-fill-color: currentColor; }
@@ -1162,12 +1162,15 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot,
 .ui-scroll-to-bottom .turn-activity-glyph .tg-layer, .ui-scroll-to-bottom .turn-activity-glyph .tg-dot,
 .ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot { animation-iteration-count: infinite; }
+/* Les couches transparentes continuent de tourner dans le moteur SVG.
+   Seuls les trois points du geste en cours ont besoin de bouger. */
+.turn-activity-glyph .tg-layer:not([data-playing]) .tg-dot { animation-play-state: paused; }
 /* Figé avec le reflet : grains fixes (une animation masquée ne tourne pas).
    Ceux d'une ligne d'étape, eux, vont avec le reflet de son libellé. */
 .turn-tail-row.is-settled .turn-activity-glyph .tg-moving,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-moving { display: none; }
+.messages[data-activity-motion] .turn-tail-row .turn-activity-glyph .tg-moving { display: none; }
 .turn-tail-row.is-settled .turn-activity-glyph .tg-still,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-still { display: inline; }
+.messages[data-activity-motion] .turn-tail-row .turn-activity-glyph .tg-still { display: inline; }
 @media (prefers-reduced-motion: reduce) {
   .turn-activity-glyph .tg-moving { display: none; }
   .turn-activity-glyph .tg-still { display: inline; }
@@ -2506,12 +2509,16 @@ body.dragging iframe { pointer-events: none; }
 /* Bulle EN COURS de stream : jamais pretty. L'algorithme redistribue les fins
    de ligne de tout le paragraphe à chaque token — les mots déjà affichés
    sautaient de gauche à droite pendant la frappe (vécu 2026-08-25). Le texte
-   terminé, lui, garde pretty : il ne bouge plus. */
+   terminé, lui, garde pretty : il ne bouge plus. Le dernier bloc continue
+   parfois de s'écrire brièvement après réception du message complet. */
+.timeline-virtual-row .msg[data-finishing] :is(p, li),
+.timeline-virtual-row.is-live-stream .msg li,
 .timeline-virtual-row.is-live-stream .msg p { text-wrap: wrap; }
 /* Tableau EN COURS de stream : colonnes figées. En layout auto, la largeur des
    colonnes suit le contenu — chaque token les redimensionnait toutes (mesuré
    248 px de dérive latérale au banc, 0 en fixed + 100 %). Le tableau terminé
    reprend le layout auto, recalculé une seule fois au done. */
+.timeline-virtual-row .chat-md[data-finishing] table,
 .timeline-virtual-row.is-live-stream .chat-md table { table-layout: fixed; width: 100%; }
 
 /* ===== A11y (plan 021, partie B) ===== */
@@ -2530,8 +2537,7 @@ body.dragging iframe { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .ui-activity-detail, .tool-output-body, .activity-thought-body, .turn-diff-body,
   .turn-diff-files, .passage-card.open,
-  .msg.is-streaming > *,
-  .msg.is-streaming .sw, .activity-thought-body .sw { animation: none; }
+  .msg.is-streaming > * { animation: none; }
 }
 
 /* actions révélées au hover : visibles aussi au focus clavier (audit §4) */
@@ -3000,13 +3006,16 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 /* Le flux révèle déjà les mots en opacité : aucun déplacement du bloc
    Markdown entier à l'arrivée d'un paragraphe. */
 .msg.is-streaming > * { animation: none; }
+/* Observer les dernières lignes, y compris pendant le glissement qui suit
+   l'écriture. Le repère ne participe ni aux mesures ni à la sélection. */
+.stream-tail { position: absolute; inset: auto 0 0; height: min(100%, 96px); pointer-events: none; user-select: none; }
 /* fade par mots (plan 067) : chaque mot du bloc de queue (span .sw posé par
    rehypeWordFade) entre en fondu une seule fois à son montage — opacity
-   seule, `both` fige l'état final. One-shot par mot, pas de boucle (§9). */
+   seule. L'opacité normale vaut déjà 1. Libérer l'animation à la fin. One-shot par mot, pas de boucle (§9). */
 /* Durée et courbe par TOKEN, jamais en dur : les deux usages (réponse et
    pensée) divergeaient sans que rien ne le signale, et 220 ms dépassait le
    plafond de 150 ms que --motion-panel désigne comme absolu. */
-.msg.is-streaming .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
+.msg.is-streaming .sw { animation: word-in var(--motion-panel) var(--ease-stream); }
 @keyframes word-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -3015,8 +3024,18 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 /* Même fade pour la pensée EN DIRECT (ThinkingProse fade) : le typewriter y
    révèle plusieurs mots par image quand le CLI livre par blocs — sans fondu,
    ils apparaissaient d'un coup, secs. Un seul jeu par mot, pas de boucle (§9). */
-.activity-thought-body .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
+.activity-thought-body .sw { animation: word-in var(--motion-panel) var(--ease-stream); }
 .no-stream-fade .activity-thought-body .sw { animation: none; }
+/* Derrière la galerie ou un sous-agent, la liste conserve ses rangées pour
+   retrouver la position de lecture. La dernière étape peut donc encore
+   porter son reflet après la fin de la commande. Figer ces seules boucles. */
+:is(.timeline-scroll-wrap, .subagent-view)[data-activity-hidden] :is(
+  .ui-activity-label.is-shimmering, .tool-ticker-row, .turn-working-shimmer,
+  .tg-layer, .tg-dot, .tool-run-ring, .ui-spin
+) { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .msg.is-streaming .sw, .activity-thought-body .sw { animation: none; }
+}
 /* détail d'outil (Bash(git status)) */
 .tool-detail { color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-s);
   margin-left: 6px; }

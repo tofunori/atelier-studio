@@ -9,10 +9,11 @@ let kept = NOTHING;
 export function useSelection(rows: readonly ItemRow[], items: readonly LibraryItem[]) {
   const [selection, setSelection] = useState(kept);
   const lit = useMemo(() => selectedRows(rows, selection), [rows, selection]);
-  const chosen = useMemo(() => rows.filter((row) => lit.has(row.key)), [rows, lit]);
+  const chosen = useMemo(() => lit.size ? rows.filter((row) => lit.has(row.key)) : [], [rows, lit]);
   // Celui de la fiche : elle reste ouverte sur lui quand la liste ne le montre plus.
   const current = useMemo(() => {
-    const id = Number(selection.cursor?.split("/").pop());
+    if (!selection.cursor) return;
+    const id = Number(selection.cursor.split("/").pop());
     return items.find((item) => item.id === id);
   }, [items, selection.cursor]);
   const change = (next: Selection) => {

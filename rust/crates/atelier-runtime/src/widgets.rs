@@ -577,12 +577,8 @@ dans le fil, tu n'as donc pas de panneau à remplacer."
         tracing::warn!("widget non écrit : {e}");
         "widget_write_failed".to_string()
     })?;
-    purge_oldest(
-        &widget_dir(state.app_dir(), caller_id),
-        FILES_PER_THREAD_MAX,
-    );
 
-    let sequence = state.journal().last_sequence(caller_id) + 1;
+    let sequence = state.journal().next_sequence(caller_id);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -596,7 +592,14 @@ dans le fil, tu n'as donc pas de panneau à remplacer."
         ts,
         turn_id.as_deref(),
     );
-    let _ = state.journal().append(&durable);
+    state
+        .journal()
+        .try_append(&durable)
+        .map_err(|e| format!("Carte non enregistrée dans l’historique : {e}"))?;
+    purge_oldest(
+        &widget_dir(state.app_dir(), caller_id),
+        FILES_PER_THREAD_MAX,
+    );
     state.publish(crate::ws_router::json_msg(json!({
         "type": "event",
         "threadId": caller_id,
@@ -956,6 +959,79 @@ mod tests {
         );
         state.set_port(9).await;
         (state, dir)
+    }
+
+    #[tokio::test]
+    async fn cards_share_the_stream_sequence_even_before_a_pending_delta_is_flushed() {
+        let (state, _dir) = test_state().await;
+        state.capabilities().lock().await.issue(
+            "t1",
+            "/tmp/proj",
+            "claude",
+            None,
+            Some("turn-7".into()),
+        );
+        let reserved = state.journal().next_sequence("t1");
+        crate::memory::action_propose_memory(
+            &state,
+            "t1",
+            &json!({"text":"Mes relevés sont en janvier."}),
+        )
+        .await
+        .unwrap();
+        crate::specialists::action_propose_specialist(
+            &state,
+            "t1",
+            &json!({"nom":"Nord","instructions":"Vérifier les sources"}),
+        )
+        .await
+        .unwrap();
+        action_show_widget(&state, "t1", &req("<p>salut</p>", "titre", 420))
+            .await
+            .unwrap();
+        state.journal().try_append(&json!({
+            "kind":"text","text":"avant","meta":{"threadId":"t1","sequence":reserved,"eventId":"e1"}
+        })).unwrap();
+        let events = state.journal().materialize("t1");
+        let sequences: Vec<_> = events
+            .iter()
+            .map(|e| e["meta"]["sequence"].as_u64().unwrap())
+            .collect();
+        assert_eq!(sequences, [1, 2, 3, 4]);
+        assert_eq!(state.journal().next_sequence("t1"), 5);
+    }
+
+    #[tokio::test]
+    async fn no_card_is_announced_when_the_journal_cannot_be_written() {
+        let (state, _dir) = test_state().await;
+        state.capabilities().lock().await.issue(
+            "t1",
+            "/tmp/proj",
+            "claude",
+            None,
+            Some("turn-7".into()),
+        );
+        let dir = state.app_dir().join("harness-history");
+        if dir.exists() {
+            std::fs::rename(&dir, state.app_dir().join("previous-history")).unwrap();
+        }
+        std::fs::write(dir, "blocked").unwrap();
+        let mut bus = state.subscribe_bus();
+        let results = [
+            crate::memory::action_propose_memory(
+                &state,
+                "t1",
+                &json!({"text":"Relevés en janvier"}),
+            )
+            .await,
+            crate::specialists::action_propose_specialist(&state, "t1", &json!({"nom":"Nord"}))
+                .await,
+            action_show_widget(&state, "t1", &req("<p>salut</p>", "titre", 420)).await,
+        ];
+        for result in results {
+            assert!(result.unwrap_err().contains("non enregistrée"));
+        }
+        assert!(bus.try_recv().is_err());
     }
 
     /// Contrat de forme avec le frontend : `src/lib/ws.ts` (`kind: "widget"`)

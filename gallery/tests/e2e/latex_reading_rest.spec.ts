@@ -37,7 +37,7 @@ type ReadingWindow = Window & {
   cm: {setCursor(place: {line: number; ch: number}): void; scrollIntoView(place: {line: number; ch: number}, margin: number): void};
   /** Filme le paragraphe qui commence par ce mot, ou le bloc que la première
    *  image montre au milieu de l'écran. */
-  film(word?: string): void; cut(): Shot[];
+  film(word?: string): void; cut(): Promise<Shot[]>;
 };
 
 async function openThesis(page: Page, run: (frame: Frame) => Promise<void>, rests = true) {
@@ -74,12 +74,28 @@ async function openThesis(page: Page, run: (frame: Frame) => Promise<void>, rest
         probe.style.cssText = 'position:fixed;left:0;top:0;height:1px;visibility:hidden';
         last.style.cssText = 'position:absolute;height:1px';
         let turn = 0, on = true, block: HTMLElement | null = null;
-        const painted = new ResizeObserver(() => { block ??= follow(word); shots.push(shot(block)); });
+        let enough!: () => void;
+        const sequence = new Promise<void>(resolve => { enough = resolve; });
+        const painted = new ResizeObserver(() => {
+          block ??= follow(word);
+          shots.push(shot(block));
+          if (shots.length === 12) enough();
+        });
         const observer = new ResizeObserver(() => { last.style.width = `${++turn}px`; painted.observe(last); });
         observer.observe(probe);
         const step = () => { if (on) { probe.style.width = `${1 + (turn & 1)}px`; requestAnimationFrame(step); } };
         requestAnimationFrame(step);
-        page.cut = () => { on = false; observer.disconnect(); painted.disconnect(); probe.remove(); return shots; };
+        page.cut = async () => {
+          // 250 ms ne donnent parfois qu'une image sur une machine occupée.
+          // Garder toute la séquence, y compris la première peinture, et
+          // échantillonner au moins douze images avant de conclure.
+          await sequence;
+          on = false;
+          observer.disconnect();
+          painted.disconnect();
+          probe.remove();
+          return shots;
+        };
       };
       page.cm.setCursor({line, ch: 0});
       page.cm.scrollIntoView({line, ch: 0}, 300);
@@ -102,7 +118,7 @@ const filmed = async (frame: Frame, button: string): Promise<Shot[]> => {
 };
 /** Rien d'endormi à l'écran, et le mot suivi au même endroit, à chaque image. */
 const still = (shots: readonly Shot[]) => {
-  expect(shots.length).toBeGreaterThan(5);
+  expect(shots.length).toBeGreaterThanOrEqual(12);
   expect(shots.filter(({seen}) => seen > 0)).toEqual([]);
   expect(shots.filter(({top}) => Math.abs(top - shots[0]!.top) > 1), `parti de ${JSON.stringify(shots[0])}`).toEqual([]);
 };

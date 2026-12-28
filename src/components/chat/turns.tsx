@@ -2,10 +2,11 @@
 // depuis le dispatcher de Chat.tsx. Chaque composant est memoizable : état
 // (editing, plis) et callbacks restent dans Chat, passés en props.
 // Clés et classes inchangées : le streaming et l'ancrage ne bougent pas.
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type AnimationEvent, type ReactNode } from "react";
 import { activeTurnStatus, isQuietStatus } from "./activeTurnStatus";
-import { useSmoothedStream } from "./useSmoothedStream";
-import { useLiveLabel, useLiveTailText } from "../../hooks/useThreadEvents";
+import { useStreamVisibility } from "./useStreamVisibility";
+import { useSmoothedAnswer, useSmoothedStream } from "./useSmoothedStream";
+import { type LivePosition, useLiveAnswer, useLiveLabel } from "../../hooks/useThreadEvents";
 import { BookIcon, CheckIcon, ClockIcon, FileTextIcon, Undo2Icon } from "lucide-react";
 import type { AgentEvent, ChatFileRef } from "../../lib/ws";
 import type { ChatTurnViewModel, ToolAction } from "../../lib/chat/turnViewModel";
@@ -322,32 +323,45 @@ export const UserTurn = memo(function UserTurn(p: {
 });
 
 
-// Titres réels pour les citations [kb:…] (plan 052) : lecture du store
-// partagé ; si un texte cite la base avant tout chargement, on demande la
-// liste (TTL 30 s — no-op sinon).
+// Une réponse sans citation ne suit pas les changements du catalogue.
+const emptySources: ReturnType<typeof kbSourcesSnapshot> = [];
+const noSources = () => emptySources;
+const ignoreSources = () => () => {};
 function useKbCiteSources(text: string) {
-  const sources = useSyncExternalStore(subscribeKbSources, kbSourcesSnapshot);
+  const citedText = text.includes("[kb:") ? text : null;
+  const sources = useSyncExternalStore(citedText ? subscribeKbSources : ignoreSources,
+    citedText ? kbSourcesSnapshot : noSources);
   useEffect(() => {
-    if (text.includes("[kb:")) requestKbSources();
-  }, [text]);
+    // Une réponse longue peut renouveler une demande restée sans réponse.
+    if (citedText) requestKbSources();
+  }, [citedText]);
   return sources;
 }
 
-export function StreamingText(p: { text: string; working: boolean; streamKey?: string; threadId?: string | null }) {
-  const plugins = useMdPlugins();
+export function StreamingText(p: { text: string; working: boolean; streamKey?: string; threadId?: string | null; position?: LivePosition }) {
   // Le texte vient du canal live du store (la liste committed ne bouge pas
   // pendant le streaming) ; `p.text` sert de repli sans store.
-  const liveText = useLiveTailText(p.threadId ?? null, "streaming", p.text);
-  const text = useSmoothedStream(liveText, p.working, p.streamKey);
+  const {visible, visibility, observe} = useStreamVisibility();
+  const text = useSmoothedAnswer(p.threadId ?? null, p.text, p.working, p.streamKey,
+    p.working ? visibility : "visible", p.position);
+  return <StreamingMessage text={text} working={p.working} visible={visible} observe={observe} />;
+}
+
+// Conserver la bulle, ses références et son Markdown si le parent change
+// avant la prochaine publication.
+const StreamingMessage = memo(function StreamingMessage({ text, working, visible, observe }: {
+  text: string; working: boolean;
+} & Pick<ReturnType<typeof useStreamVisibility>, "visible" | "observe">) {
+  const plugins = useMdPlugins();
   const kbCiteSources = useKbCiteSources(text);
   return (
-    <Message align="start" className="chat-message assistant-message" data-pictures="">
+    <Message ref={observe} align="start" className={cx("chat-message assistant-message", !visible && "no-stream-fade")} data-pictures="">
     <MessageContent className="msg-wrap">
       <Bubble variant="ghost" className="tw:w-full">
       <BubbleContent className="msg chat-md is-streaming tw:w-full">
         <MdBody
           text={decorateKbCites(normalizeMathDelimiters(text), kbCiteSources)}
-          streaming={p.working}
+          streaming={working}
           components={MD_COMPONENTS_STREAMING as any}
           remarkPlugins={plugins.remark}
           rehypePlugins={plugins.rehype}
@@ -355,9 +369,10 @@ export function StreamingText(p: { text: string; working: boolean; streamKey?: s
       </BubbleContent>
       </Bubble>
     </MessageContent>
+    <span className="stream-tail" aria-hidden="true" />
     </Message>
   );
-}
+});
 
 export const AssistantText = memo(function AssistantText(p: {
   event: Extract<AgentEvent, { kind: "text" }>;
@@ -409,10 +424,11 @@ export const AssistantText = memo(function AssistantText(p: {
     <Message id={`msg-${i}`} align="start" className="chat-message assistant-message" data-pictures="">
     <MessageContent className="msg-wrap">
       <Bubble variant="ghost" className="tw:w-full">
-      <BubbleContent className="msg chat-md tw:w-full">
+      <BubbleContent className="msg chat-md tw:w-full" data-finishing={enFinition || undefined}>
         <MdBody
           text={decorateKbCites(normalizeMathDelimiters(lisse), kbCiteSources)}
           streaming={enFinition}
+          animateWords={false}
           components={(enFinition ? MD_COMPONENTS_STREAMING : MD_COMPONENTS) as any}
           remarkPlugins={plugins.remark}
           rehypePlugins={plugins.rehype}
@@ -530,9 +546,8 @@ export function ActiveTurnTail(p: {
   const fallbackSince = useRef(Date.now());
   const status = activeTurnStatus(p.turn, p.events);
   const last = p.events[p.events.length - 1];
-  const written = useLiveTailText(p.underText ? p.threadId ?? null : null, "streaming",
-    last?.kind === "streaming" || last?.kind === "text" ? last.text : "");
-  const still = useStill(p.underText ? written : null);
+  const written = last?.kind === "streaming" || last?.kind === "text" ? last.text : "";
+  const still = useStill(p.threadId ?? null, p.underText ? written : null);
   // Cette ligne n'est seule que si les outils et les agents en cours ont leur
   // rangée plus haut : les redire faisait lire deux fois la même commande.
   const told = p.turn.lifecycle != null && p.turn.lifecycle.runningTools.length + p.turn.lifecycle.runningAgents.length > 0;
@@ -552,14 +567,51 @@ export function ActiveTurnTail(p: {
 const STILL_MS = 800;
 
 /** Le texte surveillé n'a pas bougé depuis un moment ; `null` : rien à attendre. */
-function useStill(text: string | null): boolean {
-  const [settled, setSettled] = useState<string | null>(null);
-  useEffect(() => {
-    if (text == null) return;
-    const timer = setTimeout(() => setSettled(text), STILL_MS);
-    return () => clearTimeout(timer);
-  }, [text]);
-  return text == null || settled === text;
+function useStill(threadId: string | null, text: string | null): boolean {
+  const live = useLiveAnswer(text == null ? null : threadId, text ?? "");
+  const [settled, setSettled] = useState(false);
+  const showing = useRef(false);
+  const last = useRef<{ threadId: string | null; text: string; at: number } | null>(null);
+  useLayoutEffect(() => {
+    if (text == null) {
+      last.current = null;
+      return;
+    }
+    // L'arrivée d'un mot déplace l'échéance, sans reconstruire le statut
+    // déjà silencieux ni réarmer une minuterie à chaque fragment.
+    let timer: number | null = null;
+    const show = (next: boolean) => {
+      if (showing.current === next) return;
+      showing.current = next;
+      setSettled(next);
+    };
+    const check = () => {
+      if (!last.current) return;
+      const remaining = STILL_MS - (performance.now() - last.current.at);
+      if (remaining > 0) {
+        timer = window.setTimeout(check, Math.ceil(remaining));
+        return;
+      }
+      timer = null;
+      show(true);
+    };
+    const observe = (value: string) => {
+      // Le texte définitif peut remplacer le flux pendant cette attente.
+      // Conserver l'échéance si les mots affichés sont les mêmes.
+      if (!last.current || last.current.threadId !== threadId || last.current.text !== value) {
+        last.current = { threadId, text: value, at: performance.now() };
+        show(false);
+      }
+      if (timer == null) check();
+    };
+    observe(live?.read() ?? text);
+    const stop = live?.subscribe(observe);
+    return () => {
+      stop?.();
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [threadId, text, live]);
+  return text == null || settled;
 }
 
 /** Trois grains en enchaînement (choix de Thierry, 2026-11-16 ; maquette
@@ -576,16 +628,29 @@ const GRAIN_LAYERS: ReadonlyArray<{ name: string; xs: readonly number[]; y: numb
   { name: "slide", xs: [1, 1, 1], y: 10.5 },
 ];
 
-export function GrainGlyph() {
+// tg-turn donne déjà la cadence du changement de geste. Son événement
+// prend le relais tous les deux battements, sans horloge JS ni rendu React.
+// Les points sortants restent dans leur dernière pose pendant le fondu.
+function onGrainTurn(event: AnimationEvent<SVGGElement>) {
+  if (event.animationName !== "tg-turn" || !(event.target instanceof Element)) return;
+  const previous = event.currentTarget.querySelector("[data-playing]");
+  if (previous === event.target) return;
+  previous?.removeAttribute("data-playing");
+  event.target.setAttribute("data-playing", "");
+}
+
+// Le groupe SVG masqué par CSS garde ses animations dans Chromium.
+// Ne monter les cinq couches que si elles ont quelque chose à montrer.
+export function GrainGlyph({ moving = true }: { moving?: boolean }) {
   return (
     <svg className="turn-activity-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <g className="tg-moving">
+      {moving && <g className="tg-moving" onAnimationStart={onGrainTurn} onAnimationIteration={onGrainTurn}>
         {GRAIN_LAYERS.map((layer) => (
           <g key={layer.name} className={`tg-layer tg-${layer.name}`}>
             {layer.xs.map((x, i) => <circle key={i} className="tg-dot" cx={x} cy={layer.y} r="2.1" />)}
           </g>
         ))}
-      </g>
+      </g>}
       <g className="tg-still">
         <circle className="tg-pip" cx="4" cy="10.5" r="2.1" opacity=".55" />
         <circle className="tg-pip" cx="10" cy="10.5" r="2.1" opacity=".8" />
@@ -613,7 +678,7 @@ export function TurnActivityStatus({ label, kind = "processing", threadId, silen
   const quiet = isQuietStatus(shown) || (told && shown === label);
   return (
     <div className={cx("turn-tail-row", settled && "is-settled", silent && quiet && "is-silent")} data-activity-state={kind}>
-        <GrainGlyph />
+        <GrainGlyph moving={!settled && !(silent && quiet)} />
         <span
           className={quiet ? "sr-only" : "turn-quiet is-on turn-working-shimmer"}
           role="status"

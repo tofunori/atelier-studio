@@ -7,6 +7,15 @@ import { selectEvictableThreads } from "./threadEviction";
 // tableau d'événements — rechargés par getHistory + rejeu (mergeHarnessHistory)
 // à la prochaine visite, cf. App.tsx:2376-2384.
 describe("selectEvictableThreads", () => {
+  it("protège les deux lecteurs et libère les révisions vides hors lecture", () => {
+    expect(selectEvictableThreads({
+      events: { a: [1], ancien: [1], lu: [1], terminé: [], ordinaire: [] },
+      activeId: "a", mru: [], running: new Set(),
+      openedAgentThreadId: "ancien", readingAgentThreadId: "lu",
+      agentThreads: new Set(["ancien", "lu", "terminé"]),
+    })).toEqual(["terminé"]);
+  });
+
   it("garde le fil actif", () => {
     const evicted = selectEvictableThreads({
       events: { a: [1] },

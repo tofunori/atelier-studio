@@ -1352,7 +1352,12 @@ async function lbShow(i: number){
   if(!isVid && vid.getAttribute('src')){vid.pause();vid.removeAttribute('src');vid.load();}  // stop playback when leaving a video
   lb().classList.toggle('vw', vw);  // full-window editor/viewer
   if(isVid){vid.src=f.rel+'?v='+f.mtime;img.src='';pdf.src='';}
-  else if(isTex){pdf.src='/.fig_thumbs/latex_studio.html?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&v=__VER__';img.src='';}
+  else if(isTex){
+    const url='/.fig_thumbs/latex_studio.html?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&v=__VER__';
+    // La visionneuse LaTeX est aussi un éditeur : retrouver son tampon.
+    if(pdf.getAttribute('src')!==url)pdf.src=url;
+    img.src='';
+  }
   else if(isPdf){pdf.src='/.fig_thumbs/pdf_viewer.html?file='+encodeURIComponent(f.rel)+'&v=__VER__';img.src='';}
   else if(isMd){pdf.src='/.fig_thumbs/md_viewer.html?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&file='+encodeURIComponent(f.rel)+'&v=__VER__';img.src='';}
   else if(isCode){pdf.src='/.fig_thumbs/code_editor.html?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&v=__VER__';img.src='';}
@@ -1371,6 +1376,7 @@ async function lbShow(i: number){
   (document.getElementById('lbAdd') as HTMLButtonElement).disabled=!EMB;
   provSync();
   lb().classList.add('show');
+  lbTexVisibility();
   lbViewportRequest(true);
   lbLiveContext(vw||isVid?null:f);
   requestAnimationFrame(lbFitImage);
@@ -1632,15 +1638,31 @@ function lbNav(dir: number){
   while(i>=0&&i<lbList.length&&!ok(lbList[i])) i+=dir;
   lbShow(i);
 }
+// Une fermeture peut précéder le chargement du cadre ou celui du module
+// PDF. Le premier lit le signal sur load, le second l'état sur le cadre.
+function lbTexVisibility(){
+  const frame=document.getElementById('lbPdf') as HTMLIFrameElement;
+  const tex=frame.getAttribute('src')?.startsWith('/.fig_thumbs/latex_studio.html?');
+  const visible=lb().classList.contains('show');
+  frame.toggleAttribute('data-atelier-preview-closed',Boolean(tex && !visible));
+  if(tex)frame.contentWindow?.postMessage({type:'atelier-tab-visibility', visible},location.origin);
+}
 async function lbClose(){
   if(!(await annotGuard()))return;
   if(lb().classList.contains('fs')||fsActiveEl()) await lbFsLeave();
+  // Cacher la visionneuse ne déclenche pas pagehide. Décharger le PDF,
+  // même en cours d'ouverture, sans toucher aux éditeurs du même cadre.
+  const frame=document.getElementById('lbPdf');
+  const pdf = frame?.getAttribute('src')?.startsWith('/.fig_thumbs/pdf_viewer.html?');
+  if(pdf) frame.removeAttribute('src');
   const v=(document.getElementById('lbVid') as HTMLVideoElement);if(v){v.pause();v.removeAttribute('src');v.load();}
   lb().classList.remove('show');annotLeave();lb().classList.remove('prov');lbIdx=-1;
+  lbTexVisibility();
   lbVersionsReset(null);
   // provOpen meurt avec la lightbox : la prochaine figure s'ouvre nue.
   provRel='';provState=null;provSeq++;provOpen=false;provHistOpen=false;
   lbListRestore();
+  if(pdf) document.getElementById('grid')?.focus({preventScroll:true});
   lbHostRequest(false);
   lbViewportRequest(false);
   lbLiveContext(null);
@@ -4195,6 +4217,7 @@ function lbOpen(rel){const i=lbList.findIndex(f=>f.rel===rel);if(i>=0)lbShow(i);
 lb().onclick=e=>{if((e.target as HTMLElement).id==='lb')lbClose();};
 (document.getElementById('lbWrap') as HTMLDivElement).onclick=e=>e.stopPropagation();
 (document.getElementById('lbPdf') as HTMLIFrameElement).onclick=e=>e.stopPropagation();
+document.getElementById('lbPdf')!.addEventListener('load',lbTexVisibility);
 render();
 
 // --- live data refresh: update cards when the gallery is rebuilt (agent edits

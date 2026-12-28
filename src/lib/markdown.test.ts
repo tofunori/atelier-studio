@@ -74,6 +74,14 @@ describe("hardenPartialMarkdown — gras/italique non fermés (nouveau, L1)", ()
 });
 
 describe("normalizeMathDelimiters — non-régression", () => {
+  it("conserve la prose à chaque découpe avant une première formule", () => {
+    const lead = "Chemin C:\\notes, `x`, texte accentué et numéro 42. ".repeat(200);
+    for (const part of ["", "\\", "\\(", "\\(x", "\\(x\\"]) {
+      expect(normalizeMathDelimiters(lead + part)).toBe(lead + part);
+    }
+    expect(normalizeMathDelimiters(lead + "\\(x\\)")).toBe(lead + "$x$");
+  });
+
   it("convertit \\(...\\) et \\[...\\] sans toucher au code", () => {
     expect(normalizeMathDelimiters("\\(x^2\\) puis \\[y = 2\\]")).toBe("$x^2$ puis $$y = 2$$");
     expect(normalizeMathDelimiters("`\\(reste littéral\\)`")).toBe("`\\(reste littéral\\)`");

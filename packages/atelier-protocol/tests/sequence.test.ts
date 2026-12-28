@@ -87,3 +87,15 @@ describe("sliceHistoryAfter — reprise lastSequence", () => {
     expect(slice.complete).toBe(true);
   });
 });
+
+it("remembers an accepted sequence across gap filling and retransmission", () => {
+  const first = applyEventBatch(emptyCursor(), [withSeq(1, "a"), withSeq(3, "c")]);
+  const second = applyEventBatch(first.cursor, [withSeq(2, "b"), withSeq(3, "c")]);
+  expect(second.duplicates).toEqual(["c"]);
+  expect(second.cursor.lastSequence).toBe(3);
+  expect(first.cursor.pendingSequences).toEqual(new Set([3]));
+  const third = applyEventBatch(second.cursor, [withSeq(4, "d"), withSeq(1, "a2")]);
+  expect(third.gaps).toEqual([]);
+  expect(third.cursor.lastSequence).toBe(4);
+  expect(third.cursor.pendingSequences?.size).toBe(0);
+});

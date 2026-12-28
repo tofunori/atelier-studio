@@ -1,10 +1,12 @@
 import { test, expect, type Page, type FrameLocator } from '@playwright/test';
 import { spawnGalleryServer, serveHostPage, freePort, waitForServer } from '../gallery_server.mts';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync, rmSync, realpathSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, realpathSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { removeTempRoot } from './temp-root.ts';
+import {ARTICLE} from './linked_article.ts';
+import {linkedPdf} from './linked_pdf.ts';
 import { type ChildProcessWithoutNullStreams,type ChildProcessByStdio,ChildProcess } from 'node:child_process';
 import { Writable,Readable } from 'node:stream';
 
@@ -459,6 +461,229 @@ test('view: opens an SVG artifact in the lightbox viewer', async ({ page }) => {
   });
 });
 
+function latexFiles(root: string) {
+  writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}\nGlace\n\\end{document}\n');
+  writeFileSync(path.join(root, 'main.pdf'), linkedPdf(ARTICLE));
+}
+
+async function openLatexPreview(page: Page, url: string) {
+  await page.addInitScript(() => localStorage.setItem('texPdfVisible', '1'));
+  await page.goto(url);
+  await page.locator('[data-gallery-command="search"]').fill('main.tex');
+  const card = page.locator('[data-act="lb"][data-rel="main.tex"]');
+  const frame = page.locator('#lbPdf');
+  const studio = frame.contentFrame();
+  const canvas = studio.locator('.pdfpage canvas');
+  const text = studio.locator('.pdfpage > .textLayer span');
+  const workers = () => page.workers().filter(worker => worker.url().includes('pdf.worker.min.mjs')).length;
+  await card.dblclick();
+  await expect(frame).toBeVisible();
+  await expect(canvas.first()).toBeVisible();
+  await expect(text.first()).toBeAttached();
+  await expect.poll(workers).toBe(1);
+  return {card, studio, canvas, text, workers};
+}
+
+test('galerie autonome : fermer LaTeX suspend son aperçu PDF et la reprise conserve le source', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    const {card, studio, canvas, text, workers} = await openLatexPreview(page, url);
+    await studio.locator('body').evaluate(body => {
+      // Le même éditeur doit rester monté, y compris avant l'enregistrement.
+      body.dataset.session = 'en-cours';
+      const cm = (body.ownerDocument.defaultView as Window & {
+        cm: {replaceRange(value: string, at: {line: number; ch: number}): void};
+      }).cm;
+      cm.replaceRange('% Neige fraîche\n', {line: 0, ch: 0});
+    });
+    await page.locator('#lb').dispatchEvent('keydown', {key: 'Escape', bubbles: true});
+    await expect(page.locator('#lb')).not.toHaveClass(/show/);
+    await expect(canvas).toHaveCount(0);
+    await expect(text).toHaveCount(0);
+    await expect.poll(workers).toBe(0);
+    await expect.poll(() => studio.locator('body').evaluate(body => body.ownerDocument.hidden)).toBe(true);
+    await card.dblclick();
+    await expect(canvas.first()).toBeVisible();
+    await expect(text.first()).toBeAttached();
+    await expect(studio.locator('body')).toHaveAttribute('data-session', 'en-cours');
+    await expect(studio.locator('.cm-content').first()).toContainText('Neige fraîche');
+    await expect.poll(workers).toBe(1);
+  }, latexFiles);
+});
+
+// Chromium (CDP). Fermer le worker et effacer les pixels ne suffit pas si
+// une feuille de révision garde encore tout le document dans une fermeture.
+test('LaTeX rend le PDF collectable même si le volet fermé ne reçoit plus de mesure', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    await page.addInitScript(() => {
+      if (!location.pathname.endsWith('/latex_studio.html')) return;
+      // Un cadre masqué peut ne plus recevoir de mesures. Conserver toutes
+      // celles de l'éditeur, y compris pendant la préparation des pages.
+      window.ResizeObserver = class extends ResizeObserver {
+        constructor(notify: ResizeObserverCallback) {
+          super((entries, observer) => {
+            const visible = entries.filter(entry => entry.target.id !== 'right'
+              || !window.frameElement?.hasAttribute('data-atelier-preview-closed'));
+            if (visible.length) notify(visible, observer);
+          });
+        }
+      };
+      const docs: WeakRef<object>[] = [];
+      Object.defineProperty(window, 'watchedPDFs', {value: docs});
+      type Library = {getDocument(...args: unknown[]): {promise: Promise<object>}};
+      // Observer les vrais documents de pdf.js, sans les garder vivants.
+      Object.defineProperty(window, '__pdfjsResolve', {
+        configurable: true,
+        set(ready: (lib: Library) => void) {
+          Object.defineProperty(window, '__pdfjsResolve', {value: (lib: Library) => ready({
+            ...lib,
+            getDocument(...args) {
+              const task = lib.getDocument(...args);
+              void task.promise.then(doc => docs.push(new WeakRef(doc)), () => {});
+              return task;
+            },
+          })});
+        },
+      });
+    });
+    const {studio, canvas, workers} = await openLatexPreview(page, url);
+    const live = () => studio.locator('body').evaluate(body => {
+      const frame = body.ownerDocument.defaultView as Window & {watchedPDFs?: WeakRef<object>[]};
+      if (!frame.watchedPDFs) throw new Error("Documents pdf.js non observés");
+      return frame.watchedPDFs.filter(ref => ref.deref()).length;
+    });
+    expect(await live()).toBeGreaterThan(0);
+    await page.locator('#lb').dispatchEvent('keydown', {key: 'Escape', bubbles: true});
+    await expect(canvas).toHaveCount(0);
+    await expect.poll(workers).toBe(0);
+    const session = await page.context().newCDPSession(page);
+    try {
+      await expect.poll(async () => {
+        await session.send('HeapProfiler.collectGarbage');
+        return live();
+      }).toBe(0);
+    } finally { await session.detach(); }
+  }, latexFiles);
+});
+
+test('galerie autonome : fermer le PDF décharge le lecteur et permet de le rouvrir', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    await page.goto(url);
+    await page.locator('[data-gallery-command="search"]').fill('article.pdf');
+    const frame = page.locator('#lbPdf');
+    const card = page.locator('[data-act="lb"][data-rel="article.pdf"]');
+    const count = () => page.workers().filter(worker => worker.url().includes('/pdf_worker.mjs')).length;
+    for (let i = 1; i <= 2; i++) {
+      await card.dblclick();
+      await expect(frame).toBeVisible();
+      await expect(frame.contentFrame().locator('.pg[data-page="1"] .textLayer span').first()).toBeAttached();
+      await frame.evaluate((el: HTMLIFrameElement) => {
+        el.contentWindow!.addEventListener('pagehide', () => {
+          el.dataset.departures = String(Number(el.dataset.departures ?? 0) + 1);
+        }, {once: true});
+      });
+      await expect.poll(count).toBe(1);
+      const reader = frame.contentFrame();
+      await reader.locator('.pg[data-page="1"]').click({ position: { x: 40, y: 120 } });
+      const back = reader.getByRole('button', { name: 'Retour à la galerie' });
+      await expect(back).toBeVisible();
+      if (i === 1) await back.click();
+      else {
+        await back.focus();
+        await page.keyboard.press('Enter');
+      }
+      await expect(page.locator('#lb')).not.toHaveClass(/show/);
+      await expect(page.locator('#grid')).toBeFocused();
+      await expect(frame).toHaveAttribute('data-departures', String(i));
+      await expect.poll(() => frame.evaluate((el: HTMLIFrameElement) => el.contentWindow?.location.href)).toBe('about:blank');
+      await expect.poll(count).toBe(0);
+    }
+  }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
+});
+
+test('galerie autonome : un refus conserve la note ouverte et le retour attend l’écriture', async ({ page }) => {
+  await withGallery(async ({url}) => {
+    await page.goto(url);
+    await page.locator('[data-gallery-command="search"]').fill('article.pdf');
+    let refuse = true;
+    let writing = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url => url.pathname === '/pdfannot', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      if (refuse) return route.fulfill({ status: 503, json: { error: 'écriture refusée' } });
+      writing = true;
+      await gate;
+      await route.continue();
+    });
+    const reader = page.frameLocator('#lbPdf');
+    const card = page.locator('[data-act="lb"][data-rel="article.pdf"]');
+    const text = "Repère dans l’article";
+    try {
+      await card.dblclick();
+      const sheet = reader.locator('.pg[data-page="1"]');
+      await expect(sheet.locator('.textLayer span').first()).toBeAttached();
+      await reader.locator('.pdf-mark-tools [data-tool="note"]').click();
+      await sheet.click({ position: { x: 60, y: 150 } });
+      const input = reader.locator('#annotPop textarea.atelier-note-input');
+      const back = reader.getByRole('button', { name: 'Retour à la galerie' });
+      await expect(input).toBeVisible();
+      await expect(back).toBeVisible();
+      await input.fill(text);
+      await back.click();
+      await expect(reader.locator('#annotPop')).toContainText("Échec de l’enregistrement");
+      await expect(input).toHaveValue(text);
+      await expect(page.locator('#lb')).toBeVisible();
+      refuse = false;
+      await input.fill(text + " corrigé");
+      await back.click();
+      await expect.poll(() => writing).toBe(true);
+      await expect(back).toBeDisabled();
+      await expect(page.locator('#lb')).toBeVisible();
+    } finally {
+      release();
+      if (!page.isClosed()) await page.unrouteAll({behavior: 'wait'});
+    }
+    await expect(page.locator('#lb')).toBeHidden();
+    const saved = await page.request.get(new URL('/pdfannot?rel=article.pdf', url).href);
+    expect((await saved.json()).annots).toMatchObject([{kind: 'note', note: text + " corrigé"}]);
+    await card.dblclick();
+    const pin = reader.locator('.pdfnote');
+    await expect(pin).toHaveCount(1);
+    await expect(pin).toHaveAccessibleName('Note : ' + text + " corrigé");
+    await pin.click();
+    await expect(reader.locator('#annPane .it.open .q')).toHaveText(text + " corrigé");
+  }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
+});
+
+test('galerie autonome : revenir à la grille interrompt aussi l’ouverture du PDF', async ({ page }) => {
+  await withGallery(async ({url}) => {
+    await page.goto(url);
+    await page.locator('[data-gallery-command="search"]').fill('article.pdf');
+    const viewer = '**/.fig_thumbs/pdf_viewer.html?*';
+    let releaseViewer!: () => void;
+    const viewerReady = new Promise<void>(resolve => { releaseViewer = resolve; });
+    await page.route(viewer, async route => {
+      await viewerReady;
+      await route.continue();
+    });
+    try {
+      await Promise.all([
+        page.waitForRequest(viewer),
+        page.locator('[data-act="lb"][data-rel="article.pdf"]').dblclick(),
+      ]);
+      const frame = page.locator('#lbPdf');
+      await expect(frame).toBeVisible();
+      await page.evaluate(() => window.postMessage({type: 'atelier-gallery-grid'}, location.origin));
+      await expect(page.locator('#lb')).not.toHaveClass(/show/);
+      await expect(frame).not.toHaveAttribute('src');
+    } finally {
+      releaseViewer();
+      await page.unrouteAll({behavior: 'wait'});
+    }
+    await expect.poll(() => page.locator('#lbPdf').evaluate((el: HTMLIFrameElement) => el.contentWindow?.location.href)).toBe('about:blank');
+  }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
+});
+
 test('export and delete use selected files without mutating disk when endpoints are mocked', async ({ page }) => {
   await withGallery(async ({ url }) => {
     const calls = { export: null, delete: null };
@@ -605,7 +830,7 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
     const calls = { save: null, exportPng: null };
     await page.route('**/save-svg', async route => {
       calls.save = route.request().postDataJSON();
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, path: 'plot-alpha.svg' }) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, path: 'plot-alpha.svg', mtime: 1234 }) });
     });
     await page.route('**/export-png', async route => {
       calls.exportPng = route.request().postDataJSON();
@@ -623,6 +848,12 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
     await page.locator('#savesvg').click();
     await expect.poll(() => calls.save && calls.save.rel).toBe('plot-alpha.svg');
     expect(calls.save.svg).toContain('alpha_curve');
+    // Pas de révision dans la réponse simulée. Le geste reste à écrire.
+    await expect(page.locator('#docSave')).toHaveAttribute('data-state', 'err');
+    await expect(page.locator('body')).toHaveClass(/is-dirty/);
+    await page.unroute('**/save-svg');
+    await page.locator('#savesvg').click();
+    await expect(page.locator('#docSave')).toHaveAttribute('data-state', 'saved');
     // format v2 : objet d'édits structuré plutôt que l'ancien tableau
     expect(calls.save.edits).toMatchObject({ version: 2, added: [], removed: [], styles: [], transforms: [{ text: 'Alpha snow', delta: 'translate(1,0)' }] });
 
@@ -636,11 +867,10 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
 // Audit 2026-10-18, problème 18 : un SVG de projet ne s'exécute plus avec les
 // droits de la page de confiance ; l'édition et l'enregistrement continuent.
 test('annotate: SVG viewer strips active content before showing a project SVG', async ({ page }) => {
-  await withGallery(async ({ port }) => {
+  await withGallery(async ({ port, root }) => {
     let saved = null;
-    await page.route('**/save-svg', async route => {
-      saved = route.request().postDataJSON();
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, path: 'trap.svg' }) });
+    page.on('request', (request) => {
+      if (request.url().endsWith('/save-svg')) saved = request.postDataJSON();
     });
     const pwned = [];
     await page.exposeFunction('__pwned', (what: string) => { pwned.push(what); });
@@ -660,7 +890,8 @@ test('annotate: SVG viewer strips active content before showing a project SVG', 
     await expect.poll(() => saved && saved.rel).toBe('trap.svg');
     expect(saved.svg).toContain('trap_curve');
     expect(saved.svg).not.toMatch(/onload|onerror|<script|javascript:/i);
-    await expect(page.locator('#sanitized')).toBeHidden();   // le fichier n'a plus ce contenu
+    await expect(page.locator('#sanitized')).toBeHidden();
+    expect(readFileSync(path.join(root, 'trap.svg'), 'utf8')).toEqual(saved.svg);
   }, root => {
     writeFileSync(path.join(root, 'trap.svg'), `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="240" height="140" viewBox="0 0 240 140" onload="window.__pwned('onload')">

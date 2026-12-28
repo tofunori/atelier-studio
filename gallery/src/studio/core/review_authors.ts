@@ -507,14 +507,33 @@ function assembleCode(pieces: readonly Piece[], base: string, now: string): stri
 /** L'écart mot à mot de deux textes, qui met chaque paragraphe en face de celui
  * que la revue lui donne : deux figures finissent par la même ligne, et les mots
  * seuls ne disent pas laquelle est la nouvelle. */
-function wordsBetween(a: string, b: string, passages: readonly ReviewPassage[] | undefined): TextChange[] {
+// Chaque écriture revoit les passages déjà corrigés. Leurs écarts relatifs
+// ne dépendent que des deux textes exacts. Les positions, elles, changent.
+// Partage limité à une relecture, sans conserver les tranches du manuscrit.
+function comparePassages(): typeof diffWords {
+  const seen = new Map<string, {after: string; changes: TextChange[]}>();
+  let budget = 64 * 1024;
+  return (before, after) => {
+    const known = seen.get(before);
+    if (known?.after === after) return known.changes;
+    const changes = diffWords(before, after);
+    const size = before.length + after.length;
+    if (size <= budget && seen.size < 128) {
+      budget -= size;
+      seen.set(before, {after, changes});
+    }
+    return changes;
+  };
+}
+
+function wordsBetween(a: string, b: string, passages: readonly ReviewPassage[] | undefined, compare = diffWords): TextChange[] {
   if (!passages) return diffWords(a, b);
   const ranges = passages.flatMap((passage) => passage.ranges).sort((x, y) => x.fromB - y.fromB || x.fromA - y.fromA || x.toB - y.toB);
   const out: TextChange[] = [];
   let atA = 0, atB = 0;
   const read = (toA: number, toB: number): void => {
     const was = a.slice(atA, toA), is = b.slice(atB, toB);
-    if (was !== is) out.push(...(was && is ? shift(diffWords(was, is), atA, atB) : [{fromA: atA, toA, fromB: atB, toB}]));
+    if (was !== is) out.push(...(was && is ? shift(compare(was, is), atA, atB) : [{fromA: atA, toA, fromB: atB, toB}]));
     atA = toA; atB = toB;
   };
   for (const {fromA, toA, fromB, toB} of ranges) {
@@ -552,8 +571,8 @@ interface Written {
   readonly bounds: readonly number[];
   readonly code: boolean;
 }
-function written(base: string, left: string, read?: ReadPassages, code = false): Written {
-  const passages = read?.(base, left), changes = code ? diffCode(base, left) : wordsBetween(base, left, passages);
+function written(base: string, left: string, read?: ReadPassages, code = false, compare = diffWords): Written {
+  const passages = read?.(base, left), changes = code ? diffCode(base, left) : wordsBetween(base, left, passages, compare);
   return {base, left, read, code, changes, moves: passages ? movesBetween(base, left, passages, changes) : [], bounds: paragraphBounds(left)};
 }
 
@@ -712,12 +731,12 @@ function report({base, left, changes: agent, bounds, code}: Written, now: string
   return out + left.slice(atLeft);
 }
 
-let recent: Written | null = null;
-function follows(base: string, left: string, now: string, read: ReadPassages | undefined, code: boolean): string {
+function follows(base: string, left: string, now: string, replay: Replay): string {
   if (left === now) return base;
   if (base === left) return now;
-  if (recent?.base !== base || recent.left !== left || recent.read !== read || recent.code !== code) recent = written(base, left, read, code);
-  let did = recent, author = code ? diffCode(left, now) : diffWords(left, now);
+  const {read, code, recent, compare} = replay;
+  if (recent?.base !== base || recent.left !== left) replay.recent = written(base, left, read, code, compare);
+  let did = replay.recent!, author = code ? diffCode(left, now) : diffWords(left, now);
   // Un paragraphe changé de place emporte son ancien texte, ou les mots de
   // l'auteur : l'histoire se relit comme si l'agent l'avait trouvé là.
   for (const placed of [carried, intoMoved]) {
@@ -727,22 +746,49 @@ function follows(base: string, left: string, now: string, read: ReadPassages | u
   return report(did, now, author);
 }
 
-/** L'histoire se relit à chaque enregistrement, et seule sa fin change : on
- * repart de la dernière étape commune. */
-interface Stage { base: string; left: string; now: string; out: string }
-let known: readonly Stage[] = [];
+interface Replay { read?: ReadPassages; code: boolean; recent?: Written; compare: typeof diffWords }
+interface Stage { left: string; now: string; out?: string }
+interface Saved { base: string; code: boolean; stages: Stage[]; recent?: Written }
+// Le lecteur de passages appartient à l'éditeur. Dans un fichier de code,
+// c'est le point de départ partagé par les frappes qui borne la relecture.
+// Aucune de ces deux clés ne doit survivre ici à la fermeture de la revue.
+const histories = new WeakMap<ReadPassages | ReviewHistory["since"], Saved>();
 
 export function textWithoutAgent({since, writes, live: last, passages, code = false}: ReviewHistory): string {
-  const stages: Stage[] = [], past = known;
-  let {base, text: left} = since;
-  const reach = (now: string): void => {
-    const before = past[stages.length];
-    const out = before && before.base === base && before.left === left && before.now === now ? before.out : follows(base, left, now, passages, code);
-    stages.push({base, left, now, out});
-    base = out;
+  const scope = passages ?? since;
+  const known = histories.get(scope);
+  const past = known?.code === code && known.base === since.base ? known : undefined;
+  const stages: Stage[] = [];
+  let left = since.text;
+  for (const write of writes) {
+    stages.push({left, now: write.before});
+    left = write.after;
+  }
+  stages.push({left, now: last});
+
+  // Garder les deux dernières étapes pour la frappe et l'ajout d'une
+  // écriture. Plus loin, huit points de reprise au lieu d'une copie du
+  // manuscrit à chaque étape. Ne reprendre qu'après un préfixe identique.
+  const stride = Math.ceil(stages.length / 8);
+  const keep = (i: number) => i >= stages.length - 2 || (i + 1) % stride === 0;
+  let base = since.base, start = 0;
+  for (let i = 0; past && i < stages.length; i++) {
+    const was = past.stages[i], stage = stages[i]!;
+    if (!was || was.left !== stage.left || was.now !== stage.now) break;
+    if (was.out === undefined) continue;
+    base = was.out;
+    start = i + 1;
+    if (keep(i)) stage.out = base;
+  }
+  const replay: Replay = {
+    read: passages, code, recent: past?.recent,
+    compare: passages && !code && stages.length - start > 1 ? comparePassages() : diffWords,
   };
-  for (const {before, after} of writes) { reach(before); left = after; }
-  reach(last);
-  known = stages;
+  for (let i = start; i < stages.length; i++) {
+    const stage = stages[i]!;
+    base = follows(base, stage.left, stage.now, replay);
+    if (keep(i)) stage.out = base;
+  }
+  histories.set(scope, {base: since.base, code, stages, recent: replay.recent});
   return base;
 }

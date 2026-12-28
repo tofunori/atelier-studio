@@ -1,0 +1,26 @@
+{
+  "problemMatcher": [
+    {
+      "owner": "atelier-swift",
+      "severity": "error",
+      "pattern": [
+        {
+          "regexp": "^(?:.*/)?(mobile-native/[^:]+\\.swift):([0-9]+)(?::[0-9]+)?: (?:fatal )?error: (.+)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        }
+      ]
+    },
+    {
+      "owner": "atelier-xctest",
+      "severity": "error",
+      "pattern": [
+        {
+          "regexp": "^\\s*(Test [Cc]ase '.+' failed.*|(?:xcodebuild: )?error: .+)$",
+          "message": 1
+        }
+      ]
+    }
+  ]
+}

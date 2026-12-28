@@ -138,3 +138,57 @@ test("the reading place: page under the top edge and the share already passed", 
   assert.deepEqual(T.savedPlace({page: 7, pages: 12}, 5), {page: 5, y: 0}, "un PDF remplacé par un plus court");
   for (const bad of [null, {}, {page: 0}, {page: "3"}, {page: 1, y: 0}]) assert.equal(T.savedPlace(bad, 12), null);
 });
+
+test("lecture d'un grand PDF : même page et ordonnée, nombre borné de mesures", () => {
+  let reads = 0, top = 56;
+  const pages = Array.from({ length: 5000 }, (_, i) => {
+    const page = { top, height: 200 + (i * 109) % 900 };
+    top += page.height + 16;
+    return page;
+  });
+  const bounds = (i: number) => { ++reads; return pages[i]; };
+  for (const i of [0, 1, 128, 511, 2048, 4095, 4999]) {
+    for (const dy of [-4, 0, 1, pages[i].height / 2, pages[i].height - 0.25]) {
+      reads = 0;
+      const edge = pages[i].top + dy;
+      assert.deepEqual(T.indexedPlaceAt(pages.length, edge, bounds), {page: i + 1, y: Math.max(0, dy / pages[i].height)});
+      assert.ok(reads <= 14, String(reads));
+    }
+  }
+});
+
+test("l'écran et le point de zoom se retrouvent en quelques mesures parmi 100 000 feuilles inégales", () => {
+  let top = 30;
+  const pages = Array.from({length:100_000}, (_, i) => {
+    const box = {top, height: 120 + i * 179 % 1024};
+    top += box.height + 17;
+    return box;
+  });
+  for (const i of [0, 1, 48, 3000, 50_000, 99_999]) {
+    for (const delta of [-40, -2, 0, .5, pages[i].height, pages[i].height + 16]) {
+      const y = pages[i].top + delta, h = 775;
+      let reads = 0;
+      const visible = T.visiblePages(pages.length, y, h, j => { reads++; return pages[j]; });
+      assert.ok(reads <= 18 + visible.length);
+      assert.deepEqual(visible, pages.flatMap((box, k) =>
+        box.top + box.height > y && box.top < y + h ? [{n:k+1, ...box}] : []));
+      reads = 0;
+      const after = T.firstPast(pages.length, y, j => { reads++; return pages[j].top; });
+      assert.ok(reads <= 17);
+      const first = pages.findIndex(box => box.top > y);
+      assert.equal(after, first < 0 ? pages.length : first);
+    }
+  }
+  assert.deepEqual(T.visiblePages(0, 0, 10, () => { throw Error('vide'); }), []);
+});
+
+test("mise en veille : le repère reste une position et un zoom valides", () => {
+  const place = {page: 42, y: .25, left: 118, zoom: 1.2};
+  for (const zoom of [1.2, "text", "width", "page"]) {
+    assert.deepEqual(T.sleepingPlace(JSON.stringify({...place, zoom, file: "other.pdf"})), {...place, zoom});
+  }
+  for (const bad of [{zoom: 100}, {left: -1}, {zoom: "1.2"}, {page: 0}, {page: 1.2}, {y: 2}, {left: null}]) {
+    assert.equal(T.sleepingPlace(JSON.stringify({...place, ...bad})), null);
+  }
+  for (const bad of ["null", null, "", "{", "7".repeat(300)]) assert.equal(T.sleepingPlace(bad), null);
+});

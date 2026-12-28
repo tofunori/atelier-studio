@@ -168,14 +168,23 @@ function createDocxPagesApi() {
     const chained = (j: number, box: number) => hidden(j) || (!!blocks[j].next && blocks[j].box === box);
     // Une chaîne « garder avec le suivant » plus longue qu'une feuille (une
     // bibliographie entière) se coupe comme du texte courant.
+    // Les hauteurs sans coupure ne changent pas pendant cet appel. Conserver
+    // l'étendue de la dernière chaîne évite de relire toutes les références
+    // à chaque feuille. La place disponible peut varier selon la section.
+    let chain: {head: number; tail: number; box: number; height: number} | undefined;
     const tooLong = (b: number) => {
       const box = blocks[b].box;
+      if (chain && chain.box === box && b >= chain.head && b <= chain.tail) {
+        return chain.height > room();
+      }
       let head = b, tail = b;
       while (head > 0 && !parts(head) && chained(head - 1, box)) head--;
       while (tail + 1 < n && !parts(tail + 1) && chained(tail, box) && (hidden(tail + 1) || blocks[tail + 1].box === box)) tail++;
       const t = blocks[tail], lines = t.lines;
       const reach = lines.length ? lines[Math.min(lines.length - 1, 3)] : t.h;
-      return ys[tail] + reach - ys[head] > room();
+      const height = ys[tail] + reach - ys[head];
+      chain = {head, tail, box, height};
+      return height > room();
     };
     /** Premier bloc à changer de feuille avec `b` : ceux qu'on garde avec le suivant. */
     const chainOf = (b: number) => {

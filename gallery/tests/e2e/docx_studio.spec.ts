@@ -398,8 +398,13 @@ test("docx: un fil résolu ne se rouvre pas d'un clic de trop, et reste résolu 
   await expect.poll(async () => (await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
   await expect(thread.locator('.cc.dn')).toBeVisible();
 
-  // Clic sur « Réglé » puis tout de suite sur « Rouvrir » : rien ne change.
+  // Le délai protège les 600 premières ms. Sur une machine chargée, deux
+  // clics Playwright consécutifs peuvent être plus espacés. Fixer seulement
+  // l'heure de la page, les requêtes et l'écriture sur disque restent réelles.
+  const first = Date.now();
+  await page.clock.setFixedTime(first);
   await thread.locator('.cc.dn').click();
+  await page.clock.setFixedTime(first + 599);
   await thread.locator('[data-act="reopen"]').click();
   await page.waitForTimeout(400);
   expect((await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
@@ -411,9 +416,11 @@ test("docx: un fil résolu ne se rouvre pas d'un clic de trop, et reste résolu 
   expect((await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
   await expect(thread.locator('.cc.dn')).toBeVisible();
 
-  // Un « Rouvrir » voulu rouvre, et le dit.
+  // Dès la fin du délai, un « Rouvrir » voulu rouvre, et le dit.
+  const second = Date.now() + 1000;
+  await page.clock.setFixedTime(second);
   await thread.locator('.cc.dn').click();
-  await page.waitForTimeout(700);
+  await page.clock.setFixedTime(second + 600);
   await thread.locator('[data-act="reopen"]').click();
   await expect(page.locator('#toast')).toContainText('Commentaire rouvert');
   await expect.poll(async () => (await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(false);
@@ -2807,8 +2814,9 @@ test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'éc
   await expect(page.locator('#toast')).toHaveClass(/err/);
   await expect.poll(() => shownText(page, 2)).toBe(before);
   expect((await disk(page, project)).paragraphs[2].text).toBe(before);
-  // Plus rien n'est en route : le pied ne reste pas sur « Enregistrement… ».
-  await expect(page.locator('#ftSave')).toHaveText('Enregistré');
+  // Le texte reste accessible tant qu’il n’a pas été récupéré.
+  await expect(page.locator('#ftSave')).toHaveText('À récupérer');
+  await expect(page.getByLabel('Texte à récupérer')).toHaveValue(' perdu');
   // Word ouvert (423) sur une Entrée suivie de frappe : même chose.
   status = 423;
   hold();
@@ -3092,4 +3100,51 @@ test("docx: seule dans son paragraphe, une modification se lit sur sa rangée ; 
   const many = page.locator('#cards .it.grp[data-ids~="101"]');
   await many.locator('.row').click();
   await expect(many.locator('.cr')).toHaveCount(2);
+});
+
+test('docx: le plan compte les fils ouverts par section et les commentaires gardent leurs réponses', async ({page, project}) => {
+  await page.setViewportSize({width: 1500, height: 900});
+  await page.route('**/docx/model?*', async (route) => {
+    const response = await route.fetch();
+    const m = await response.json();
+    const p = m.paragraphs as {id: string; heading?: number}[];
+    p.forEach((q, i) => { q.heading = [1, 2, 2, 1, 2][i]; });
+    const thread = (id: number, at: number, done = false) =>
+      ({id, paragraph: p[at]?.id, text: `Remarque ${id}`, author: 'Lou', initials: 'L', quote: '', done});
+    m.comments = [
+      thread(60, 0), thread(61, 1), {...thread(62, 1), parent: 61}, {...thread(63, 1), parent: 61},
+      thread(64, 2, true), thread(65, 3), thread(66, 5), thread(67, -1),
+    ];
+    await route.fulfill({response, json: m});
+  });
+  await open(page, project);
+  const badges = () => page.locator('#pane .ol').evaluateAll((els) => els.map((el) => el.querySelector('i')?.textContent || ''));
+  await expect.poll(badges).toEqual(['2', '1', '', '2', '1']);
+  await page.click('#tabCom');
+  await expect(page.locator('#pane .cl')).toHaveCount(6);
+  await expect(page.locator('#pane .cl[data-key="c61"] small')).toContainText('2 réponses');
+  await expect(page.locator('#pane .sect')).toHaveCount(3);
+  await expect(page.locator('#pane .sect').last()).toHaveText('Hors du texte');
+  await page.click('#tabPlan');
+  expect(await badges()).toEqual(['2', '1', '', '2', '1']);
+});
+
+test('docx: Retour arrière efface l’emoji entre deux lettres et Annuler le restaure', async ({page, project}) => {
+  await open(page, project);
+  const current = async () => (await disk(page, project)).paragraphs[2].text;
+  const before = await current();
+  const inserted = before.replace('retenu ici', 'retenu iciA🌲é');
+  const paper = page.locator('#paper .d-p[data-idx="2"]');
+  await caretAfter(page, 2, 'retenu ici');
+  await page.keyboard.insertText('A🌲é');
+  await expect(paper).toContainText('retenu iciA🌲é');
+  await expect.poll(current).toBe(inserted);
+  await expect(page.locator('#ftSave')).toHaveText('Enregistré');
+  await caretAfter(page, 2, '🌲');
+  await page.keyboard.press('Backspace');
+  await expect(paper).toContainText('retenu iciAé');
+  await expect.poll(current).toBe(inserted.replace('🌲', ''));
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(current).toBe(inserted);
+  await expect(paper).toContainText('retenu iciA🌲é');
 });

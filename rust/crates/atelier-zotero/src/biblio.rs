@@ -1,13 +1,14 @@
 //! La bibliothèque tenue en mémoire par un processus : une génération à la
 //! fois, relue seulement quand la base de Zotero a bougé.
 
-use crate::catalogue::{Catalogue, Piece};
+use crate::annots::{self, Dessin};
+use crate::catalogue::{Catalogue, LecturePdf, Piece};
 use crate::copie::{hacher, Copies, Erreur, Signature};
 use crate::marques::{self, Marques, Position};
 use rusqlite::Connection;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// Une base qui vient de résister ne se relit pas à chaque question.
@@ -26,8 +27,53 @@ fn tenir<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type Tenues = HashMap<(PathBuf, PathBuf), Arc<Tenue>>;
+const RECENTES: usize = 3;
+
+#[derive(Default)]
+struct Tenues {
+    actives: HashMap<(PathBuf, PathBuf), Weak<Tenue>>,
+    recentes: VecDeque<Arc<Tenue>>,
+}
 static TENUES: LazyLock<Mutex<Tenues>> = LazyLock::new(Default::default);
+
+// Les lecteurs partagent toujours la même tenue. Hors des trois derniers
+// accès, le dernier lecteur libère le catalogue dès qu'il le ferme, même
+// si personne n'ouvre ensuite une autre bibliothèque.
+fn bibliotheque(tenues: &mut Tenues, cle: (PathBuf, PathBuf)) -> Arc<Tenue> {
+    let tenue = match tenues.actives.get(&cle).and_then(Weak::upgrade) {
+        Some(tenue) => tenue,
+        None => {
+            tenues.actives.retain(|_, t| t.strong_count() > 0);
+            let tenue = Arc::new(Tenue::default());
+            tenues.actives.insert(cle, Arc::downgrade(&tenue));
+            tenue
+        }
+    };
+    tenues.recentes.retain(|t| !Arc::ptr_eq(t, &tenue));
+    tenues.recentes.push_front(tenue.clone());
+    tenues.recentes.truncate(RECENTES);
+    tenue
+}
+
+#[test]
+fn limite_les_catalogues_sans_doubler_les_lectures_actives() {
+    let mut cache = Tenues::default();
+    let cle = |i: usize| (PathBuf::from(i.to_string()), PathBuf::new());
+    let actif = bibliotheque(&mut cache, cle(0));
+    for i in 1..100 {
+        bibliotheque(&mut cache, cle(i));
+    }
+    assert!(Arc::ptr_eq(&actif, &bibliotheque(&mut cache, cle(0))));
+    assert!(cache.recentes.len() <= RECENTES);
+    let ouverts: Vec<_> = (1..=8).map(|i| bibliotheque(&mut cache, cle(i))).collect();
+    let faibles: Vec<_> = ouverts.iter().map(Arc::downgrade).collect();
+    assert!(Arc::ptr_eq(&ouverts[0], &bibliotheque(&mut cache, cle(1))));
+    drop(ouverts);
+    let gardes: Vec<_> = faibles.iter().enumerate()
+        .filter_map(|(i, t)| t.upgrade().map(|_| i + 1)).collect();
+    assert_eq!(gardes, [1, 7, 8]);
+    assert!(Arc::ptr_eq(&actif, &bibliotheque(&mut cache, cle(0))));
+}
 
 /// Une bibliothèque Zotero vue depuis un dossier d'Atelier.
 #[derive(Clone)]
@@ -49,7 +95,7 @@ pub struct Etat {
 impl Biblio {
     pub fn new(zotero: &Path, app: &Path) -> Self {
         let cle = (zotero.to_path_buf(), app.to_path_buf());
-        let tenue = tenir(&TENUES).entry(cle).or_default().clone();
+        let tenue = bibliotheque(&mut tenir(&TENUES), cle);
         Self { zotero: zotero.to_path_buf(), app: app.to_path_buf(), copies: Copies::new(zotero, app), tenue }
     }
 
@@ -145,14 +191,37 @@ impl Biblio {
         revision(&self.etat(), &self.marques())
     }
 
+    /// Les serveurs de projet peuvent lire une pièce dans la copie déjà
+    /// validée par l'app sans garder chacun toute la bibliothèque en mémoire.
+    /// Un catalogue déjà chargé conserve son chemin normal de mise à jour.
+    fn lire_fichier<T>(&self, cle: &str, besoin: LecturePdf, lire: impl Fn(Option<&Piece>) -> T) -> Result<T, Erreur> {
+        if tenir(&self.tenue.courant).is_none() {
+            let ciblee = Signature::lire(self.copies.source())
+                .and_then(|s| self.copies.ouvrir(&s.marque()))
+                .and_then(|db| Catalogue::lire_fichier(&db, cle, besoin, &lire));
+            if let Ok(valeur) = ciblee {
+                return Ok(valeur);
+            }
+        }
+        // Copie absente, remplacée ou illisible : seule une lecture complète
+        // peut valider sa remplaçante. Même repli vers la dernière bonne copie.
+        Ok(lire(self.catalogue()?.fichier(cle)))
+    }
+
+    /// Annotations à dessiner sur la pièce, avec ou sans notice.
+    pub fn dessins(&self, cle: &str) -> Result<Vec<Dessin>, Erreur> {
+        self.lire_fichier(cle, LecturePdf::Annotations, |p| p.map(annots::dessins).unwrap_or_default())
+    }
+
     /// Où rouvrir un PDF : la page d'Atelier, ou celle de Zotero si l'on y a
     /// lu depuis. C'est la page que montre la bibliothèque.
     pub fn position(&self, rel: &str) -> Result<Option<Position>, String> {
         let ici = marques::lire_position(&self.app, rel)?;
         let zotero = marques::rel_valide(rel).and_then(|(cle, _)| {
-            let cat = self.catalogue().ok()?;
-            let p = cat.fichier(cle)?;
-            Some(Position { page: p.page?, pages: p.pages, y: 0.0, when: p.lu_le })
+            self.lire_fichier(cle, LecturePdf::Position, |piece| {
+                let p = piece?;
+                Some(Position { page: p.page?, pages: p.pages, y: 0.0, when: p.lu_le })
+            }).ok()?
         });
         Ok(match (ici, zotero) {
             (Some(a), Some(z)) if z.when > a.when => Some(z),
@@ -177,3 +246,6 @@ pub fn revision(etat: &Etat, marques: &Marques) -> String {
     let erreur = etat.erreur.as_ref().map(Erreur::code);
     format!("{:016x}", hacher(&(marque, erreur, marques.marque())))
 }
+
+#[cfg(test)]
+mod lecture_pdf;

@@ -9,6 +9,7 @@ import { Button, IconButton, RowButton, SearchField, Select } from "../ui";
 import { CloseIcon } from "../icons";
 import { lazyWithRetry } from "../LazyBoundary";
 import { SavedIndicator, useSavedFlash } from "./primitives";
+import { SessionMemoire } from "./brouillonsMemoire";
 import { SECTIONS, resolveSection, type SectionId } from "./sections";
 import type { SectionProps } from "./shared";
 import { ArrowLeft, SlidersHorizontal, Contrast, Cpu, Images, FileText, Plug, RotateCcw, ChevronRight, Wrench, UserRound, Brain, Sparkle } from "lucide-react";
@@ -113,7 +114,7 @@ export default function SettingsPage(p: {
       // Let an open Base UI select consume Escape first. Its option/listbox
       // focus lives outside the page shell, so this capture listener would
       // otherwise close Settings before the popup's own dismiss handler runs.
-      if (el?.closest('[data-slot="select-content"], [role="listbox"]')
+      if (el?.closest('[data-slot="select-content"], [role="listbox"], [role="alertdialog"]')
         || el?.getAttribute("role") === "option"
         || document.querySelector('[data-slot="select-content"]')?.parentElement?.hasAttribute("data-open")) return;
       e.preventDefault();
@@ -159,7 +160,7 @@ export default function SettingsPage(p: {
     : <Button variant="ghost" className="set-close" aria-label={t("settings.back")} onClick={p.onClose}><ArrowLeft aria-hidden="true" /></Button>;
   const closeInNav = !p.embedded || narrow;
 
-  return (
+  const page = (
     <div ref={rootRef} className={`settings-page settings-refined ${narrow ? "narrow" : ""} ${p.embedded ? "embedded" : ""}`}>
       {narrow ? (
         <div className="set-nav-compact">
@@ -185,8 +186,8 @@ export default function SettingsPage(p: {
             })}
           </nav>
           <div className="set-nav-footer">
-            {/* Intégrations a son propre « Enregistrer » */}
-            {section !== "integrations" && <span>{t("settings.autosave-note")}</span>}
+            {/* Ces deux rubriques ont leur propre bouton « Enregistrer ». */}
+            {section !== "integrations" && section !== "memoire" && <span>{t("settings.autosave-note")}</span>}
             <Button variant="ghost" className="set-restore" onClick={restore}><RotateCcw aria-hidden="true" />{t("action.restore-defaults")}</Button>
           </div>
         </div>
@@ -221,4 +222,6 @@ export default function SettingsPage(p: {
       </div>
     </div>
   );
+  // Dans la feuille, la session doit survivre à la fermeture du portail.
+  return p.embedded ? page : <SessionMemoire>{page}</SessionMemoire>;
 }

@@ -20,7 +20,7 @@ describe("gallery fullscreen bridge", () => {
       data: { type: "atelier-gallery-fullscreen", nonce, active }, ...overrides }));
   }
   beforeEach(() => { onChange.mockClear(); cleanup = installGalleryFullscreen(nonce, onChange); });
-  afterEach(() => { cleanup(); document.body.replaceChildren(); });
+  afterEach(() => { cleanup(); document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   it("promotes the exact secondary frame without replacing it, then restores it", () => {
     const first = frame(), second = frame(18791), context = second.contentWindow;
     send(second);
@@ -67,6 +67,83 @@ describe("gallery fullscreen bridge", () => {
     send(el, true, { data: { type: "atelier-gallery-viewport-request", nonce, active: true } });
     expect(el.showPopover).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
+    expect(el.hasAttribute("popover")).toBe(false);
+  });
+  function viewport(el: HTMLIFrameElement, active = true) {
+    send(el, active, { data: { type: "atelier-gallery-viewport-request", nonce, active } });
+  }
+  it("un défilement du chat ne mesure ni ne réveille la galerie voisine", () => {
+    const chat = document.createElement("div"), el = frame();
+    document.body.append(chat);
+    const box = vi.spyOn(el, "getBoundingClientRect");
+    const post = vi.spyOn(el.contentWindow!, "postMessage");
+    viewport(el);
+    expect(post).toHaveBeenCalledOnce();
+    box.mockClear();
+    for (let i = 0; i < 60; i++) chat.dispatchEvent(new Event("scroll"));
+    expect(box).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event("resize"));
+    expect(box).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledOnce();
+    viewport(el); // Une nouvelle demande reçoit toujours sa première mesure.
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+  it("informe le seul volet concerné quand son cadrage change", () => {
+    const pane = document.createElement("section");
+    pane.style.overflowY = "auto";
+    const a = frame(), b = frame(18791);
+    document.body.append(pane); pane.append(a);
+    let top = -20;
+    a.getBoundingClientRect = () => ({ top, left: 0, bottom: top + 600, right: 640 } as DOMRect);
+    pane.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 400, right: 640 } as DOMRect);
+    const sendA = vi.spyOn(a.contentWindow!, "postMessage"), sendB = vi.spyOn(b.contentWindow!, "postMessage");
+    viewport(a); viewport(b);
+    top = -65;
+    pane.dispatchEvent(new Event("scroll"));
+    expect(sendA).toHaveBeenLastCalledWith({ type: "atelier-gallery-viewport", nonce, x: 0, y: 65, width: 640, height: 400 }, new URL(a.src).origin);
+    expect(sendA).toHaveBeenCalledTimes(2);
+    expect(sendB).toHaveBeenCalledOnce();
+    viewport(a, false);
+    top = -88;
+    pane.dispatchEvent(new Event("scroll"));
+    expect(sendA).toHaveBeenCalledTimes(2);
+  });
+  it("libère les volets retirés sans attendre un autre défilement et garde les ancêtres partagés", async () => {
+    cleanup();
+    const watched = new Set<Element>();
+    vi.stubGlobal("ResizeObserver", class {
+      observe(el: Element) { watched.add(el); }
+      unobserve(el: Element) { watched.delete(el); }
+      disconnect() { watched.clear(); }
+    });
+    cleanup = installGalleryFullscreen(nonce);
+    const pane = document.createElement("section");
+    document.body.append(pane);
+    const a = frame(), b = frame(18791);
+    pane.append(a);
+    viewport(a); viewport(b);
+    expect(watched.has(a) && watched.has(pane) && watched.has(b)).toBe(true);
+    pane.remove();
+    await Promise.resolve();
+    expect(watched.has(a)).toBe(false);
+    expect(watched.has(pane)).toBe(false);
+    expect(watched.has(b) && watched.has(document.body)).toBe(true);
+    viewport(b, false);
+    expect(watched.size).toBe(0);
+  });
+  it("le plein écran ne recalcule pas sa visibilité à chaque mot du chat", async () => {
+    const chat = document.createElement("div"), el = frame();
+    document.body.append(chat);
+    send(el);
+    await Promise.resolve();
+    const computed = vi.spyOn(window, "getComputedStyle");
+    chat.append(document.createElement("span"));
+    chat.className = "en-cours";
+    await Promise.resolve();
+    expect(computed.mock.calls.some(([node]) => node === el)).toBe(false);
+    el.hidden = true;
+    await Promise.resolve();
     expect(el.hasAttribute("popover")).toBe(false);
   });
   it("fits the normal viewer to the visible portion of a scrolled pane", () => {

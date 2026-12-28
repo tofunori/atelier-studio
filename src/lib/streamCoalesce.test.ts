@@ -315,3 +315,73 @@ it("livre une rafale identifiée en un seul lot, puis flushe avant le terminal",
   expect(batch).toHaveBeenCalledTimes(2);
   expect(batch.mock.calls[1][1][0].text).toBe("fin");
 });
+
+it("borne les lots sans animation, y compris lorsque plusieurs fils écrivent en arrière-plan", () => {
+  const frames = new Map<number, () => void>();
+  const perThread = new Map<string, number[][]>();
+  let id = 0;
+  const coalescer = createStreamCoalescer(vi.fn(),
+    cb => { frames.set(++id, cb); return id; }, key => { frames.delete(key); },
+    () => 0, (key, batch) => {
+      const lots = perThread.get(key) ?? [];
+      lots.push(batch.map(e => e.ts));
+      perThread.set(key, lots);
+    }, false);
+  const indices = Array.from({length: 2027}, (_, i) => i);
+  coalescer.push("b", {kind: "delta", text: "B", ts: 0});
+  for (const ts of indices) {
+    coalescer.push("a", {kind: ts % 5 ? "delta" : "thinking_delta", text: "🧭", ts});
+  }
+  expect(perThread.has("b")).toBe(false);
+  expect(perThread.get("a")?.length ?? 0).toBeGreaterThan(0);
+  expect(frames.size).toBeLessThanOrEqual(2);
+  coalescer.flushAll();
+  const lots = perThread.get("a")!;
+  expect(Math.max(...lots.map(lot => lot.length))).toBeLessThanOrEqual(256);
+  expect(lots.flat()).toEqual(indices);
+  expect(perThread.get("b")).toEqual([[0]]);
+  expect(frames.size).toBe(0);
+});
+
+it("confie au typewriter un gros paquet en un seul rendu, sans perdre la suite", () => {
+  const frames: (() => void)[] = [];
+  const batches: unknown[][] = [];
+  const store = createStreamCoalescer(vi.fn(), cb => frames.push(cb), vi.fn(),
+    () => 0, (_, batch) => batches.push(batch), false);
+  const delta = { kind: "delta", text: "é🌵".repeat(250) };
+  const thought = { kind: "thinking_delta", text: "suite" };
+  store.push("a", delta);
+  store.push("a", thought);
+  frames.shift()!();
+  expect(batches).toEqual([[delta, thought]]);
+  expect(frames).toHaveLength(0);
+  store.push("a", delta);
+  store.flush("a");
+  expect(batches[1]).toEqual([delta]);
+});
+
+it("publie au plus une fois par paquet quand la vue lisse déjà les 40 fragments", () => {
+  function replay(pace: boolean) {
+    let time = 0;
+    let rows: AgentEvent[] = Array.from({ length: 2000 }, (_, ts) => ({ kind: "text", text: String(ts), ts }));
+    let count = 0;
+    const frames: (() => void)[] = [];
+    const stream = createStreamCoalescer(vi.fn(), cb => frames.push(cb), vi.fn(), () => time,
+      (_, batch) => {
+        rows = batch.reduce(reduceHarnessEvent, rows);
+        count++;
+      }, pace);
+    const chunk = "a".repeat(110);
+    for (let frame = 0; frame < 60 * 16; frame++) {
+      time = 1000 * frame / 60;
+      if (frame % 24 === 0) stream.push("chat", { kind: "delta", text: chunk, ts: time });
+      frames.splice(0).forEach(cb => cb());
+    }
+    stream.flush("chat");
+    expect(rows[rows.length - 1]).toMatchObject({ text: chunk.repeat(40) });
+    return count;
+  }
+  const visible = replay(false);
+  expect(visible).toBe(40);
+  expect(visible).toBeLessThan(replay(true));
+});

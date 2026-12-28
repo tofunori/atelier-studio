@@ -1,3 +1,4 @@
+import {createWorkspaceSave} from '../../src/studio/core/workspace_save.ts'
 import React, { useCallback, useState } from 'react'
 import {
   Tldraw,
@@ -25,10 +26,8 @@ DefaultFontStyle.setDefaultValue('sans')
 // silence, seul un état qui demande un choix porte le point d'erreur.
 type Notice = { text: string; busy?: boolean; error?: boolean; action?: { label: string; run: () => void } }
 
-const SAVE_DEBOUNCE_MS = 1000
 const POLL_MS = 1000
 const LOAD_RETRY_MS = 3000
-const SAVE_RETRY_MS = 5000
 
 // Garde anti-écrasement (audit du 2026-10-18, problème 6) : le tableau reste
 // en lecture seule et rien n'est enregistré avant un chargement réussi ;
@@ -49,14 +48,9 @@ export default function App() {
 
     // ---- 1. Initial load ----
     let loaded = false
-    let baseVersion: string | null = null
-    let conflict = false
-    // version du disque reçue avec le 409, imposée seulement sur un clic
-    let conflictVersion: string | null = null
-    // identifiant de cette fenêtre : le serveur reconnaît sa propre dernière
-    // écriture (beacon dont la réponse n'est jamais lue) et ne la prend pas
-    // pour un conflit (relecture du 2026-10-19)
-    const writer = Math.random().toString(36).slice(2) + Date.now().toString(36)
+    const stop = new AbortController()
+    let retry: number | undefined
+    let autosave: ReturnType<typeof createWorkspaceSave> | undefined
     const say = (text: string | null, options: Omit<Notice, 'text'> = {}) => {
       setNotice(text == null ? null : { text, ...options })
     }
@@ -75,14 +69,20 @@ export default function App() {
     window.addEventListener('atelier-theme-applied', syncTheme)
     editor.updateInstanceState({ isReadonly: true })
     const load = () => {
-      fetch('/board/load')
+      fetch('/board/load', { signal: stop.signal })
         .then((r) => {
+          if (r.status === 422) {
+            if (!disposed) say('Tableau illisible. Le fichier reste intact.', { error: true })
+            return null
+          }
           if (!r.ok) throw new Error('bad status ' + r.status)
           return r.json()
         })
         .then((data) => {
-          if (disposed) return
-          if (!data || !('snapshot' in data)) throw new Error('réponse sans snapshot')
+          if (disposed || data === null) return
+          if (!data || typeof data.version !== 'string' || !data.version || !('snapshot' in data)) {
+            throw new Error('réponse sans tableau ou version')
+          }
           if (data.snapshot) {
             try {
               loadSnapshot(editor.store, data.snapshot)
@@ -94,8 +94,14 @@ export default function App() {
               return
             }
           }
-          baseVersion = typeof data.version === 'string' ? data.version : null
+          autosave = createWorkspaceSave({
+            kind: 'board', version: data.version, notice: say,
+            read: () => ({snapshot: getSnapshot(editor.store)}),
+          })
           loaded = true
+          // /board/poll vide la file. Une commande reçue avant loadSnapshot
+          // serait appliquée à un tableau provisoire, puis perdue.
+          pollTimer = setTimeout(poll, POLL_MS)
           editor.updateInstanceState({ isReadonly: false })
           say(null)
         })
@@ -103,88 +109,15 @@ export default function App() {
           if (disposed) return
           console.warn('board/load failed', e)
           say('Tableau non chargé, nouvel essai…', { busy: true })
-          setTimeout(load, LOAD_RETRY_MS)
+          retry = window.setTimeout(load, LOAD_RETRY_MS)
         })
     }
-    load()
-
-    // ---- 2. Autosave (debounced) ----
-    let saveTimer = null
-    const saveBody = () => JSON.stringify(baseVersion == null
-      ? { snapshot: getSnapshot(editor.store) }
-      : { snapshot: getSnapshot(editor.store), base: baseVersion, writer })
-    const keepMine = () => {
-      // choix explicite : ce tableau remplace celui du disque, qui reste
-      // dans board.tldr.json.bak
-      if (conflictVersion == null) return
-      baseVersion = conflictVersion
-      conflictVersion = null
-      conflict = false
-      typedInConflict = false
-      say(null)
-      doSave()
-    }
-    const doSave = () => {
-      saveTimer = null
-      if (!loaded || conflict) return
-      fetch('/board/save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: saveBody(),
-      })
-        .then(async (r) => {
-          const data = await r.json().catch(() => null)
-          if (r.status === 409) {
-            conflict = true
-            conflictVersion = data && typeof data.version === 'string' ? data.version : null
-            say(
-              'Le tableau a changé dans une autre fenêtre : ces modifications ne sont pas enregistrées (copie dans board.tldr.json.conflit). Le garder remplace l’autre, qui ira dans board.tldr.json.bak.',
-              { error: true, action: conflictVersion != null ? { label: 'Garder ce tableau', run: keepMine } : undefined },
-            )
-            return
-          }
-          if (!r.ok) throw new Error('bad status ' + r.status)
-          if (data && typeof data.version === 'string') baseVersion = data.version
-          say(null)
-        })
-        .catch((e) => {
-          console.warn('board/save failed', e)
-          say('Tableau non enregistré, nouvel essai…', { busy: true })
-          if (!saveTimer) saveTimer = setTimeout(doSave, SAVE_RETRY_MS)
-        })
-    }
-    // frappe arrivée pendant un conflit : envoyée à la fermeture (flushOnHide)
-    let typedInConflict = false
     const unlisten = editor.store.listen(
-      () => {
-        if (!loaded) return
-        if (conflict) {
-          typedInConflict = true
-          return
-        }
-        if (saveTimer) clearTimeout(saveTimer)
-        saveTimer = setTimeout(doSave, SAVE_DEBOUNCE_MS)
-      },
+      () => { if (loaded) autosave?.changed() },
       { scope: 'document' }
     )
-    // Flush a pending debounced save when the tab closes/hides (fetch would be
-    // cancelled mid-flight; sendBeacon survives page teardown).
-    // En conflit, le beacon part quand même avec l'ancienne base : le serveur
-    // le refuse (409, tableau intact) et le garde dans board.tldr.json.conflit.
-    const flushOnHide = () => {
-      if (!saveTimer && !typedInConflict) return
-      if (saveTimer) clearTimeout(saveTimer)
-      saveTimer = null
-      typedInConflict = false
-      if (!loaded) return
-      navigator.sendBeacon('/board/save', new Blob([saveBody()], { type: 'application/json' }))
-    }
-    window.addEventListener('pagehide', flushOnHide)
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flushOnHide()
-    })
 
-    // ---- 4. Command polling ----
+    // ---- 2. Command polling ----
     const freeSpot = (w, h) => {
       const c = editor.getViewportPageBounds().center
       return { x: c.x - w / 2, y: c.y - h / 2 }
@@ -350,11 +283,12 @@ export default function App() {
 
     let pollTimer = null
     const poll = () => {
-      fetch('/board/poll')
+      fetch('/board/poll', { signal: stop.signal })
         .then((r) => r.json())
         .then(async (data) => {
           const commands = (data && data.commands) || []
           for (const cmd of commands) {
+            if (disposed) return
             try {
               await runCommand(cmd)
             } catch (e) {
@@ -362,18 +296,20 @@ export default function App() {
             }
           }
         })
-        .catch((e) => console.warn('board/poll failed', e))
+        .catch((e) => { if (!disposed) console.warn('board/poll failed', e) })
         .finally(() => {
           if (!disposed) pollTimer = setTimeout(poll, POLL_MS)
         })
     }
-    pollTimer = setTimeout(poll, POLL_MS)
+    load()
 
     // ---- cleanup ----
     return () => {
       disposed = true
+      stop.abort()
+      window.clearTimeout(retry)
       window.removeEventListener('atelier-theme-applied', syncTheme)
-      if (saveTimer) clearTimeout(saveTimer)
+      autosave?.dispose()
       if (pollTimer) clearTimeout(pollTimer)
       unlisten()
     }

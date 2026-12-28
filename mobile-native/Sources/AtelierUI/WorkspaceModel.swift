@@ -63,6 +63,18 @@ final class WorkspaceModel {
         let id = UUID()
         let passage: DocumentPassage
         let note: String
+        let pdfFingerprint: String?
+
+        @MainActor func apply(to document: PDFDocument) {
+            for region in passage.regions {
+                guard let page = document.page(at: region.pageIndex) else { continue }
+                let highlight = PDFAnnotation(bounds: region.bounds, forType: .highlight, withProperties: nil)
+                highlight.color = UIColor.systemYellow.withAlphaComponent(0.4)
+                highlight.contents = note
+                highlight.userName = "Atelier"
+                page.addAnnotation(highlight)
+            }
+        }
     }
 
     init(resumeStore: ChatResumeStore? = nil) {
@@ -75,7 +87,10 @@ final class WorkspaceModel {
     static let initialPDFData = Bundle.module.url(forResource: "notes", withExtension: "pdf").flatMap { try? Data(contentsOf: $0) }
     var documentResumeStore = DocumentResumeStore.live()
     @ObservationIgnored var documentSaveTask: Task<Void, Never>?
-    var documentBytes: Data?
+    // A file can change without changing its gallery ID, name or length.
+    // Moving through the document never changes the identity of its bytes.
+    @ObservationIgnored private(set) var documentBytesRevision = UUID()
+    var documentBytes: Data? { didSet { documentBytesRevision = UUID() } }
     var readingOffsets: [UUID: Double] = [:]
     var sourceOffsets: [UUID: CGPoint] = [:]
     var revisionTarget: SourceRevisionTarget?
@@ -86,7 +101,7 @@ final class WorkspaceModel {
     func switchWorkSurface(_ target: Surface) {
         if target == .document || target == .articles {
             let origin: Surface = target == .document ? .gallery : .articles
-            if viewedArtifact != nil && documentOrigin == origin {
+            if viewedArtifact != nil && documentOrigin == origin && (sourceAvailable || pdfDocument != nil || image != nil) {
                 surface = .document
             } else if let bookmark = lastDocuments[origin] {
                 do {
@@ -154,9 +169,7 @@ final class WorkspaceModel {
         sidebarRequested = false
     }
     func returnToDocumentList() {
-        let origin = documentOrigin
-        rememberOpenDocument()
-        surface = origin
+        surface = documentOrigin
     }
     var gallery = GalleryModel()
     var chat = RemoteChatModel()
@@ -179,41 +192,51 @@ final class WorkspaceModel {
     var documentError: String?
     var savingDocument = false
     var savedDocuments: [UUID: DocumentState] = [:]
+    /// Keep reading positions and drafts. Decoded pages and images belong to
+    /// the active reader and can be recreated from the incoming bytes.
     struct DocumentState {
         let source: String; let sourceName: String; let pdfName: String
-        let sourceAvailable: Bool; let pdf: PDFDocument?; let page: Int
-        let mode: DocumentMode; let image: UIImage?; let imageName: String
+        let sourceAvailable: Bool; let page: Int
+        let mode: DocumentMode
         let pdfFingerprint: String
+        // Reuse a still mounted PDFKit page and its transient markings,
+        // without keeping the reader alive on behalf of the history.
+        weak var reader: PDFDocument? = nil
     }
     func saveCurrentDocument() {
+        guard sourceAvailable || !pdfFingerprint.isEmpty else { return }
         savedDocuments[documentID] = DocumentState(source: source, sourceName: sourceName, pdfName: pdfName,
-            sourceAvailable: sourceAvailable, pdf: pdfDocument, page: pdfPage, mode: documentMode, image: image, imageName: imageName, pdfFingerprint: pdfFingerprint)
+            sourceAvailable: sourceAvailable, page: pdfPage, mode: documentMode, pdfFingerprint: pdfFingerprint,
+            reader: pdfDocument)
     }
     func openArtifact(_ item: GalleryArtifact, data: Data) throws {
         if let documentReview { documentReviewSessions[documentID] = documentReview }
         rememberOpenDocument()
         saveCurrentDocument()
-        currentArticle = nil; documentOrigin = .gallery; editingSource = false
         // A bookmark can contain the last local draft while a newer Mac
         // version is waiting in memory. Keep that pending version through the
         // re-open instead of treating the stale bookmark bytes as a resolution.
         let retainedPendingRemote = pendingRemoteSources[item.id]
         let retainedUpdate = documentUpdates[item.id]
-        let incomingFingerprint = PDFAnnotations.fingerprint(data)
-        let incomingText = String(data: data, encoding: .utf8)
-        if let saved = savedDocuments[item.id],
-           (saved.sourceAvailable && (originalSources[item.id] != saved.source || originalSources[item.id] == incomingText)) ||
-           (saved.pdf != nil && saved.pdfFingerprint == incomingFingerprint) {
+        let incomingFingerprint = item.ext == "pdf" ? PDFAnnotations.fingerprint(data) : ""
+        let incomingText = incomingFingerprint.isEmpty && !item.isImage ? String(data: data, encoding: .utf8) : nil
+        if let saved = savedDocuments[item.id], saved.sourceAvailable,
+           originalSources[item.id] != saved.source || originalSources[item.id] == incomingText {
             source = saved.source; sourceName = saved.sourceName; pdfName = saved.pdfName
-            sourceAvailable = saved.sourceAvailable; pdfDocument = saved.pdf; pdfPage = saved.page
-            documentMode = saved.mode; image = saved.image; imageName = saved.imageName
+            sourceAvailable = true; pdfDocument = nil; pdfPage = saved.page
+            documentMode = saved.mode; image = nil
         } else {
-            try loadDocument(data: data, name: item.name)
+            try loadDocument(item, data: data, text: incomingText, fingerprint: incomingFingerprint)
+            if let document = pdfDocument, let saved = savedDocuments[item.id], saved.pdfFingerprint == incomingFingerprint {
+                pdfPage = max(0, min(saved.page, document.pageCount - 1))
+                documentMode = saved.mode
+            }
             if sourceAvailable, let previous = originalSources[item.id], previous != source {
                 comparisonSources[item.id] = previous
             }
             if sourceAvailable { originalSources[item.id] = source }
         }
+        currentArticle = nil; documentOrigin = .gallery; editingSource = false
         remoteDocumentChanged = sourceAvailable && incomingText != nil && originalSources[item.id] != incomingText
         if remoteDocumentChanged, let incomingText {
             pendingRemoteSources[item.id] = incomingText
@@ -251,6 +274,15 @@ final class WorkspaceModel {
 
     var surface: Surface = .chat {
         willSet { if surface == .document && newValue != .document { rememberOpenDocument() } }
+        didSet {
+            // The sidebar and file picker can return straight to the grid
+            // without calling returnToDocumentList. Keep a quick trip to
+            // chat warm and discard decoded pages only with a valid bookmark.
+            if surface == documentOrigin && !sourceAvailable && lastDocuments[surface]?.artifact.id == documentID {
+                pdfDocument = nil
+                image = nil
+            }
+        }
     }
     var editingSource = false
     var documentMode: DocumentMode = .pdf
@@ -275,7 +307,18 @@ final class WorkspaceModel {
     var selection: TextSelection?
     var pdfPassage: DocumentPassage?
     var feedback = ""
-    var pdfDocument = WorkspaceModel.initialPDFData.flatMap(PDFDocument.init(data:))
+    // The reflow extractor keeps a second PDFKit document and the pages
+    // already read. Give it the same lifetime as this reader, even when
+    // the navigation stack stays mounted behind the list or chat.
+    private(set) var pdfReading = PDFReadingModel()
+    var pdfDocument = WorkspaceModel.initialPDFData.flatMap(PDFDocument.init(data:)) {
+        didSet {
+            if pdfDocument !== oldValue {
+                pdfReading = PDFReadingModel()
+                sharedPDFAnnotations.releaseReaderCache()
+            }
+        }
+    }
 
     var currentDocumentUpdate: DocumentUpdate? { documentUpdates[documentID] }
 
@@ -419,9 +462,8 @@ final class WorkspaceModel {
         originalSources[id] = candidate
         documentReviewSessions[id] = next
         savedDocuments[id] = DocumentState(source: candidate, sourceName: saved.sourceName,
-            pdfName: saved.pdfName, sourceAvailable: saved.sourceAvailable, pdf: saved.pdf,
-            page: saved.page, mode: saved.mode, image: saved.image, imageName: saved.imageName,
-            pdfFingerprint: saved.pdfFingerprint)
+            pdfName: saved.pdfName, sourceAvailable: saved.sourceAvailable,
+            page: saved.page, mode: saved.mode, pdfFingerprint: saved.pdfFingerprint)
         for (section, bookmark) in lastDocuments where bookmark.artifact.id == id {
             lastDocuments[section] = OpenDocumentBookmark(artifact: bookmark.artifact, data: data, article: bookmark.article)
         }
@@ -691,18 +733,10 @@ final class WorkspaceModel {
     @discardableResult func sendAnnotation(_ draft: AnnotationDraft) -> Bool {
         let note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty else { return false }
-        let annotation = Annotation(passage: draft.passage, note: note)
+        let current = draft.passage.documentID == documentID
+        let annotation = Annotation(passage: draft.passage, note: note, pdfFingerprint: current ? pdfFingerprint : nil)
         annotations.append(annotation)
-        if draft.passage.documentID == documentID, let document = pdfDocument {
-            for region in draft.passage.regions {
-                guard let page = document.page(at: region.pageIndex) else { continue }
-                let highlight = PDFAnnotation(bounds: region.bounds, forType: .highlight, withProperties: nil)
-                highlight.color = UIColor.systemYellow.withAlphaComponent(0.4)
-                highlight.contents = note
-                highlight.userName = "Atelier"
-                page.addAnnotation(highlight)
-            }
-        }
+        if current, let document = pdfDocument { annotation.apply(to: document) }
         messages.append(Message(text: note, passage: draft.passage, configuration: configuration))
         surface = .chat
         feedback = "Annotation ajoutée au chat local. Aucun agent appelé."
@@ -720,40 +754,51 @@ final class WorkspaceModel {
     func importDocument(at url: URL) throws {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
+        let data = try GalleryModel.importBytes(at: url)
         let item = GalleryArtifact(name: url.lastPathComponent, data: data)
+        if importToChat {
+            importToChat = false
+            attachToChat(item)
+            guard chat.attachments.contains(where: { $0.id == item.id }) else { return }
+        } else {
+            try openArtifact(item, data: data)
+        }
+        // Only a successful import belongs to the session. In particular,
+        // retrying a locked or damaged PDF must not retain another copy.
         gallery.localItems.append(item)
-        if importToChat { importToChat = false; attachToChat(item) } else { try openArtifact(item, data: data) }
     }
 
-    private func loadDocument(data: Data, name: String) throws {
-        if (name as NSString).pathExtension.lowercased() == "pdf" {
-            guard let document = PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else {
+    private func loadDocument(_ item: GalleryArtifact, data: Data, text: String?, fingerprint: String) throws {
+        if item.ext == "pdf" {
+            let active = documentID == item.id && pdfFingerprint == fingerprint ? pdfDocument : nil
+            let saved = savedDocuments[item.id]
+            let live = active ?? (saved?.pdfFingerprint == fingerprint ? saved?.reader : nil)
+            guard let document = live ?? PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else {
                 throw ImportError.unreadablePDF
             }
+            if live == nil {
+                for annotation in annotations where annotation.passage.documentID == item.id && annotation.pdfFingerprint == fingerprint {
+                    annotation.apply(to: document)
+                }
+            }
             pdfDocument = document
-            pdfName = name
+            pdfName = item.name
             sourceAvailable = false
             source = ""
             documentMode = .pdf
-        } else if ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains((name as NSString).pathExtension.lowercased()) {
+        } else if item.isImage {
             guard let decoded = UIImage(data: data) else { throw ImportError.unreadableImage }
-            image = decoded; imageName = name; pdfDocument = nil; sourceAvailable = false; source = ""
+            image = decoded; imageName = item.name; pdfDocument = nil; sourceAvailable = false; source = ""
         } else {
-            guard let text = String(data: data, encoding: .utf8) else { throw ImportError.unreadableText }
+            guard let text else { throw ImportError.unreadableText }
             source = text
-            sourceName = name
+            sourceName = item.name
             sourceAvailable = true
             pdfDocument = nil
-            documentMode = (name as NSString).pathExtension.lowercased() == "tex" ? .reading : .source
+            documentMode = item.ext == "tex" ? .reading : .source
         }
-        if !["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains((name as NSString).pathExtension.lowercased()) { image = nil }
-        documentID = UUID()
-        selection = nil
-        pdfPassage = nil
-        annotationDraft = nil
+        if !item.isImage { image = nil }
         pdfPage = 0
-        surface = .document
     }
 
     enum ImportError: LocalizedError {

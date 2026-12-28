@@ -2,6 +2,7 @@ import { useState, type ComponentProps } from "react";
 import { act, fireEvent, render, screen, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GoalBar, type GoalInfo } from "./GoalBar";
+import { ChatPaneHidden } from "./useStreamVisibility";
 import { t } from "../../lib/i18n";
 
 const goal: GoalInfo = { objective: "Comparer les six variantes\nSans changer la référence", status: "active", tokensUsed: 0, tokenBudget: null, timeUsedSeconds: 754 };
@@ -16,6 +17,29 @@ const button = (label: Parameters<typeof t>[0]) => screen.queryByRole("button", 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe("goal capsule", () => {
+  it("ne redessine pas un objectif à couvert et conserve la durée active en cas de pause", () => {
+    vi.useFakeTimers();
+    const panel = (covered: boolean, working = true) => (
+      <ChatPaneHidden.Provider value={covered}><Bar working={working} /></ChatPaneHidden.Provider>
+    );
+    const ui = render(panel(false));
+    expect(vi.getTimerCount()).toBe(1);
+    ui.rerender(panel(true));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(4000));
+    expect(screen.getByText("12 min 34 s")).toBeTruthy();
+    ui.rerender(panel(false));
+    expect(screen.getByText("12 min 38 s")).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(1);
+    ui.rerender(panel(true));
+    act(() => vi.advanceTimersByTime(3000));
+    ui.rerender(panel(true, false));
+    act(() => vi.advanceTimersByTime(5000));
+    ui.rerender(panel(false, false));
+    expect(screen.getByText("12 min 41 s")).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("ticks from the native elapsed time and freezes when paused", () => {
     vi.useFakeTimers();
     const ui = render(<Bar />);

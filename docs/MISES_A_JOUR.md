@@ -4,26 +4,42 @@ Depuis la 2.4.1, Atelier se met à jour tout seul (Mac, AppImage et `.deb`).
 
 ## Comment ça marche
 
-1. Au lancement (après 15 s), puis toutes les 6 heures, l'app lit
-   `https://github.com/tofunori/atelier-studio/releases/latest/download/latest.json`
-   (`src-tauri/src/updater.rs`, `tauri-plugin-updater`). Seuls les builds de
-   `release.yml` (`ATELIER_RELEASE_BUILD=1`) vérifient d'eux-mêmes ; un build
-   local (relance depuis `main`) ne le fait que par Réglages › Général ›
-   Mises à jour › Rechercher, ou avec `ATELIER_UPDATE_CHECK=1`.
-2. Nouvelle version : carte en bas à droite (`src/components/update/`),
-   notification système si la fenêtre est en arrière-plan. « Plus tard »
-   la cache 24 h pour cette version.
-3. « Mettre à jour » : documents modifiés confirmés comme pour Quitter,
-   téléchargement, **vérification de la signature** contre la clé publique
-   de `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`), installation
-   (Mac : remplace `Atelier.app` ; AppImage : se réécrit ; `.deb` :
-   `pkexec dpkg -i`, mot de passe demandé), redémarrage.
+1. Une version publiée vérifie les mises à jour 15 secondes après le
+   lancement, puis toutes les 6 heures. Elle consulte
+   `https://github.com/tofunori/atelier-studio/releases/latest/download/latest.json`.
+   Sur un build local, passer par Réglages › Général › Mises à jour ›
+   Rechercher ou définir `ATELIER_UPDATE_CHECK=1`.
+2. Une carte en bas à droite signale la nouvelle version. Si la fenêtre
+   est en arrière-plan, une notification système la signale aussi.
+   « Plus tard » masque cette version pendant 24 heures.
+3. « Mettre à jour » vérifie les documents modifiés comme pour Quitter.
+   Le téléchargement laisse les éditeurs disponibles. Après vérification
+   de la signature, Atelier contrôle à nouveau les documents. Sans
+   confirmation de leur sauvegarde ou de leur brouillon, l’installation
+   est annulée.
+4. Le module Tauri remplace `Atelier.app` sur Mac ou l’AppImage sous Linux.
+   Pour un paquet `.deb`, `pkexec dpkg -i` demande le mot de passe.
+   Atelier redémarre ensuite.
 
 ## Publication
 
-`release.yml` signe chaque paquet (`createUpdaterArtifacts`), publie les
-`.sig` à côté des paquets, puis le job `updater-manifest` assemble
-`latest.json` avec `scripts/updater-manifest.sh` et l'ajoute à la release.
+Le workflow `.github/workflows/release.yml` exige un tag `vX.Y.Z` qui
+correspond aux versions de l’app et à `docs/releases/<tag>.md`.
+Les constructions Mac et Linux se font en parallèle, sans clé de mise
+à jour. Mac est obligatoire. Chaque variante Linux réussie fournit
+un `.deb` et une AppImage.
+
+Sur un exécuteur distinct, le job `sign` contrôle les empreintes des
+fichiers reçus. Seule la commande `tauri signer sign` reçoit la clé privée
+et son éventuel mot de passe. Le DMG reste destiné à l’installation
+manuelle. Sa signature macOS est indépendante de celle des mises à jour.
+
+Le job `publish` vérifie chaque signature avec Minisign et la clé publique
+configurée dans l’app. Il joint les paquets, les fichiers `.sig`, le DMG
+et `latest.json` au brouillon GitHub. Il télécharge et compare toutes les
+pièces avant de rendre la version publique. Si cette étape échoue, vérifier
+le brouillon avant de relancer le workflow. Une version publique ne doit
+pas être écrasée.
 
 ## La clé
 
@@ -43,6 +59,11 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY -R tofunori/atelier-studio < ~/.tauri/at
 
 ## Essai sans publier
 
-`ATELIER_UPDATE_ENDPOINT=<url de latest.json>` remplace l'adresse du
-manifeste ; la signature reste vérifiée contre la clé compilée. Un build de
-release refuse une adresse `http://` (seul `https` passe).
+Sous Linux, avec les dépendances npm du dépôt et Minisign installés,
+`ATELIER_TEST_MINISIGN=1 node --test scripts/release-security.test.mjs`
+utilise une clé jetable et des paquets fictifs. Ce contrôle vérifie la
+signature et le rejet d’un fichier altéré. Il ne lance aucune installation.
+
+Pour tester le client avec un paquet de recette, définir
+`ATELIER_UPDATE_ENDPOINT=<url de latest.json>`. Une version de publication
+exige une adresse HTTPS. La clé publique compilée reste obligatoire.

@@ -1059,6 +1059,9 @@ export function createStudioEditor(parent, opts) {
     Pass,
     // --- content ---
     getValue: () => doc().toString(),
+    // Le tampon à enregistrer inclut la valeur reçue pendant un glisser,
+    // même si le geste impose de différer son affichage.
+    pendingValue: () => pendingDocumentValue,
     setValue: replaceDocumentPreservingView,
     deferWhileSelecting,
     /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */

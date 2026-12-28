@@ -81,11 +81,15 @@ export function protocolError(
 // ---------------------------------------------------------------------------
 
 /** Client → server: load history, optionally only after lastSequence (exclusive). */
+/** Only a durable journal event establishes a verifiable replay position. */
+export type HistoryCursor = { epoch: string; sequence: number; eventId: string };
+
 export type GetHistoryMessage = {
   type: "getHistory";
   threadId: string;
   /** Exclusive lower bound: return events with meta.sequence > afterSequence. */
   afterSequence?: number;
+  historyCursor?: HistoryCursor;
 };
 
 export type HistoryMessage = {
@@ -102,6 +106,7 @@ export type HistoryMessage = {
    */
   complete: boolean;
   snapshotRequired?: boolean;
+  historyCursor?: HistoryCursor | null;
 };
 
 // ---------------------------------------------------------------------------

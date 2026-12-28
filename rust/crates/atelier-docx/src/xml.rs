@@ -151,9 +151,15 @@ pub fn max_w_id(text: &str) -> u32 {
 
 /// Les `w14:paraId` d'un texte XML, en majuscules.
 pub fn para_ids(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.match_indices("w14:paraId=\"").filter_map(|(i, _)| {
-        let rest = &text[i + 12..];
-        rest.find('"').map(|e| rest[..e].to_ascii_uppercase())
+    // Le préfixe de Word, les espaces avant/après le signe égal et les
+    // guillemets peuvent changer d'un éditeur à l'autre.
+    text.match_indices(":paraId").filter_map(|(i, name)| {
+        let value = text[i + name.len()..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = value.as_bytes().first()?;
+        if !matches!(quote, b'\'' | b'"') || value.as_bytes().get(9) != Some(quote) {
+            return None;
+        }
+        Some(value.get(1..9)?.to_ascii_uppercase())
     })
 }
 

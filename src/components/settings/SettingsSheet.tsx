@@ -3,6 +3,7 @@
 // en direct les réglages de typographie du fil.
 import { Dialog, DialogContent, DialogTitle } from "../shadcn/dialog";
 import SettingsPage from "./SettingsPage";
+import { SessionMemoire } from "./brouillonsMemoire";
 import type { Settings } from "../../lib/settings";
 import { t } from "../../lib/i18n";
 // CSS de la feuille de réglages (perf lot 2, tâche 6) : suit ce module dans
@@ -37,7 +38,7 @@ export function SettingsSheet(p: {
   // dans node_modules/@base-ui/react/dialog/{portal,popup}/*.js :
   // `shouldRender = mounted || keepMounted`, `mounted` ne repasse à `false`
   // qu'une fois la transition « ending » terminée).
-  return (
+  const feuille = (
     <Dialog
       open={p.open}
       onOpenChange={(next, eventDetails) => {
@@ -72,4 +73,5 @@ export function SettingsSheet(p: {
       </DialogContent>
     </Dialog>
   );
+  return <SessionMemoire>{feuille}</SessionMemoire>;
 }

@@ -16,7 +16,7 @@
 
 use crate::gist::Gist;
 use crate::trail::{self, Kind, Moment};
-use crate::{Docx, DocxError, Result, Seen, Stamp, err, read_stamped, revision_of, states, write_atomic_as};
+use crate::{Docx, DocxError, Result, Seen, Stamp, err, revision_of, states, write_atomic_as};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -420,11 +420,14 @@ pub fn undo(path: &Path, expected: &str, redo: bool) -> Result<Undone> {
     let lock = crate::lock_file(path)?;
     lock.lock()?;
     crate::refuse_if_open_in_word(path)?;
-    let (bytes, stamp) = read_stamped(path)?;
+    // Un client sans séance locale peut annuler pendant la frappe d'un
+    // autre panneau. Rattraper son journal avant de comparer la révision.
+    crate::session::settle(path)?;
+    let bytes = std::sync::Arc::new(std::fs::read(path)?);
     if revision_of(&bytes) != expected {
         return err(crate::CONFLICT);
     }
-    Ok(step_back(path, Seen { bytes: &bytes, rev: expected, stamp: &stamp }, redo)?.0)
+    Ok(step_back(path, Seen { bytes: &bytes, rev: expected }, redo)?.0)
 }
 
 /// [`undo`], sous le verrou du document et quand ce que le fichier contient
@@ -466,6 +469,8 @@ pub(crate) fn step_back(path: &Path, current: Seen, redo: bool) -> Result<(Undon
 /// contient est d'abord mis à l'abri : sa copie doit tenir seule.
 fn put_back(dir: &Path, path: &Path, current: Seen, rev: &str) -> Result<(Docx, Option<Stamp>)> {
     let docx = states::read(dir, rev).and_then(Docx::from_bytes).map_err(|e| DocxError(format!("{} : rien n'a été changé", e.0)))?;
+    // states::read a vérifié l'empreinte du paquet entier, figures incluses.
+    let _ = docx.digest.set(rev.to_owned());
     states::keep(dir, current.rev, current.bytes, Some((rev, docx.original_bytes())), true)?;
     let own = current.replace(path, docx.original_bytes())?;
     Ok((docx, own))

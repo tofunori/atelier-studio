@@ -4,10 +4,10 @@
 use crate::annots;
 use crate::biblio::Biblio;
 use crate::catalogue::{Catalogue, Notice, Piece};
-use crate::index::{avancement_nul, texte, Avancement, Index, Origine};
+use crate::index::{avancement_nul, taille_texte, texte, Avancement, Index, Origine};
 use crate::marques::Marques;
 use crate::mots::{chercher, citation, extrait, Morceaux, Requete, ECART};
-use crate::nettoie::nettoyer;
+use crate::nettoie::nettoyer_cache;
 use crate::parallele::pour_chacun;
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -170,8 +170,9 @@ pub fn meilleurs<'a>(cat: &'a Catalogue, index: &Index, requete: &Requete, limit
 /// Relit les PDF rendus, à plusieurs : c'est presque tout le temps d'une
 /// recherche.
 fn extraits(biblio: &Biblio, requete: &Requete, textes: &[(&Notice, &Piece, Origine)]) -> Vec<DansTexte> {
-    let lignes = pour_chacun(textes, 8, |(n, p, origine)| {
-        let propre = nettoyer(&texte(biblio, &p.cle, *origine)?);
+    const OCTETS_EN_VOL: u64 = 4 * 1024 * 1024;
+    let lire = |(n, p, origine): &(&Notice, &Piece, Origine)| {
+        let propre = nettoyer_cache(texte(biblio, &p.cle, *origine)?);
         let trouve = chercher(&propre, requete, Some(ECART));
         // Un PDF peut avoir changé depuis l'index : rien à montrer.
         let endroit = trouve.meilleur?;
@@ -183,6 +184,21 @@ fn extraits(biblio: &Biblio, requete: &Requete, textes: &[(&Notice, &Piece, Orig
             parts: extrait(&propre, &endroit),
             quote: citation(&propre, &endroit),
         })
-    });
-    lignes.into_iter().flatten().collect()
+    };
+    // Ces tailles sont indicatives, un fichier peut changer entre le stat
+    // et la lecture. Un gros PDF passe seul, sans tronquer son extrait.
+    let mut resultats = Vec::new();
+    let mut debut = 0;
+    let mut octets = 0u64;
+    for (i, (_, p, origine)) in textes.iter().enumerate() {
+        let taille = taille_texte(biblio, &p.cle, *origine).unwrap_or(OCTETS_EN_VOL);
+        if i > debut && octets.saturating_add(taille) > OCTETS_EN_VOL {
+            resultats.extend(pour_chacun(&textes[debut..i], 8, lire).into_iter().flatten());
+            debut = i;
+            octets = 0;
+        }
+        octets += taille;
+    }
+    resultats.extend(pour_chacun(&textes[debut..], 8, lire).into_iter().flatten());
+    resultats
 }

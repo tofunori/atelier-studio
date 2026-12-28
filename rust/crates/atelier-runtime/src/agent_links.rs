@@ -431,15 +431,6 @@ pub async fn handle_unlink_thread(state: &AppState, msg: &Value) -> Vec<String> 
             )];
         };
         let parent_id = link.parent_thread_id.clone();
-        // clear agentLink
-        let mut patch = serde_json::to_value(&t).unwrap_or(json!({}));
-        if let Some(obj) = patch.as_object_mut() {
-            obj.insert("id".into(), json!(thread_id));
-            obj.insert("agentLink".into(), Value::Null);
-        }
-        // upsert with null may leave field — remove via extra dance:
-        // normalize keeps Option::None if missing; set agentLink null then normalize
-        // Our normalize uses from_value which fails on null → None. Good if we set null.
         if let Err(e) = store.upsert(
             json!({
                 "id": thread_id,
@@ -448,23 +439,6 @@ pub async fn handle_unlink_thread(state: &AppState, msg: &Value) -> Vec<String> 
             true,
         ) {
             return vec![err(e)];
-        }
-        // Force clear if still present (serde null → None)
-        if store
-            .get(thread_id)
-            .and_then(|t| t.agent_link.as_ref())
-            .is_some()
-        {
-            // rewrite without field by full replace
-            if let Some(mut t2) = store.get(thread_id).cloned() {
-                t2.agent_link = None;
-                let _ = store.delete(thread_id);
-                let mut v = serde_json::to_value(&t2).unwrap();
-                if let Some(o) = v.as_object_mut() {
-                    o.remove("agentLink");
-                }
-                let _ = store.upsert(v, true);
-            }
         }
         (parent_id, thread_id.to_string())
     };
@@ -507,35 +481,13 @@ pub fn move_blocked_reason(store: &atelier_store::ThreadStore, id: &str) -> Opti
     }
 }
 
-/// On parent delete: detach children. On child delete: revoke mailbox.
-pub async fn on_delete_thread(state: &AppState, id: &str) {
-    let children: Vec<String> = {
-        let store = state.threads().lock().await;
-        store.children_of(id).into_iter().map(|t| t.id).collect()
-    };
+/// Revoke access only after the catalog has atomically detached the children.
+pub async fn on_delete_thread(state: &AppState, id: &str, children: &[String]) {
     let now = atelier_store::iso_now();
     if !children.is_empty() {
-        // parent deleted → detach children
-        {
-            let mut store = state.threads().lock().await;
-            for cid in &children {
-                let _ = store.upsert(json!({"id": cid, "agentLink": null}), true);
-                if let Some(mut t) = store.get(cid).cloned() {
-                    if t.agent_link.is_some() {
-                        t.agent_link = None;
-                        let mut v = serde_json::to_value(&t).unwrap();
-                        if let Some(o) = v.as_object_mut() {
-                            o.remove("agentLink");
-                        }
-                        let _ = store.delete(cid);
-                        let _ = store.upsert(v, true);
-                    }
-                }
-            }
-        }
         let mut caps = state.capabilities().lock().await;
         caps.revoke_thread(id);
-        for cid in &children {
+        for cid in children {
             caps.revoke_thread(cid);
             remove_claude_mcp_config(state.app_dir(), cid);
         }

@@ -44,7 +44,7 @@ export interface ReadingPlace {
 
 /** Ce qu'on tient en place : un bloc, la part déjà passée et sa hauteur dans la
  *  prose, qui ne dépend pas du défilement. */
-interface Mark {node: HTMLElement; part: number; at: number}
+interface Mark {node: HTMLElement; part: number; at: number; provisional?: boolean}
 
 /** Les mots qui suivent ce point dans un texte, retrouvés dans l'autre. Cinq
  *  d'affilée, trois à défaut : une commande, une citation ou une formule en
@@ -101,7 +101,9 @@ export function createReadingPlace({prose, pane, getEditor, blocks, attend}: Rea
     const list = blocks(), {top, bottom} = screen();
     if (!list.length || bottom <= top) return null;
     const {node} = list[rankAt((top + bottom) / 2)]!, start = boxOf(node).top;
-    return markOf(node, start >= top && start < bottom ? start : (top + bottom) / 2);
+    const point = markOf(node, start >= top && start < bottom ? start : (top + bottom) / 2);
+    if (isResting(node)) point.provisional = true;
+    return point;
   };
   /** WebKit défile par pixels entiers et coupe ce qui dépasse : on va au plus
    *  près. Écrire `scrollTop`, même à sa valeur, arrête un défilement doux. */
@@ -180,6 +182,16 @@ export function createReadingPlace({prose, pane, getEditor, blocks, attend}: Rea
     // le bord de la page, non.
     const rest = off - (pane.scrollTop - before);
     mark.at = Math.abs(rest) < 1 ? at - rest : at;
+    // Après un grand défilement, la première mesure portait sur une
+    // estimation. Fixer le repère visible dès le réveil, avant qu'une image
+    // ne déplace le texte de toute la fraction estimée de sa hauteur.
+    if (mark.provisional && !isResting(mark.node)) {
+      const visible = readingMark();
+      if (visible) {
+        visible.at -= at - mark.at; // garder la fraction de pixel à rattraper
+        mark = visible;
+      }
+    }
     if (moved) ours = pane.scrollTop;
     if (still) shown!.scroll = pane.scrollTop;
     return moved;

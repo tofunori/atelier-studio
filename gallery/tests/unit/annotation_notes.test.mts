@@ -76,6 +76,34 @@ test("anchorPdfQuote : sans correspondance, la ligne SyncTeX ; homonyme trop loi
   assert.equal(notes.anchorPdfQuote(source, "introuvable dans la source", null), null);
 });
 
+test("l’index des extraits est commun aux notes du même texte et se libère avec le lecteur", () => {
+  const text = "Première partie\nSeconde partie";
+  const first = notes.foldSource(text);
+  assert.equal(notes.anchorPdfQuote(text, "Seconde", 1)?.from.line, 1);
+  assert.equal(notes.foldSource(text), first);
+  notes.clearSourceIndex();
+  notes.clearSourceIndex();
+  const reopened = notes.foldSource(text);
+  assert.notEqual(reopened, first);
+  assert.deepEqual(reopened, first);
+});
+
+test("l’ancrage préserve les colonnes UTF-16, les lignes vides, CRLF et la dernière ligne", () => {
+  const text = "  🌐 Glace\r\n\n  Arctique\n";
+  assert.deepEqual(notes.anchorPdfQuote(text, "glace arctique", 0), {
+    match: "exact", from: {line: 0, ch: 5}, to: {line: 2, ch: 10}, text: "Glace\r\n\n  Arctique",
+  });
+  for (const [line, value] of text.split("\n").entries()) {
+    const trimmed = value.trimStart();
+    assert.deepEqual(notes.anchorPdfQuote(text, "sans correspondance", line), {
+      match: "line", from: {line, ch: value.length - trimmed.length}, to: {line, ch: value.length}, text: trimmed,
+    });
+  }
+  assert.equal(notes.anchorPdfQuote(text, "absent", -1), null);
+  assert.equal(notes.anchorPdfQuote(text, "absent", 4), null);
+  assert.equal(notes.anchorPdfQuote(text.trimEnd(), "Arctique", 2)?.to.ch, 10);
+});
+
 test("pageTextItems et locateOnPage dessinent une note .tex sur la page", () => {
   const page = {width: 600, height: 800};
   const items = notes.pageTextItems([

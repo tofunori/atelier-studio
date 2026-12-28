@@ -4,8 +4,31 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import vm from "node:vm";
+import {pairUp} from "../../src/studio/core/text_diff.ts";
 
 type Change = {fromA: number; toA: number; fromB: number; toB: number};
+
+test("les correspondances suivent la sous-suite commune, même avec des mots répétés aux deux bouts", () => {
+  // Matrice de référence pour toutes les suites de zéro à quatre mots parmi « gel » et « eau ».
+  const samples: string[][] = [[]];
+  for (let n = 1; n <= 4; n++) {
+    for (let k = 0; k < 2 ** n; k++) samples.push(Array.from({length: n}, (_, i) => (k & (1 << i)) ? "gel" : "eau"));
+  }
+  for (const a of samples) for (const b of samples) {
+    const rows = Array.from({length: a.length + 1}, () => Array<number>(b.length + 1).fill(0));
+    a.forEach((word, i) => b.forEach((other, j) => {
+      rows[i + 1]![j + 1] = word === other ? rows[i]![j]! + 1 : Math.max(rows[i + 1]![j]!, rows[i]![j + 1]!);
+    }));
+    const common = rows[a.length]![b.length]!;
+    for (const threshold of [.3, .4, .6, 1]) {
+      const paired = a.join(" ") === b.join(" ") || (common > 0 && 2 * common >= threshold * (a.length + b.length));
+      assert.equal(pairUp([a.join(" ")], [b.join(" ")], threshold).length, Number(paired));
+    }
+  }
+  const words = Array.from({length: 80}, (_, i) => "mot" + i), a = words.join(" "), b = words.reverse().join(" ");
+  assert.deepEqual(pairUp([a], [b], .8), []);
+  assert.deepEqual(pairUp([a], [b + " fin"], .8), [[0, 0]]);
+});
 const bundle = await readFile(new URL("../../assets/studio_core.bundle.js", import.meta.url), "utf8");
 const context = vm.createContext({console});
 vm.runInContext(bundle, context);

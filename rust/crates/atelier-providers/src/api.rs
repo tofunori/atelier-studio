@@ -1,7 +1,8 @@
 //! OpenAI-compatible chat providers from `api_providers.json` (plan 033 Porte 8).
 
 use crate::acp_map::TurnEmitter;
-use crate::sse::data_lines;
+mod history;
+use crate::sse::JsonEvents;
 use crate::traits::{Provider, ProviderCaps, SendRequest, SendResult};
 use crate::turn_idle;
 use async_trait::async_trait;
@@ -219,8 +220,7 @@ fn motif_du_refus(corps: &Value) -> Option<String> {
 /// Completions) ou Anthropic (Messages).
 #[derive(Default)]
 struct Reponse {
-    /// Octets d'une ligne pas encore complète.
-    reste: Vec<u8>,
+    flux: JsonEvents,
     texte: String,
     contexte: u64,
     sortie: u64,
@@ -233,17 +233,18 @@ struct Reponse {
 impl Reponse {
     /// Un paquet du réseau ; rend ce qui s'affiche.
     fn recevoir(&mut self, paquet: &[u8]) -> Vec<Value> {
-        data_lines(&mut self.reste, paquet).iter().flat_map(|donnee| self.lire(donnee)).collect()
+        let mut events = Vec::new();
+        for packet in self.flux.receive(paquet) {
+            match packet {
+                Ok(Some(ev)) => events.extend(self.lire(ev)),
+                Ok(None) => { self.arret.get_or_insert_with(|| "stop".into()); }
+                Err(()) => { self.erreur.get_or_insert_with(|| "données SSE illisibles".into()); }
+            }
+        }
+        events
     }
 
-    fn lire(&mut self, donnee: &str) -> Vec<Value> {
-        if donnee == "[DONE]" {
-            self.arret.get_or_insert_with(|| "stop".into());
-            return Vec::new();
-        }
-        let Ok(ev) = serde_json::from_str::<Value>(donnee) else {
-            return Vec::new();
-        };
+    fn lire(&mut self, ev: Value) -> Vec<Value> {
         for usage in [&ev["usage"], &ev["message"]["usage"]] {
             let lu = |cle: &str| usage[cle].as_u64();
             let contexte = lu("prompt_tokens").unwrap_or_else(|| {
@@ -315,7 +316,10 @@ fn a_envoyer(historique: &[Value]) -> Vec<Value> {
         }
         match messages.last_mut() {
             Some(dernier) if dernier["role"] == role => {
-                dernier["content"] = json!(format!("{}\n\n{texte}", dernier["content"].as_str().unwrap_or("")));
+                if let Value::String(current) = &mut dernier["content"] {
+                    current.push_str("\n\n");
+                    current.push_str(texte);
+                }
             }
             _ => messages.push(json!({"role": role, "content": texte})),
         }
@@ -375,32 +379,6 @@ impl ApiChatProvider {
 
     fn history_path(&self, session_id: &str) -> PathBuf {
         self.sessions_dir.join(format!("{session_id}.jsonl"))
-    }
-
-    /// `None` : aucun fichier pour cette conversation.
-    fn load_history(&self, session_id: &str) -> Option<Vec<Value>> {
-        let texte = std::fs::read_to_string(self.history_path(session_id)).ok()?;
-        Some(texte.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
-    }
-
-    /// Ajoute un message ; rend la taille d'avant, pour pouvoir le retirer.
-    fn append_history(&self, session_id: &str, message: &Value) -> Option<u64> {
-        use std::io::Write;
-        std::fs::create_dir_all(&self.sessions_dir).ok()?;
-        let mut fichier = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.history_path(session_id))
-            .ok()?;
-        let avant = fichier.metadata().ok()?.len();
-        writeln!(fichier, "{message}").ok()?;
-        Some(avant)
-    }
-
-    fn retirer_apres(&self, session_id: &str, taille: Option<u64>) {
-        let Some(taille) = taille else { return };
-        let fichier = std::fs::OpenOptions::new().write(true).open(self.history_path(session_id));
-        let _ = fichier.and_then(|fichier| fichier.set_len(taille));
     }
 
     fn requete(
@@ -514,16 +492,21 @@ impl ApiChatProvider {
 
         let reprise = req.session_id.clone().filter(|sid| !sid.is_empty());
         let sid = reprise.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut historique = match self.load_history(&sid) {
-            Some(historique) => historique,
-            None if reprise.is_some() => return SendResult::session_gone(sid),
-            None => Vec::new(),
-        };
-        // Le message est gardé avant l'envoi : un tour échoué ou coupé net
-        // laisse au modèle la question que l'utilisateur voit dans le fil.
+        // A transport budget is measured in serialized bytes, independently
+        // of the tokenizer or the provider's own context window. Never silently
+        // discard earlier messages to make a request fit.
+        let budget = std::env::var("ATELIER_API_CONTEXT_BYTES").ok()
+            .and_then(|value| value.parse().ok()).filter(|n| *n > 0).unwrap_or(1024 * 1024);
         let message = json!({"role":"user","content": req.prompt});
-        let avant = self.append_history(&sid, &message);
-        historique.push(message);
+        let mut prepared = match self.prepare_history(&sid, reprise.is_some(), message, budget) {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => return SendResult::session_gone(sid),
+            Err(e) => return echec(reprise, format!("Historique API indisponible : {e}")),
+        };
+        if prepared.recovered {
+            (req.on_event)(json!({"kind":"tool","name":"__notice","tone":"warning",
+                "detail":"Dernière ligne incomplète de l’historique API écartée. Une copie de l’original a été conservée."}));
+        }
         if let Err(erreur) = req.lier_session(&sid).await {
             return echec(Some(sid), erreur);
         }
@@ -533,7 +516,8 @@ impl ApiChatProvider {
             .clone()
             .filter(|modele| !modele.is_empty())
             .unwrap_or_else(|| self.default_model());
-        let requete = self.requete(&client, cle.as_deref(), &modele, &a_envoyer(&historique));
+        let requete = self.requete(&client, cle.as_deref(), &modele, &prepared.messages);
+        prepared.messages.clear();
         let mut emetteur = TurnEmitter::new(req.on_event.clone());
         let mut reponse = Reponse::default();
         let coupure = {
@@ -549,8 +533,13 @@ impl ApiChatProvider {
                         emetteur.emit(ev);
                     }
                 }
+                // Complete the final physical line, without inventing a blank
+                // event separator. An unfinished object at EOF is a disconnect.
                 for ev in reponse.recevoir(b"\n") {
                     emetteur.emit(ev);
+                }
+                if reponse.flux.unfinished() {
+                    reponse.arret = None;
                 }
                 Ok::<(), Refus>(())
             };
@@ -563,10 +552,17 @@ impl ApiChatProvider {
 
         if coupure.as_ref().is_some_and(|fin| matches!(fin, Err(refus) if refus.message_refuse)) {
             // Gardé, il ferait échouer tous les messages suivants.
-            self.retirer_apres(&sid, avant);
-        }
-        if !reponse.texte.is_empty() {
-            self.append_history(&sid, &json!({"role":"assistant","content": reponse.texte}));
+            if let Err(e) = self.finish_history(&sid, &prepared, None) {
+                return echec(Some(sid), format!("Impossible de retirer le message refusé : {e}"));
+            }
+        } else if !reponse.texte.is_empty() {
+            let reply = json!({"role":"assistant","content": reponse.texte});
+            if let Err(e) = self.finish_history(&sid, &prepared, Some(reply)) {
+                // Materialize the text in the Atelier journal even when
+                // the provider's independent JSONL could not be committed.
+                emetteur.flush_unfinished();
+                return echec(Some(sid), format!("Réponse non enregistrée dans l’historique API : {e}"));
+            }
         }
         let usage = json!({
             "context": reponse.contexte,
@@ -581,6 +577,9 @@ impl ApiChatProvider {
         // Un serveur qui raccroche mal après la fin du message n'est pas un échec.
         let motif = match (reponse.erreur.take(), reponse.arret.is_some(), fin) {
             (Some(motif), _, _) => Some(format!("{} : {motif}", self.cfg.label)),
+            (None, true, _) if reponse.texte.trim().is_empty() => {
+                Some(format!("{} a terminé sans fournir de réponse.", self.cfg.label))
+            }
             (None, true, _) => None,
             (None, false, Err(refus)) => Some(refus.message),
             (None, false, Ok(())) => {
@@ -827,6 +826,135 @@ mod tests {
         }
 
         fn demande(&self, n: usize) -> Value { self.demandes.lock().unwrap()[n]["messages"].clone() }
+    }
+
+    #[test]
+    fn multiline_json_survives_crlf_utf8_and_missing_event_separators() {
+        for flux in [
+            "data: {\"choices\":[\r\ndata: {\"delta\":{\"content\":\"été\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"été\"}}]}\ndata: [DONE]\n",
+        ] {
+            for split in 0..=flux.len() {
+                let mut result = Reponse::default();
+                result.recevoir(&flux.as_bytes()[..split]);
+                result.recevoir(&flux.as_bytes()[split..]);
+                assert_eq!(result.texte, "été");
+                assert_eq!(result.arret.as_deref(), Some("stop"));
+                assert_eq!(result.erreur, None);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_sse_is_not_a_success_even_if_done_is_present() {
+        let banc = Banc::new(vec![ok("data: {\"choices\":\n\ndata: [DONE]\n\n")]).await;
+        let (result, events) = banc.envoyer("Question", None).await;
+        assert!(!result.ok);
+        assert_eq!(events.last().unwrap()["kind"], "error");
+    }
+
+    #[tokio::test]
+    async fn done_alone_does_not_confirm_an_empty_answer() {
+        let banc = Banc::new(vec![ok("data: [DONE]\n\n")]).await;
+        let (result, _) = banc.envoyer("Question", None).await;
+        assert!(!result.ok);
+        assert!(result.error.unwrap().contains("sans fournir de réponse"));
+    }
+
+    #[tokio::test]
+    async fn every_truncated_suffix_keeps_the_next_turn_and_the_original_bytes() {
+        let banc = Banc::new(vec![]).await;
+        let api = &banc.provider;
+        std::fs::create_dir_all(&api.sessions_dir).unwrap();
+        let first = json!({"role":"user","content":"avant"});
+        let last = json!({"role":"assistant","content":"réponse été"});
+        let next = json!({"role":"user","content":"ensuite"});
+        let reply = json!({"role":"assistant","content":"après"});
+        let tail = serde_json::to_vec(&last).unwrap();
+        let path = api.history_path("test");
+        for cut in 0..=tail.len() {
+            let original = [format!("{first}\n").as_bytes(), &tail[..cut]].concat();
+            std::fs::write(&path, &original).unwrap();
+            let prepared = api.prepare_history("test", true, next.clone(), 1000).unwrap().unwrap();
+            assert_eq!(prepared.recovered, cut > 0 && cut < tail.len(), "cut={cut}");
+            if prepared.recovered {
+                assert!(std::fs::read_dir(&api.sessions_dir).unwrap().flatten()
+                    .any(|file| file.path() != path && std::fs::read(file.path()).unwrap() == original));
+            }
+            api.finish_history("test", &prepared, Some(reply.clone())).unwrap();
+            let got: Vec<Value> = std::fs::read_to_string(&path).unwrap().lines()
+                .map(|line| serde_json::from_str(line).unwrap()).collect();
+            let mut expected = vec![first.clone()];
+            if cut == tail.len() { expected.push(last.clone()); }
+            expected.extend([next.clone(), reply.clone()]);
+            assert_eq!(got, expected, "cut={cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_history_failure_blocks_network_and_never_repairs_interior_corruption() {
+        let banc = Banc::new(vec![]).await;
+        let api = &banc.provider;
+        std::fs::create_dir_all(&api.sessions_dir).unwrap();
+        let path = api.history_path("test");
+        let corrupt = b"{broken\n{\"role\":\"user\",\"content\":\"next\"}\n";
+        std::fs::write(&path, corrupt).unwrap();
+        let (result, _) = banc.envoyer("question", Some("test".into())).await;
+        assert!(!result.ok);
+        assert!(result.error.unwrap().contains("historique API illisible"));
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+        assert!(banc.demandes.lock().unwrap().is_empty());
+        let question = json!({"role":"user","content":"abcdef"});
+        assert!(api.prepare_history("new", false, question.clone(), 4).is_err());
+        assert!(std::fs::read(api.history_path("new")).unwrap().is_empty());
+        let prepared = api.prepare_history("new", true, question.clone(), 200).unwrap().unwrap();
+        let _ = api.prepare_history("new", true, question, 200).unwrap().unwrap();
+        assert!(api.finish_history("new", &prepared, None).is_err());
+        assert_eq!(std::fs::read_to_string(api.history_path("new")).unwrap().lines().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn refus_ou_reponse_ne_touche_pas_un_autre_tour_de_meme_taille() {
+        let banc = Banc::new(vec![]).await;
+        let api = &banc.provider;
+        let question = json!({"role":"user","content":"hier"});
+        let prepared = api.prepare_history("same", false, question, 200).unwrap().unwrap();
+        let path = api.history_path("same");
+        let external = std::fs::read_to_string(&path).unwrap().replace("hier", "soir");
+        std::fs::write(&path, &external).unwrap();
+        for reply in [None, Some(json!({"role":"assistant","content":"ok"}))] {
+            assert!(api.finish_history("same", &prepared, reply).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        }
+        let incomplete = format!("{external}{{\"role\":");
+        std::fs::write(&path, &incomplete).unwrap();
+        assert!(api.prepare_history("same", true, json!({"role":"user","content":"x"}), 2).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), incomplete);
+    }
+
+    #[tokio::test]
+    async fn la_reponse_reste_dans_le_fil_si_le_fichier_api_change() {
+        let banc = Banc::new(vec![ok(OPENAI)]).await;
+        let path = banc.provider.history_path("concurrent");
+        std::fs::create_dir_all(&banc.provider.sessions_dir).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let output = events.clone();
+        let result = banc.provider.send(SendRequest {
+            thread_id: "fil".into(), turn_id: "tour".into(), prompt: "question".into(),
+            session_id: Some("concurrent".into()),
+            on_event: Arc::new(move |event| {
+                if event["kind"] == "delta" {
+                    std::fs::write(&path, b"changed").unwrap();
+                }
+                output.lock().unwrap().push(event);
+            }),
+            ..Default::default()
+        }).await;
+        assert!(!result.ok);
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|event| event["kind"] == "text" && event["text"].as_str().is_some_and(|s| !s.is_empty())));
+        assert_eq!(events.last().unwrap()["kind"], "error");
     }
 
     #[tokio::test]

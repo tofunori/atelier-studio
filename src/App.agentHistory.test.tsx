@@ -1,9 +1,9 @@
 // Fuite WKWebView 2026-08-31 : un sous-agent figé « working » faisait tourner
 // le polling getAgentHistory (2,5 s) pour toujours, et chaque réponse
 // rematérialisait + double-sérialisait le transcript enfant COMPLET
-// (~35 Mo/min au repos, banc bench_realapp). Ces tests figent les deux
-// correctifs : (1) l'intervalle exige un tour parent vivant ; (2) un
-// transcript inchangé (empreinte nb:seq:eventId) n'est pas rematérialisé.
+// (~35 Mo/min au repos, banc bench_realapp). Le rappel exige un tour parent
+// vivant et une fenêtre visible. Une révision identique peut maintenant être
+// confirmée sans retransmettre ni rematérialiser le texte.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, within } from "@testing-library/react";
 
@@ -13,6 +13,7 @@ const dialogMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => false,
   invoke: vi.fn(async (cmd: string) => {
     if (cmd === "sidecar_port") return { port: 4242, token: "tok-fixture" };
     if (cmd === "start_atelier") return "http://127.0.0.1:18790/";
@@ -84,6 +85,11 @@ async function push(sock: FakeWS, msg: unknown) {
 
 function sentOfType(sock: FakeWS, type: string) {
   return sock.sent.map((s) => JSON.parse(s)).filter((m) => m.type === type);
+}
+
+function latestAgentRead(sock: FakeWS) {
+  const reads = sentOfType(sock, "getAgentHistory");
+  return reads[reads.length - 1];
 }
 
 async function openAgentPane(sock: FakeWS) {
@@ -181,6 +187,113 @@ describe("polling getAgentHistory", () => {
     expect(harnessSpies.materialize.mock.calls.length).toBe(first + 1);
   });
 
+  it("ne redemande que les changements et conserve la dernière réponse malgré une lecture tardive", async () => {
+    const { sock } = await mountApp();
+    await openAgentPane(sock);
+    const lecture = () => latestAgentRead(sock);
+    expect(lecture().known).toBeUndefined();
+    const message = { type: "agentHistory", parentThreadId: THREAD_A.id, agentThreadId: AGENT_ID };
+    const transcript = () => document.querySelector('[data-testid="agent-transcript"]');
+    await push(sock, { ...message, requestId: lecture().requestId, revision: "a", events: [{ kind: "text", text: "En attente" }] });
+    const count = harnessSpies.materialize.mock.calls.length;
+    const poll = async () => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      return lecture();
+    };
+    const same = await poll();
+    expect(same.known).toBe("a");
+    await push(sock, { ...message, requestId: same.requestId, revision: "a", unchanged: true });
+    expect(harnessSpies.materialize.mock.calls).toHaveLength(count);
+    expect(transcript()).toHaveTextContent("En attente");
+
+    const slow = await poll();
+    await push(sock, { type: "event", threadId: THREAD_A.id, event: events.done() });
+    const final = lecture();
+    expect(final.requestId).toBeTruthy();
+    expect(final.requestId).not.toBe(slow.requestId);
+    expect(final.known).toBeUndefined();
+    await push(sock, { ...message, requestId: final.requestId, revision: "c", events: [{ kind: "text", text: "Dernière version" }] });
+    await push(sock, { ...message, requestId: slow.requestId, revision: "b", events: [{ kind: "text", text: "Brouillon" }] });
+    expect(transcript()).toHaveTextContent("Dernière version");
+    expect(transcript()).not.toHaveTextContent("Brouillon");
+  });
+
+  it("garde le rapport ouvert au repos puis le recharge après fermeture et éviction", async () => {
+    const { sock } = await mountApp();
+    await openAgentPane(sock);
+    const view = () => document.querySelector('[data-testid="subagent-view"]');
+    const reads = () => sentOfType(sock, "getAgentHistory");
+    const report = {
+      type: "agentHistory", parentThreadId: THREAD_A.id, agentThreadId: AGENT_ID,
+      revision: "rapport", events: [
+        { kind: "text", text: "Rapport conservé" },
+        { kind: "done", ok: true, result: "Rapport conservé", ts: Date.now() + 1 },
+      ],
+    };
+    await push(sock, report);
+    await push(sock, { type: "event", threadId: THREAD_A.id, event: events.done() });
+    const atRest = reads().length;
+    expect(view()).toHaveTextContent("Rapport conservé");
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(view()).toHaveTextContent("Rapport conservé");
+    expect(reads()).toHaveLength(atRest);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(view()).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(reads()).toHaveLength(atRest);
+    if (!document.querySelector(".agent-row")) {
+      await act(async () => { document.querySelector<HTMLElement>(".agent-activity-group button")!.click(); });
+    }
+    await act(async () => { document.querySelector<HTMLElement>(".agent-row")!.click(); });
+    expect(reads()).toHaveLength(atRest + 1);
+    expect(latestAgentRead(sock)).not.toHaveProperty("known");
+    await push(sock, report);
+    expect(view()).toHaveTextContent("Rapport conservé");
+  });
+
+  it("relance le rapport après saturation même une fois le tour terminé", async () => {
+    const { sock } = await mountApp();
+    await openAgentPane(sock);
+    const reads = () => sentOfType(sock, "getAgentHistory");
+    await push(sock, { type: "event", threadId: THREAD_A.id, event: events.done() });
+    const count = reads().length;
+    await push(sock, { type: "error", requestType: "getAgentHistory", code: "REQUEST_BUSY",
+      requestId: latestAgentRead(sock).requestId, message: "Lecture occupée" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(reads()).toHaveLength(count + 1);
+    const retry = latestAgentRead(sock);
+    expect(retry).not.toHaveProperty("known");
+    await push(sock, { type: "agentHistory", parentThreadId: THREAD_A.id, agentThreadId: AGENT_ID,
+      requestId: retry.requestId, revision: "final", events: [{ kind: "text", text: "Réponse complète" }] });
+    expect(document.querySelector('[data-testid="agent-transcript"]')).toHaveTextContent("Réponse complète");
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reads()).toHaveLength(count + 1);
+  });
+
+  it("retire l'erreur persistante lorsque ce même rapport revient", async () => {
+    const { sock } = await mountApp();
+    await openAgentPane(sock);
+    await push(sock, { type: "event", threadId: THREAD_A.id, event: events.done() });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    const error = async () => push(sock, {
+      type: "error", requestType: "getAgentHistory", code: "HISTORY_UNAVAILABLE",
+      requestId: latestAgentRead(sock).requestId, threadId: THREAD_A.id, agentThreadId: AGENT_ID,
+      message: "Rapport momentanément indisponible",
+    });
+    for (const delay of [250, 750, 1500]) {
+      await error();
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+      expect(document.body).not.toHaveTextContent("Rapport momentanément indisponible");
+    }
+    await error();
+    expect(document.body).toHaveTextContent("Rapport momentanément indisponible");
+    const recovered = { type: "agentHistory", parentThreadId: THREAD_A.id, revision: "fin", events: [] };
+    await push(sock, { ...recovered, agentThreadId: "autre" });
+    expect(document.body).toHaveTextContent("Rapport momentanément indisponible");
+    await push(sock, { ...recovered, agentThreadId: AGENT_ID });
+    expect(document.body).not.toHaveTextContent("Rapport momentanément indisponible");
+  });
+
   it("actualise le badge depuis la fin attestée du transcript enfant", async () => {
     const { sock } = await mountApp();
     await openAgentPane(sock);
@@ -199,7 +312,7 @@ describe("polling getAgentHistory", () => {
     const { sock } = await mountApp();
     await openAgentPane(sock);
     const afterOpen = sentOfType(sock, "getAgentHistory").length;
-    expect(afterOpen).toBeGreaterThan(0);
+    expect(afterOpen).toBe(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5100);
       await flushMicrotasks(4);

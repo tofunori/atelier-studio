@@ -19,7 +19,7 @@ const DRAWN: Record<string, number> = {
   "chat/ComposerControls.tsx": 1, // anneau de contexte
   "chat/KbPickerPanel.tsx": 1, // marque Zotero
   "chat/md.tsx": 1, // étincelle
-  "chat/toolPresentation.tsx": 1, // anneau d'exécution
+  "chat/toolGlyphs.tsx": 1, // anneau d'exécution
   "chat/turns.tsx": 1, // étincelle du tour
   "compute/RunMark.tsx": 1, // anneau d'avancement d'un calcul
   "git/commitGraph.tsx": 1, // graphe des commits

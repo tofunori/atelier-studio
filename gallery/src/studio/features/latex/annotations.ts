@@ -1,6 +1,7 @@
 import {createNoteEditor, pdfAnnotationColors} from "../annotation_ui";
 import {
-  anchorPdfQuote, columnItemHtml, isPdfNote, noteColorName, pdfNoteId, pdfNoteText, reviewRequestKey,
+  anchorPdfQuote, annotationStamp, clearSourceIndex, columnItemHtml, hasAnnotationId, hasTexAnchor, isPdfNote,
+  noteColorName, pdfNoteId, pdfNoteText, reviewRequestKey,
   type ColumnNote, type StoredPdfAnnotation,
 } from "../annotation_notes";
 import {
@@ -66,8 +67,9 @@ export interface LatexAnnotation {
 /** Notes du PDF compilé : où les lire, et la ligne source d'un point. */
 export interface LatexPdfNotesSource {
   /** Clé du PDF compilé dans le store des annotations (chemin relatif à la
-   *  racine du projet), `null` hors projet ou sans PDF. */
-  pdfRel(): Promise<string | null>;
+   *  racine du projet), `null` hors projet ou sans PDF. Une racine
+   *  momentanément indisponible (`undefined`) sera redemandée. */
+  pdfRel(): Promise<string | null | undefined>;
   /** Ligne source (base 1) d'un point de la page, en fractions de page. */
   sourceLine(page: number, x: number, y: number): Promise<number | null>;
   /** Page (et hauteur, en points) d'une ligne source (base 1). */
@@ -121,6 +123,8 @@ export interface LatexAnnotationsOptions {
   compile?(): Promise<boolean>;
   /** Notes du PDF compilé, mêlées à celles du .tex (variante B, 2026-11-09). */
   pdfNotes?: LatexPdfNotesSource;
+  /** Arrête les veilles et lectures de l'affichage, jamais les écritures. */
+  readSignal?: AbortSignal;
   /** Prévenu quand la liste ou la numérotation change : la couche du PDF
    *  de la vue scindée se redessine. */
   onNotesChanged?(): void;
@@ -209,6 +213,8 @@ export function createLatexAnnotationsController(
 ): LatexAnnotationsController {
   const doc = options.document || document;
   const win = options.window || window;
+  const {readSignal} = options;
+  const read = (url: string) => readSignal ? win.fetch(url, {signal: readSignal}) : win.fetch(url);
   // La boîte commune : Entrée, Échap ou un clic à côté gardent la note (elle
   // attend la prochaine ronde) ; la bulle la joint à la boîte du chat.
   const noteUI = createNoteEditor(options.popover, {
@@ -273,7 +279,7 @@ export function createLatexAnnotationsController(
       try {
         const response=await win.fetch("/pdfannot",{method:"POST",headers:{"Content-Type":"application/json"},body});
         const result=await response.json();
-        if(!response.ok || result.error) throw new Error("save failed");
+        if (!response.ok || result?.ok !== true || result.error) throw new Error("save failed");
         sent.forEach((annotation) => knownIds.add(String(annotation.id)));
       } catch {noteUI.status.textContent="Enregistrement impossible. Ta note reste disponible.";return false;}
       return syncPdfSide();
@@ -358,7 +364,8 @@ export function createLatexAnnotationsController(
   const clearMark = (id: string): void => {
     try { marks[id]?.clear(); } catch { /* already cleared */ }
     delete marks[id];
-    badges[id]?.clear();delete badges[id];
+    try { badges[id]?.clear(); } catch { /* éditeur déjà fermé */ }
+    delete badges[id];
     const framed = frames[id];
     if (framed) {
       setReplyAside(id, framed.block);
@@ -711,9 +718,14 @@ export function createLatexAnnotationsController(
     if (answered) void rereadReview();
   }
   /** Notes et rondes relues ensemble : le serveur vient d'y écrire. */
-  async function reloadReview(): Promise<void> {
-    await loadReviewStatus();
-    await refreshFromStore();
+  let reviewRead = 0, checkingTex = false;
+  async function reloadReview(stamp: number | null = null): Promise<void> {
+    const request = ++reviewRead;
+    checkingTex = true;
+    try {
+      await loadReviewStatus();
+      if (request === reviewRead) await refreshFromStore(request, stamp);
+    } finally { if (request === reviewRead) checkingTex = false; }
   }
   /** Ouvre la bulle d'un commentaire du relecteur (un seul à la fois). */
   function activateReviewer(id: string | null): void {
@@ -983,12 +995,14 @@ export function createLatexAnnotationsController(
     })();
   });
   const reviewStatusUrl = (): string => `/review/status?path=${encodeURIComponent(options.path)}`;
+  let statusRead = 0;
   async function loadReviewStatus(): Promise<void> {
+    const request = ++statusRead;
     try {
-      const response = await win.fetch(reviewStatusUrl());
+      const response = await read(reviewStatusUrl());
       if (!response.ok) return;
       const payload = await response.json() as ReviewStatus & {ok?: boolean};
-      if (!Array.isArray(payload.notes)) return;
+      if (request !== statusRead || !Array.isArray(payload.notes)) return;
       reviewStatus = payload;
       reviewRound = latestRound(payload.rounds);
     } catch { return; /* l'avancement n'est qu'un résumé */ }
@@ -1000,7 +1014,7 @@ export function createLatexAnnotationsController(
   }
   // ---- Le bouton de l'aller-retour (reviewer_step.ts) ---------------------
   const step = createReviewerStep({
-    path: options.path, document: doc, window: win, walk, status: () => reviewStatus,
+    path: options.path, document: doc, window: win, readSignal, walk, status: () => reviewStatus,
     saveSource: async () => await options.saveSource?.() ?? true,
     compile: async () => await options.compile?.() ?? false,
     openFile: (path, line) => {
@@ -1041,7 +1055,7 @@ export function createLatexAnnotationsController(
 
   const loadHistory = async (): Promise<void> => {
     try {
-      const response = await win.fetch(`/pdfannot?rel=${encodeURIComponent(roundsRel)}`);
+      const response = await read(`/pdfannot?rel=${encodeURIComponent(roundsRel)}`);
       if (!response.ok) return;
       const payload = await response.json() as {annots?: RoundRecord[]};
       if (!Array.isArray(payload.annots)) return;
@@ -1060,7 +1074,7 @@ export function createLatexAnnotationsController(
 
   const post = (text: string): void => options.postToHost({type: "atelier-add-to-chat", direct: true, text});
   const poll = (): void => {
-    if (pollTimer !== null) return;
+    if (readSignal?.aborted || pollTimer !== null) return;
     pollTimer = win.setInterval(() => { void fetchReplies(); }, 2000);
     void fetchReplies();
   };
@@ -1070,10 +1084,11 @@ export function createLatexAnnotationsController(
     if (!round || !ownNotes().some(a => a.rstate === "busy")) { stopPolling(); return; }
     let stored: StoredRevisions | null = null;
     try {
-      const response = await win.fetch(`/texrevisions?path=${encodeURIComponent(options.path)}`);
+      const response = await read(`/texrevisions?path=${encodeURIComponent(options.path)}`);
       if (!response.ok) return;
       stored = ((await response.json()) as {revisions?: StoredRevisions}).revisions || null;
     } catch { return; }
+    if (readSignal?.aborted) return;
     const fresh = freshReplies(stored, round.id, id => all.find(a => a.id === id)?.reply?.seq || 0);
     const answered: LatexAnnotation[] = [];
     for (const {id, reply} of fresh) {
@@ -1212,70 +1227,115 @@ export function createLatexAnnotationsController(
   // texte, et mêlées aux notes du .tex. Leur état de ronde vit dans
   // `tex-pdfnotes:<chemin>` ; leur texte et leur teinte restent ceux du PDF.
   const pdfStateRel = `tex-pdfnotes:${options.path}`;
-  let pdfRel: string | null = null;
+  let pdfRel: string | null | undefined;
   let pdfRaw: StoredPdfAnnotation[] = [];
-  let pdfStamp = 0;
-  let pdfLoading: Promise<void> | null = null;
-  const pdfLines = new Map<string, number | null>();
+  let pdfStamp: number | null = null;
+  let pdfRead = 0;
+  let pdfLoading = false, reviewOnOpen = true;
+  let pdfLines = new Map<string, number | null>();
   const pdfStateKnown = new Set<string>();
   let pdfStates: Record<string, Pick<LatexAnnotation, "round" | "rstate" | "reply">> = {};
   let pdfStatesLoaded = false;
   /** Notes du PDF présentes ici, et ce qu'on en a écrit en dernier. */
-  const pdfPresent = new Map<string, {id: string; rel: string; comment: string; color: string}>();
+  type PdfVersion = {id: string; rel: string; comment: string; color: string; raw: StoredPdfAnnotation};
+  const pdfPresent = new Map<string, PdfVersion>();
+  const drafting = (local: LatexAnnotation): boolean => current === local && textarea.value.trim() !== local.comment;
+  // Chaque champ garde sa propre dernière valeur commune. Une teinte en
+  // attente n'empêche pas de recevoir le texte distant, et réciproquement.
+  const mergePdfFields = (local: LatexAnnotation, ref: PdfVersion, comment: string, color: string): boolean => {
+    const prior = local.comment, localColor = noteColorName(local.color);
+    if (local.comment === comment || (local.comment === ref.comment && !drafting(local))) {
+      if (current === local && local.comment !== comment) textarea.value = comment;
+      local.comment = ref.comment = comment;
+    }
+    if (localColor === ref.color || localColor === color) local.color = ref.color = color;
+    return local.comment !== prior || local.color !== localColor;
+  };
   /** Page et hauteur SyncTeX des notes du .tex (colonne, couche du PDF). */
   const pages = new Map<string, number>();
   const texViews = new Map<string, {line: number; page: number; y: number} | null>();
   const pdfColor = (name: string): string =>
     (pdfAnnotationColors.find(color => color.name === (name === "purple" ? "violet" : name)) || pdfAnnotationColors[0]!).value;
-  const fetchJson = async <T,>(url: string): Promise<T | null> => {
+  const fetchJson = async <T,>(url: string, forSave = false): Promise<T | null> => {
     try {
-      const response = await win.fetch(url);
+      const response = await (forSave ? win.fetch(url) : read(url));
       return response.ok ? await response.json() as T : null;
     } catch { return null; }
   };
-  const postStore = async (body: Record<string, unknown>): Promise<boolean> => {
-    try {
-      const response = await win.fetch("/pdfannot", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-      return response.ok;
-    } catch { return false; }
+  // Une réponse incomplète n'est jamais assimilée à une liste vide :
+  // la fusion en déduirait à tort que des notes ont été retirées.
+  const readAnnotations = async <T extends {id: string | number}>(rel: string, forSave = false): Promise<T[] | null> => {
+    const data = await fetchJson<{annots?: T[]}>(`/pdfannot?rel=${encodeURIComponent(rel)}`, forSave);
+    if (!Array.isArray(data?.annots) || !data.annots.every(hasAnnotationId)) return null;
+    return data.annots;
   };
-  const loadPdfStates = async (): Promise<void> => {
-    if (pdfStatesLoaded) return;
-    const payload = await fetchJson<{annots?: Array<{id: string} & Pick<LatexAnnotation, "round" | "rstate" | "reply">>}>(`/pdfannot?rel=${encodeURIComponent(pdfStateRel)}`);
-    if (!payload) return;
+  const loadPdfStates = async (request: number): Promise<boolean> => {
+    if (pdfStatesLoaded) return true;
+    const states = await readAnnotations<{id: string} & Pick<LatexAnnotation, "round" | "rstate" | "reply">>(pdfStateRel);
+    if (!states || request !== pdfRead) return false;
     pdfStatesLoaded = true;
     pdfStates = {};
-    for (const entry of payload.annots || []) {
+    for (const entry of states) {
       pdfStateKnown.add(String(entry.id));
       pdfStates[String(entry.id)] = {round: entry.round, rstate: entry.rstate, reply: entry.reply};
     }
+    return true;
   };
   /** Côté PDF d'une écriture : état de ronde, note retirée, texte ou teinte
    *  changés depuis l'éditeur. Une note du PDF ne s'écrit jamais en entier :
    *  seule l'entrée touchée part (`known` = elle seule), le store garde le reste. */
   async function syncPdfSide(): Promise<boolean> {
     if (!pdfPresent.size && !pdfStateKnown.size) return true;
-    let ok = true;
+    let ok = true, conflict = false;
+    const postStore = async (body: Record<string, unknown>): Promise<boolean> => {
+      try {
+        const response = await win.fetch("/pdfannot", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+        if (response.ok && (await response.json())?.ok === true) return true;
+        if (response.status === 409) conflict = true;
+      } catch { /* sans accusé, garder la dernière version attestée */ }
+      ok = false;
+      return false;
+    };
     for (const [virtualId, ref] of [...pdfPresent]) {
       const annotation = all.find(a => a.id === virtualId);
       if (!annotation) {
         // décidée, rejetée ou supprimée ici : elle quitte aussi le PDF
-        pdfPresent.delete(virtualId);
-        pdfRaw = pdfRaw.filter(raw => String(raw.id) !== ref.id);
-        ok = (await postStore({rel: ref.rel, removeIds: [ref.id]})) && ok;
+        if (await postStore({rel: ref.rel, annots: [], known: [ref.id], expectedAnnotation: ref.raw})) {
+          pdfPresent.delete(virtualId);
+          pdfRaw = pdfRaw.filter(raw => String(raw.id) !== ref.id);
+        }
         continue;
       }
-      const color = noteColorName(annotation.color);
-      if (annotation.comment === ref.comment && color === ref.color) continue;
-      const fresh = await fetchJson<{annots?: StoredPdfAnnotation[]}>(`/pdfannot?rel=${encodeURIComponent(ref.rel)}`);
-      const stored = fresh?.annots?.find(raw => String(raw.id) === ref.id);
-      if (!stored) continue;
-      const next: StoredPdfAnnotation = {...stored, color: pdfColor(color)};
-      if (stored.kind === "comment") next.note = annotation.comment; else next.memo = annotation.comment;
-      if (await postStore({rel: ref.rel, annots: [next], known: [ref.id]})) {
-        ref.comment = annotation.comment; ref.color = color;
+      const comment = annotation.comment, color = noteColorName(annotation.color);
+      const editText = comment !== ref.comment, editColor = color !== ref.color;
+      if (!editText && !editColor) continue;
+      const fresh = await readAnnotations<StoredPdfAnnotation>(ref.rel, true);
+      const stored = fresh?.find(raw => String(raw.id) === ref.id);
+      if (!stored) { ok = false; continue; }
+      const remoteText = pdfNoteText(stored), remoteColor = noteColorName(stored.color);
+      if ((editText && remoteText !== ref.comment && remoteText !== comment)
+        || (editColor && remoteColor !== ref.color && remoteColor !== color)) {
+        ok = false;
+        conflict = true;
+        continue;
+      }
+      const next = {...stored};
+      if (editColor) next.color = pdfColor(color);
+      if (editText) {
+        if (stored.kind === "comment" && !stored.memo) next.note = comment; else next.memo = comment;
+      }
+      if (await postStore({rel: ref.rel, annots: [next], known: [ref.id], expectedAnnotation: stored})) {
+        // Acquitter uniquement l'instantané envoyé, jamais une saisie plus récente.
+        if (editText) ref.comment = comment;
+        if (editColor) ref.color = color;
+        ref.raw = next;
+        if (mergePdfFields(annotation, ref, pdfNoteText(next), noteColorName(next.color))) {
+          remarkPlaced(virtualId);
+          options.onNotesChanged?.();
+          if (options.panel.classList.contains("open")) buildPanel();
+        }
         pdfRaw = pdfRaw.map(raw => String(raw.id) === ref.id ? next : raw);
-      } else ok = false;
+      }
     }
     const states = all.filter(a => a.src === "pdf" && a.round && a.rstate)
       .map(a => ({id: a.id, round: a.round, rstate: a.rstate, reply: a.reply}));
@@ -1283,44 +1343,81 @@ export function createLatexAnnotationsController(
       if (await postStore({rel: pdfStateRel, annots: states, known: [...pdfStateKnown]})) {
         pdfStateKnown.clear();
         states.forEach(state => pdfStateKnown.add(state.id));
-      } else ok = false;
+      }
+    }
+    if (!ok) {
+      const message = conflict ? "La note PDF a changé ailleurs. Ta modification reste ici. Vérifie les deux versions avant de poursuivre."
+        : "Enregistrement de la note PDF impossible. Ta modification reste ici.";
+      noteUI.status.textContent = message;
+      if (!current) options.onError?.(message);
     }
     return ok;
   }
-  const loadPdfNotes = (fresh = false): Promise<void> => {
-    if (fresh) { pdfLines.clear(); texViews.clear(); }
-    pdfLoading ??= readPdfNotes().finally(() => { pdfLoading = null; });
-    return pdfLoading;
+  const loadPdfNotes = async (fresh = false, stamp?: number): Promise<void> => {
+    if (readSignal?.aborted) return;
+    // Une compilation ou une notification explicite prime sur une lecture
+    // encore en vol, y compris pendant la résolution des lignes SyncTeX.
+    const request = ++pdfRead;
+    if (fresh) pdfRel = undefined;
+    pdfStamp = null;
+    pdfLoading = true;
+    try {
+      if (!await readPdfNotes(request, stamp)) return;
+    } finally {
+      if (request === pdfRead) pdfLoading = false;
+    }
+    if (request !== pdfRead) return;
+    await locateTexNotes();
+    // Une demande de révision posée dans l'onglet PDF appartient au
+    // premier chargement valide, même après une recompilation ou une panne.
+    if (reviewOnOpen && request === pdfRead) {
+      reviewOnOpen = false;
+      if (pendingReview()) { togglePanel(true); startRound(); }
+    }
   };
-  async function readPdfNotes(): Promise<void> {
+  async function readPdfNotes(request: number, stamp?: number): Promise<boolean> {
     const source = options.pdfNotes;
     const activeEditor = editor();
-    if (!source || !activeEditor || !loaded) return;
-    const rel = await source.pdfRel().catch(() => null);
-    pdfRel = rel;
-    if (!rel) { replacePdfNotes([]); return; }
-    const stampBefore = await readStamp(rel);
-    const payload = await fetchJson<{annots?: StoredPdfAnnotation[]}>(`/pdfannot?rel=${encodeURIComponent(rel)}`);
-    if (!payload || !Array.isArray(payload.annots)) return;
-    if (stampBefore) pdfStamp = stampBefore;
-    pdfRaw = payload.annots;
-    await loadPdfStates();
+    if (!loaded || !activeEditor) return false;
+    if (!source) return true;
+    const writes = saveQueue;
+    const stale = (): boolean => request !== pdfRead || writes !== saveQueue;
+    await writes;
+    if (stale()) return false;
+    const rel = await source.pdfRel().catch(() => undefined);
+    if (stale() || rel === undefined) return false;
+    const samePdf = pdfRel === rel;
+    if (!rel) {
+      pdfRel = null;
+      pdfLines.clear(); texViews.clear(); pages.clear();
+      pdfRaw = [];
+      replacePdfNotes([]);
+      return true;
+    }
+    const stampBefore = samePdf && stamp !== undefined ? stamp : await readStamp(rel);
+    if (stale()) return false;
+    const rawNotes = await readAnnotations<StoredPdfAnnotation>(rel);
+    if (stale() || !rawNotes || rawNotes.some(a => a.rects != null &&
+      (!Array.isArray(a.rects) || a.rects.some(rect => !Array.isArray(rect) || !rect.every(Number.isFinite))))) return false;
+    if (!await loadPdfStates(request) || stale()) return false;
     const text = activeEditor.getValue();
-    const next: LatexAnnotation[] = [];
-    for (const raw of pdfRaw.filter(isPdfNote)) {
+    const next: IncomingPdfNote[] = [];
+    const nextLines = new Map<string, number | null>();
+    for (const raw of rawNotes.filter(isPdfNote)) {
       const page = Number(raw.page) || 1;
       const rect = raw.rects![0]!;
       const key = `${raw.id}|${page}|${rect.join(",")}`;
-      let line = pdfLines.get(key);
+      let line = samePdf ? pdfLines.get(key) : undefined;
       if (line === undefined) {
         line = await source.sourceLine(page, (rect[0] || 0) + (rect[2] || 0) / 2, (rect[1] || 0) + (rect[3] || 0) / 2).catch(() => null);
-        pdfLines.set(key, line);
+        if (stale()) return false;
       }
+      nextLines.set(key, line);
       const id = pdfNoteId(raw.id);
       const anchor = anchorPdfQuote(text, String(raw.text || ""), line === null ? null : line - 1);
       if (!anchor && source.ownsWholePdf && !source.ownsWholePdf()) continue;
       const state = pdfStates[id] || {};
-      next.push({
+      next.push({raw, note: {
         id, src: "pdf", kind: "comment",
         pdf: {id: String(raw.id), rel, page, quote: String(raw.text || ""), rects: raw.rects!, kind: raw.kind || "hl"},
         from: anchor ? anchor.from : {line: 0, ch: 0}, to: anchor ? anchor.to : {line: 0, ch: 0},
@@ -1328,30 +1425,57 @@ export function createLatexAnnotationsController(
         comment: pdfNoteText(raw), color: noteColorName(raw.color),
         by: raw.by, author: raw.author, thread: raw.thread as ThreadMessage[] | undefined,
         ...state,
-      });
+      }});
     }
+    // Les vues du dernier PDF lisible restent utilisables pendant une panne.
+    if (!samePdf) { texViews.clear(); pages.clear(); }
+    pdfRel = rel;
+    pdfRaw = rawNotes;
+    pdfLines = nextLines;
     replacePdfNotes(next);
+    if (stale()) return false;
+    pdfStamp = stampBefore;
+    return true;
   }
-  function replacePdfNotes(next: LatexAnnotation[]): void {
-    const nextIds = new Set(next.map(a => a.id));
+  type IncomingPdfNote = {note: LatexAnnotation; raw: StoredPdfAnnotation};
+  function replacePdfNotes(next: IncomingPdfNote[]): void {
+    const nextIds = new Set(next.map(({note}) => note.id));
+    // Une écriture refusée laisse la note modifiée ici. Sa dernière version
+    // enregistrée (pdfPresent) reste le point de comparaison de la reprise.
+    const modified = (local: LatexAnnotation): boolean => {
+      const ref = pdfPresent.get(local.id);
+      return !!ref && (drafting(local) || local.comment !== ref.comment || noteColorName(local.color) !== ref.color);
+    };
     let changed = false;
     for (const gone of all.filter(a => a.src === "pdf" && !nextIds.has(a.id))) {
+      if (modified(gone)) { nextIds.add(gone.id); continue; }
       clearMark(gone.id);
+      pages.delete(gone.id);
       pdfPresent.delete(gone.id);
       changed = true;
     }
     all = all.filter(a => a.src !== "pdf" || nextIds.has(a.id));
-    for (const incoming of next) {
-      const local = all.find(a => a.id === incoming.id);
-      pdfPresent.set(incoming.id, {id: incoming.pdf!.id, rel: incoming.pdf!.rel, comment: incoming.comment, color: noteColorName(incoming.color)});
-      if (!local) {
-        all.push(incoming);
+    const locals = new Map(all.map(a => [a.id, a]));
+    for (const {note: incoming, raw} of next) {
+      const local = locals.get(incoming.id);
+      const ref = pdfPresent.get(incoming.id);
+      // Retrait local sans accusé : une relecture ne doit ni le défaire,
+      // ni l'autoriser à retirer une version corrigée depuis par autrui.
+      if (!local && ref) continue;
+      if (local && ref && ref.rel === incoming.pdf!.rel) {
+        if (mergePdfFields(local, ref, incoming.comment, noteColorName(incoming.color))) changed = true;
+        if (ref.comment === incoming.comment && ref.color === incoming.color) ref.raw = raw;
+      } else {
+        if (local && modified(local)) continue;
+        pdfPresent.set(incoming.id, {id: incoming.pdf!.id, rel: incoming.pdf!.rel, comment: incoming.comment, color: noteColorName(incoming.color), raw});
+        if (local) Object.assign(local, {comment: incoming.comment, color: incoming.color});
+        else all.push(incoming);
         changed = true;
-        continue;
       }
+      if (!local) continue;
       // déjà ici : la source a pu bouger depuis, on garde son ancrage
-      if (local.comment !== incoming.comment || local.color !== incoming.color || local.loose !== incoming.loose) changed = true;
-      Object.assign(local, {comment: incoming.comment, color: incoming.color, pdf: incoming.pdf, by: incoming.by, author: incoming.author});
+      if (local.loose !== incoming.loose || local.pdf?.page !== incoming.pdf?.page) changed = true;
+      Object.assign(local, {pdf: incoming.pdf, by: incoming.by, author: incoming.author});
       if (local.loose && !incoming.loose) Object.assign(local, {from: incoming.from, to: incoming.to, text: incoming.text, loose: undefined});
     }
     if (!changed) return;
@@ -1360,36 +1484,39 @@ export function createLatexAnnotationsController(
     options.onMutated?.();
     options.onNotesChanged?.();
     if (options.panel.classList.contains("open")) buildPanel();
-    void locateTexNotes();
   }
   /** Page SyncTeX de chaque note du .tex : « p. 3 » dans la colonne, et
    *  l'endroit où la couche du PDF cherche son passage. */
-  let locating = false;
+  let locationRead = 0;
   async function locateTexNotes(): Promise<void> {
     const source = options.pdfNotes;
-    if (!source || locating || !pdfRel) return;
-    locating = true;
+    if (!source || pdfLoading || !pdfRel || readSignal?.aborted) return;
+    const request = ++locationRead, pdf = pdfRead;
     let found = false;
-    try {
-      for (const annotation of notes()) {
-        if (annotation.src === "pdf") { pages.set(annotation.id, annotation.pdf!.page); continue; }
-        const known = texViews.get(annotation.id);
-        if (known !== undefined && known?.line === annotation.from.line) continue;
-        const view = await source.sourceView(annotation.from.line + 1).catch(() => null);
-        texViews.set(annotation.id, view ? {line: annotation.from.line, ...view} : null);
-        if (view) { pages.set(annotation.id, view.page); found = true; }
-      }
-    } finally { locating = false; }
+    for (const annotation of notes()) {
+      if (annotation.src === "pdf") { pages.set(annotation.id, annotation.pdf!.page); continue; }
+      const line = annotation.from.line;
+      if (texViews.get(annotation.id)?.line === line) continue;
+      const view = await source.sourceView(line + 1).catch(() => null);
+      if (request !== locationRead || pdf !== pdfRead) return;
+      if (line !== annotation.from.line) continue;
+      texViews.set(annotation.id, view ? {line, ...view} : null);
+      if (view) { pages.set(annotation.id, view.page); found = true; }
+    }
     if (!found) return;
     options.onNotesChanged?.();
     if (options.panel.classList.contains("open")) buildPanel();
   }
+  let checkingPdf = false;
   const checkPdfStore = async (): Promise<void> => {
-    if (!pdfRel) return;
+    if (!options.pdfNotes || pdfLoading || checkingPdf || pdfRel === null) return;
+    if (!pdfRel) return loadPdfNotes();
+    const request = pdfRead;
+    checkingPdf = true;
     const stamp = await readStamp(pdfRel);
-    if (!stamp || stamp === pdfStamp) return;
-    pdfStamp = stamp;
-    await loadPdfNotes();
+    checkingPdf = false;
+    if (request !== pdfRead || stamp === null || stamp === pdfStamp) return;
+    await loadPdfNotes(false, stamp);
   };
   // « Réviser avec l'agent » posé depuis l'onglet PDF (annotation_notes.ts).
   const pendingReview = (): boolean => {
@@ -1740,7 +1867,18 @@ export function createLatexAnnotationsController(
     const annotation=current, index=all.findIndex(a=>a.id===annotation.id);
     all=all.filter(a=>a.id!==annotation.id);saving=true;noteUI.busy(true);
     const saved=await save();saving=false;noteUI.busy(false);
-    if(!saved){if(index>=0)all.splice(index,0,annotation);options.onMutated?.();return;}
+    if (!saved) {
+      if (annotation.src === "pdf") {
+        // La fiche reste ouverte pour réessayer. Comme un retrait en marge,
+        // la note reste absente de la liste locale, avec sa version d'origine
+        // dans pdfPresent, même si le lecteur publie une correction entre-temps.
+        clearMark(annotation.id);
+        refreshNumbers();
+        buildPanel();
+      } else if (index >= 0) all.splice(index, 0, annotation);
+      options.onMutated?.();
+      return;
+    }
     clearMark(annotation.id);closeNote();refreshNumbers();buildPanel();
   };
   win.addEventListener("message",event=>{
@@ -1902,16 +2040,18 @@ export function createLatexAnnotationsController(
   // ferme plus (Thierry 2026-11-09) ; seuls la croix et le bouton la ferment.
 
   /** Date du store (/pdfannot-stamp) à la dernière lecture : relecture en direct plus bas. */
-  let storeStamp = 0;
+  let storeStamp: number | null = null;
+  const readTexNotes = async (forSave = false): Promise<LatexAnnotation[] | null> => {
+    const notes = await readAnnotations<LatexAnnotation>(relation, forSave);
+    return notes?.every(hasTexAnchor) ? notes : null;
+  };
   const load = async (): Promise<boolean> => {
     // date du store AVANT la lecture : une écriture de l'agent qui suit se verra
     const stampBefore = await readStamp();
     try {
-      const response = await win.fetch(`/pdfannot?rel=${encodeURIComponent(relation)}`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const payload = await response.json() as {annots?: LatexAnnotation[]};
-      if (!Array.isArray(payload.annots)) throw new Error("réponse sans annots");
-      const server = payload.annots;
+      // Le premier chargement peut déjà avoir une écriture en attente.
+      const server = await readTexNotes(true);
+      if (!server) throw new Error("réponse sans annotations valides");
       const serverIds = new Set(server.map((annotation) => String(annotation.id)));
       // posé ici avant la fin du chargement : gardé, il partira à la
       // prochaine écriture (jamais jeté, jamais à la place du stock)
@@ -1923,7 +2063,7 @@ export function createLatexAnnotationsController(
       for (const annotation of all) if ((isAgentNote(annotation) || isReviewerNote(annotation)) && !annotation.number) annotation.number = nextNumber();
       serverIds.forEach((id) => knownIds.add(id));
       loaded = true;
-      if (stampBefore) storeStamp = stampBefore;
+      storeStamp = stampBefore;
     } catch {
       options.onError?.(LOAD_FAILED);
       return false;
@@ -1940,10 +2080,7 @@ export function createLatexAnnotationsController(
     if (currentRound()) togglePanel(true);
     options.onNotesChanged?.();
     if (!reviewStatus) void loadReviewStatus();
-    void loadPdfNotes().then(() => {
-      void locateTexNotes();
-      if (pendingReview()) { togglePanel(true); startRound(); }
-    });
+    void loadPdfNotes();
     return true;
   };
   // ---- Relecture en direct : l'agent pose ou répond pendant que l'éditeur
@@ -1951,35 +2088,33 @@ export function createLatexAnnotationsController(
   // relue toutes les 2,5 s, puis fusion qui garde l'état local de Thierry.
   let watchTimer: number | null = null;
   const watch = (): void => {
-    if (watchTimer !== null) return;
+    if (readSignal?.aborted || watchTimer !== null) return;
     watchTimer = win.setInterval(() => { void checkStore(); }, 2500);
   };
-  async function readStamp(rel = relation): Promise<number> {
-    try {
-      const response = await win.fetch(`/pdfannot-stamp?rel=${encodeURIComponent(rel)}`);
-      if (!response.ok) return 0;
-      return Number(((await response.json()) as {stamp?: number}).stamp) || 0;
-    } catch { return 0; }
+  async function readStamp(rel = relation): Promise<number | null> {
+    // Zéro est une vraie version (store absent). Seul null signale un échec.
+    const stamp = (await fetchJson<{stamp?: number}>(`/pdfannot-stamp?rel=${encodeURIComponent(rel)}`))?.stamp;
+    return annotationStamp(stamp);
   }
   const checkStore = async (): Promise<void> => {
-    if (!loaded || doc.hidden) return;
-    await checkPdfStore();
+    if (readSignal?.aborted || doc.hidden || loading) return;
+    if (!loaded) { await ensureLoaded(); return; }
+    void checkPdfStore();
+    if (checkingTex) return;
+    checkingTex = true;
+    const request = reviewRead;
     const stamp = await readStamp();
-    if (!stamp) return;
-    if (!storeStamp) { storeStamp = stamp; return; }
-    if (stamp === storeStamp) return;
-    storeStamp = stamp;
-    await reloadReview();
+    if (request !== reviewRead) return; // une relecture explicite a pris le relais
+    checkingTex = false;
+    if (stamp !== null && stamp !== storeStamp) await reloadReview(stamp);
   };
-  const refreshFromStore = async (): Promise<void> => {
-    let server: LatexAnnotation[];
-    try {
-      const response = await win.fetch(`/pdfannot?rel=${encodeURIComponent(relation)}`);
-      if (!response.ok) return;
-      const payload = await response.json() as {annots?: LatexAnnotation[]};
-      if (!Array.isArray(payload.annots)) return;
-      server = payload.annots;
-    } catch { return; }
+  const refreshFromStore = async (request: number, stamp: number | null): Promise<void> => {
+    storeStamp = null;
+    const writes = saveQueue;
+    await writes;
+    if (request !== reviewRead || writes !== saveQueue) return;
+    const server = await readTexNotes();
+    if (!server || request !== reviewRead || writes !== saveQueue) return;
     const activeEditor = editor();
     const documentText = activeEditor?.getValue() || "";
     const serverIds = new Set(server.map(a => String(a.id)));
@@ -2019,11 +2154,17 @@ export function createLatexAnnotationsController(
       : isReviewerNote(a) && Boolean(reviewStatus?.rounds.some(round => round.rev === a.review?.rev));
     for (const local of all.filter(a => withdrawn(a) && !serverIds.has(String(a.id)))) {
       clearMark(local.id);
+      // Retrait distant, pas une décision locale : si elle revient, la montrer.
+      knownIds.delete(String(local.id));
+      texViews.delete(local.id);
+      pages.delete(local.id);
       all = all.filter(a => a.id !== local.id);
       changed = true;
     }
+    storeStamp = stamp;
     if (!changed) return;
     refreshNumbers();
+    void locateTexNotes();
     options.onMutated?.();
     if (arrived) togglePanel(true);
     else buildPanel();
@@ -2038,12 +2179,13 @@ export function createLatexAnnotationsController(
   }
   const bind = (): void => {
     const activeEditor = editor();
-    if (bound || !activeEditor) return;
+    if (readSignal?.aborted || bound || !activeEditor) return;
     bound = true;
     void ensureLoaded();
     watch();
     if (/\.tex$/i.test(options.path)) step.watch();
     activeEditor.on("change", (...args: unknown[]) => {
+      if (readSignal?.aborted) return;
       const change = args[1] as {origin?: string} | undefined;
       if (reanchorTimer !== null) win.clearTimeout(reanchorTimer);
       reanchorTimer = win.setTimeout(change?.origin === "setValue" ? anchorAll : syncFromMarks,
@@ -2051,6 +2193,33 @@ export function createLatexAnnotationsController(
     });
   };
 
+  readSignal?.addEventListener("abort", () => {
+    if (watchTimer !== null) win.clearInterval(watchTimer);
+    if (reanchorTimer !== null) win.clearTimeout(reanchorTimer);
+    if (deleteArmTimer !== null) win.clearTimeout(deleteArmTimer);
+    stopPolling();
+    // Une réponse déjà décodée peut encore attendre SyncTeX.
+    pdfRead++; locationRead++; reviewRead++; statusRead++;
+    pdfRel = null;
+    pdfRaw = [];
+    pdfLines.clear(); texViews.clear(); pages.clear();
+    clearSourceIndex();
+    // Chaque pastille CodeMirror retient sa note et les rectangles du PDF
+    // via son clic. Retirer aussi celles d'un effacement en attente, dans
+    // une seule transaction, sans refaire les marques des notes du .tex.
+    if (pdfPresent.size) {
+      const shown = editor(), clear = () => pdfPresent.forEach((_, id) => clearMark(id));
+      if (shown) together(shown, clear); else clear();
+    }
+    // Les derniers POST ont encore besoin des versions de référence. Ne
+    // retirer les notes du PDF qu'après leur passage dans la file.
+    const release = () => {
+      pdfPresent.clear(); pdfStateKnown.clear(); pdfStates = {};
+      all = all.filter(a => a.src !== "pdf");
+      if (current?.src === "pdf") current = null;
+    };
+    void saveQueue.then(release, release);
+  }, {once: true});
   const setColor = (id: string, color: string): void => {
     const annotation = all.find((candidate) => candidate.id === id);
     if (!annotation) return;
@@ -2082,9 +2251,11 @@ export function createLatexAnnotationsController(
     annotations: () => all.filter(annotation => !isPast(annotation)),
     draft,
     marks: () => marks,
-    refreshPdfNotes: async (fresh = false) => { await loadPdfNotes(fresh); await locateTexNotes(); },
-    layerNotes: () => notes().flatMap((annotation): LatexPdfLayerNote[] => {
-      const base = {id: annotation.id, number: numberOf(annotation), color: noteColorName(annotation.color),
+    refreshPdfNotes: loadPdfNotes,
+    // L'ordre est déjà celui du document, y compris les notes sans page.
+    // Rappeler numberOf ici retrierait toute la liste pour chaque pastille.
+    layerNotes: () => notes().flatMap((annotation, index): LatexPdfLayerNote[] => {
+      const base = {id: annotation.id, number: index + 1, color: noteColorName(annotation.color),
         agent: isAgentNote(annotation), title: annotation.comment || annotation.text.slice(0, 120)};
       if (annotation.src === "pdf") return [{...base, page: annotation.pdf!.page, rects: annotation.pdf!.rects}];
       const view = texViews.get(annotation.id);

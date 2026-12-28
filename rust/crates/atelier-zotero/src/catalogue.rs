@@ -176,9 +176,32 @@ const LIEN_FICHIER: i64 = 2;
 const LIEN_WEB: i64 = 3;
 const IMAGE_DE_NOTE: i64 = 4;
 
+/// Les deux lectures indépendantes du lecteur de PDF.
+#[derive(Clone, Copy)]
+pub(crate) enum LecturePdf {
+    Position,
+    Annotations,
+}
+
 impl Catalogue {
     pub fn lire(db: &Connection) -> Result<Self, Erreur> {
         Lecture::new(db)?.tout()
+    }
+
+    /// Projection éphémère d'une copie déjà validée. Garder les règles du
+    /// catalogue pour les pièces isolées, la corbeille et les clés partagées
+    /// entre bibliothèques. Ne jamais publier cette projection comme catalogue.
+    pub(crate) fn lire_fichier<T>(
+        db: &Connection, cle: &str, besoin: LecturePdf, lire: impl FnOnce(Option<&Piece>) -> T,
+    ) -> Result<T, Erreur> {
+        let mut source = Lecture::new(db)?;
+        let mut cat = Catalogue { bibliotheques: source.bibliotheques()?, ..Default::default() };
+        if !source.limiter(&cat.bibliotheques, cle, besoin)? {
+            return Ok(lire(None));
+        }
+        (cat.notices, cat.isoles) = source.notices(&cat.bibliotheques, &[])?;
+        cat.indexer();
+        Ok(lire(cat.fichier(cle)))
     }
 
     /// Notices portant cette clé : une par bibliothèque au plus.
@@ -254,6 +277,8 @@ fn entier(r: &Row, i: usize) -> rusqlite::Result<i64> {
 struct Lecture<'a> {
     db: &'a Connection,
     tables: HashMap<String, HashSet<String>>,
+    /// Pour un fichier, seules ces tables et ces lignes alimentent `notices`.
+    filtres: Option<HashMap<&'static str, String>>,
 }
 
 impl<'a> Lecture<'a> {
@@ -273,13 +298,73 @@ impl<'a> Lecture<'a> {
                 return Err(Erreur::Illisible(format!("table {table} absente")));
             }
         }
-        Ok(Self { db, tables })
+        Ok(Self { db, tables, filtres: None })
+    }
+
+    /// La clé est unique par bibliothèque. Chercher tous les candidats une
+    /// fois, puis ne lire que leurs parents et, sur demande, leurs annotations.
+    /// Seuls des identifiants entiers entrent dans le SQL des filtres.
+    fn limiter(&mut self, bibliotheques: &[Bibliotheque], cle: &str, besoin: LecturePdf) -> Result<bool, Erreur> {
+        if !self.tables.contains_key("itemAttachments") {
+            return Ok(false);
+        }
+        let mut sql = String::from("SELECT itemID FROM items WHERE key = ?1");
+        if self.tables["items"].contains("libraryID") {
+            // Utilise l'index de Zotero sur (libraryID, key).
+            let ids = bibliotheques.iter().map(|b| b.id.to_string()).collect::<Vec<_>>().join(",");
+            sql.push_str(&format!(" AND libraryID IN ({ids})"));
+        }
+        let mut requete = self.db.prepare(&sql)?;
+        let ids = requete.query_map([cle], |r| Ok(entier(r, 0)?.to_string()))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let ids = ids.join(",");
+        let fichiers = format!("WHERE itemID IN ({ids})");
+        let mut items = format!("{fichiers} OR itemID IN (SELECT parentItemID FROM itemAttachments {fichiers})");
+        let mut filtres = HashMap::from([("itemTypes", String::new()), ("itemAttachments", fichiers.clone())]);
+        match besoin {
+            LecturePdf::Position => {
+                // L'index de Zotero commence par le nom COMPLET du réglage.
+                // En extraire les huit derniers caractères lirait toutes les
+                // positions de la bibliothèque à chaque ouverture d'article.
+                let groupes = bibliotheques.iter().filter_map(|b|
+                    b.groupe.map(|g| format!("WHEN {} THEN 'lastPageIndex_g{g}_'", b.id))
+                ).collect::<Vec<_>>().join(" ");
+                let prefixe = if groupes.is_empty() || !self.tables["items"].contains("libraryID") {
+                    "'lastPageIndex_u_'".to_owned()
+                } else {
+                    format!("CASE libraryID {groupes} ELSE 'lastPageIndex_u_' END")
+                };
+                filtres.insert("syncedSettings", format!(
+                    "WHERE setting IN (SELECT {prefixe} || key FROM items {fichiers})"
+                ));
+                filtres.insert("fulltextItems", fichiers);
+            }
+            LecturePdf::Annotations if self.tables.contains_key("itemAnnotations") => {
+                let annotations = format!("WHERE parentItemID IN ({ids})");
+                items.push_str(&format!(" OR itemID IN (SELECT itemID FROM itemAnnotations {annotations})"));
+                filtres.insert("itemAnnotations", annotations);
+            }
+            LecturePdf::Annotations => {}
+        }
+        filtres.insert("items", items.clone());
+        filtres.insert("deletedItems", items);
+        self.filtres = Some(filtres);
+        Ok(true)
     }
 
     /// Lit des colonnes d'une table. Table absente : rien ; colonne absente :
     /// sa valeur par défaut, donnée après le signe « = ».
     fn lire(&self, table: &str, colonnes: &[&str], suite: &str, mut ligne: impl FnMut(&Row) -> rusqlite::Result<()>) -> Result<(), Erreur> {
         let Some(presentes) = self.tables.get(table) else { return Ok(()) };
+        let suite = match &self.filtres {
+            Some(filtres) => match filtres.get(table) {
+                Some(filtre) => filtre.as_str(),
+                None => return Ok(()),
+            },
+            None => suite,
+        };
         let liste: Vec<&str> = colonnes
             .iter()
             .map(|c| {
@@ -620,4 +705,24 @@ fn finir(n: &mut Notice) {
     let adresse = champs::champ(&n.champs, "url").to_owned();
     let meme = |p: &Piece| !adresse.is_empty() && p.adresse == adresse;
     n.pieces.sort_by(|a, b| b.pdf.cmp(&a.pdf).then(meme(b).cmp(&meme(a))).then_with(|| a.ajout.cmp(&b.ajout)).then(a.id.cmp(&b.id)));
+}
+
+#[test]
+fn position_d_une_piece_sans_balayer_les_reglages_de_toute_la_bibliotheque() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = crate::essai::bibliotheque(dir.path());
+    base.executer("WITH RECURSIVE num(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM num WHERE i<5000)
+        INSERT INTO syncedSettings(setting, libraryID, value) SELECT printf('lastPageIndex_u_A%07d', i), 1, i FROM num;");
+    for (cle, attendu) in [("PDFREGEL", "lastPageIndex_u_PDFREGEL"), ("PDFGROUP", "lastPageIndex_g5550001_PDFGROUP")] {
+        let mut lecture = Lecture::new(&base.db).unwrap();
+        let bibliotheques = lecture.bibliotheques().unwrap();
+        assert!(lecture.limiter(&bibliotheques, cle, LecturePdf::Position).unwrap());
+        let filtre = &lecture.filtres.as_ref().unwrap()["syncedSettings"];
+        let sql = format!("SELECT setting, value FROM syncedSettings {filtre}");
+        let mut requete = base.db.prepare(&sql).unwrap();
+        let lus = requete.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(lus, [attendu]);
+        // Un compteur SQLite reste comparable sur les machines de CI.
+        assert_eq!(requete.get_status(rusqlite::StatementStatus::FullscanStep), 0, "{cle}");
+    }
 }

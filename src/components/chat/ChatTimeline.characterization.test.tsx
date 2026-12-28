@@ -2,6 +2,7 @@
 // l'extraction : streaming, ordre outils/texte, running→done, changement de
 // thread, ancrage du scroll, markdown/Mermaid, review/usage par tour.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
@@ -94,6 +95,58 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     await waitFor(() => expect(streamBlocks()[0].textContent).toContain("données d'albédo"));
   });
 
+  const conversation = (threadId: string, text: string, working = true) => (
+    <StrictMode>
+      <Chat {...chatProps({
+        threadId,
+        workingSince: working ? FIXED_TS : null,
+        events: working
+          ? [events.user(), { kind: "streaming", text, ts: FIXED_TS + 100 }]
+          : [events.user(), events.text(text), events.done()],
+      })} />
+    </StrictMode>
+  );
+  const answer = () => document.querySelector(".assistant-message .chat-md")?.textContent;
+
+  it.each([true, false])("au retour dans un fil, ne rejoue pas le texte reçu ailleurs (en cours = %s)", working => {
+    const id = `projet:fil:${working}`;
+    const initial = "Départ";
+    const full = initial + "a".repeat(3000);
+    vi.useFakeTimers();
+    try {
+      const { rerender } = renderUi(conversation(id, initial));
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(answer()).toBe(initial);
+      rerender(conversation("projet:fil", "Autre conversation", false));
+      expect(answer()).toBe("Autre conversation");
+      rerender(conversation(id, full, working));
+      expect(answer()).toBe(working ? full.slice(0, -600) : full);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("dans le même fil, garde le relais au remplacement de la bulle par le texte final", () => {
+    const id = "projet:fil:local";
+    const initial = "Départ";
+    const full = initial + " puis la suite.";
+    vi.useFakeTimers();
+    try {
+      const { rerender } = renderUi(conversation(id, initial));
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(answer()).toBe(initial);
+      rerender(conversation(id, full, false));
+      expect(document.querySelector(".is-streaming")).toBeNull();
+      expect(answer()).toBe(initial);
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(answer()).toBe(full);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it("compose la timeline virtualisée LegendList avec des lignes stables", () => {
     renderUi(<Chat {...chatProps({ events: makeTurnEvents() })} />);
     const viewport = document.querySelector(".messages") as HTMLElement;
@@ -130,6 +183,16 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("changer de fil pendant la première mise en page ne laisse pas l'historique suivant masqué", () => {
+    const { rerender } = renderUi(<Chat {...chatProps()} />);
+    rerender(<Chat {...chatProps({ events: [events.user("Premier tour")], workingSince: FIXED_TS })} />);
+    expect(document.querySelector(".messages")).toHaveClass("is-first-turn-settling");
+    // Le changement annule les images que le premier tour attendait.
+    rerender(<Chat {...chatProps({ threadId: "thread-B", events: [events.user("Historique suivant")] })} />);
+    expect(document.querySelector(".messages")).not.toHaveClass("is-first-turn-settling");
+    expect(document.querySelector(".messages")).not.toHaveAttribute("data-first-turn-settling");
   });
 
   it("virtualise un long transcript au lieu de monter toutes les lignes", () => {
@@ -345,10 +408,14 @@ describe("timeline Chat — caractérisation avant extraction", () => {
   it("scroll : pendant un travail éloigné du bas, le bouton montre les grains du chat", () => {
     const writing = makeTurnEvents().filter((event) => event.kind !== "done");
     renderUi(<Chat {...chatProps({ events: writing, workingSince: FIXED_TS })} />);
-    defile(finDuFil(), 100);
-
+    const messages = finDuFil();
+    const grains = () => document.querySelectorAll(".ui-scroll-to-bottom .tg-dot");
+    expect(grains()).toHaveLength(0);
+    defile(messages, 100);
     expect(document.querySelector(".ui-scroll-to-bottom")).toHaveAttribute("data-active", "true");
-    expect(document.querySelector(".ui-scroll-to-bottom .turn-activity-glyph")).toBeTruthy();
+    expect(grains()).toHaveLength(15);
+    defile(messages, 1590);
+    expect(grains()).toHaveLength(0);
   });
 
   it("markdown, code et liens fichier conservent leur rendu", () => {

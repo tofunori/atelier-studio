@@ -48,6 +48,22 @@ export interface StoredPdfAnnotation {
   [key: string]: unknown;
 }
 
+/** Le lecteur compilé et l'éditeur relisent le même fichier. Zéro est la date
+ *  d'un fichier absent. Une erreur de lecture n'est jamais une suppression. */
+export function annotationStamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function hasAnnotationId(entry: {id?: unknown} | null | undefined): boolean {
+  return (typeof entry?.id === "string" && entry.id.length > 0) || Number.isFinite(entry?.id);
+}
+
+/** Pour une fusion, même une seule entrée incomplète invalide la liste.
+ *  En l'ignorant, on ferait disparaître la dernière version lisible. */
+export function hasTexAnchor(entry: {text?: unknown; from?: {line?: unknown}; to?: {line?: unknown}}): boolean {
+  return typeof entry.text === "string" && Number.isInteger(entry.from?.line) && Number.isInteger(entry.to?.line);
+}
+
 /** Une annotation PDF compte comme NOTE (liste, pastille numérotée) quand
  *  elle dit quelque chose : un commentaire, un marquage avec une note
  *  personnelle, ou une note de l'agent. Un surlignage nu reste un marquage. */
@@ -205,12 +221,20 @@ export function foldLatex(source: string): {folded: string; map: number[]} {
   return {folded, map};
 }
 
-let lastSource = {text: "", tex: foldLatex("")};
+let lastSource: {text: string; tex: ReturnType<typeof foldLatex>; starts?: number[]} | undefined;
+
+function sourceIndex(text: string) {
+  if (lastSource?.text !== text) lastSource = {text, tex: foldLatex(text)};
+  return lastSource;
+}
+
+/** Une requête de sauvegarde peut retenir la fenêtre après le retrait du PDF. */
+export function clearSourceIndex(): void { lastSource = undefined; }
+
 /** Le même pli, gardé pour le texte qu'on interroge à répétition : toutes les
  *  notes d'un PDF y cherchent leur passage l'une après l'autre. */
 export function foldSource(text: string): {folded: string; map: number[]} {
-  if (lastSource.text !== text) lastSource = {text, tex: foldLatex(text)};
-  return lastSource.tex;
+  return sourceIndex(text).tex;
 }
 
 function occurrences(haystack: string, needle: string, limit = 60): number[] {
@@ -231,30 +255,42 @@ export interface SourceAnchor {
   match: "exact" | "line";
 }
 
-const positionAt = (source: string, offset: number): {line: number; ch: number} => {
-  let line = 0, start = 0;
-  for (let index = source.indexOf("\n"); index >= 0 && index < offset; index = source.indexOf("\n", index + 1)) {
-    line += 1; start = index + 1;
+// Les positions de l'éditeur sont des indices UTF-16. Indexer les débuts de
+// ligne une fois par source, seulement si une note demande ces positions.
+function lineStarts(source: string): number[] {
+  const starts = [0];
+  for (let i = source.indexOf("\n"); i >= 0; i = source.indexOf("\n", i + 1)) starts.push(i + 1);
+  return starts;
+}
+
+function positionAt(starts: readonly number[], offset: number): {line: number; ch: number} {
+  let line = 0, end = starts.length;
+  while (line + 1 < end) {
+    const mid = (line + end) >>> 1;
+    if (starts[mid]! <= offset) line = mid;
+    else end = mid;
   }
-  return {line, ch: offset - start};
-};
+  return {line, ch: offset - starts[line]!};
+}
 
 /** Retrouve dans la source le passage annoté sur le PDF, au plus près de la
  *  ligne donnée par SyncTeX (`lineHint`, base 0). Le texte du PDF est comparé
  *  lettres et chiffres seulement : césures, ligatures, accents et commandes
  *  LaTeX ne gênent pas. Sans correspondance : la ligne SyncTeX entière. */
 export function anchorPdfQuote(source: string, quote: string, lineHint: number | null): SourceAnchor | null {
-  const lines = source.split("\n");
+  const index = sourceIndex(source);
+  const starts = index.starts ??= lineStarts(source);
   const fromLine = (line: number): SourceAnchor | null => {
-    if (line < 0 || line >= lines.length) return null;
-    const text = lines[line] || "";
+    const start = starts[line], next = starts[line + 1];
+    if (start === undefined) return null;
+    const text = source.slice(start, next === undefined ? source.length : next - 1);
     const lead = text.length - text.trimStart().length;
     return {from: {line, ch: lead}, to: {line, ch: text.length}, text: text.slice(lead), match: "line"};
   };
   const target = foldText(quote).folded;
-  const tex = foldSource(source);
+  const tex = index.tex;
   if (target.length >= 4) {
-    const near = lineHint === null ? 0 : lines.slice(0, Math.max(0, lineHint)).reduce((sum, line) => sum + line.length + 1, 0);
+    const near = lineHint === null || lineHint <= 0 ? 0 : (starts[lineHint] ?? source.length + 1);
     const pick = (starts: number[], length: number): [number, number] | null => {
       if (!starts.length) return null;
       const best = [...starts].sort((a, b) => Math.abs((tex.map[a] ?? 0) - near) - Math.abs((tex.map[b] ?? 0) - near))[0]!;
@@ -278,7 +314,7 @@ export function anchorPdfQuote(source: string, quote: string, lineHint: number |
       span = best;
     }
     if (span) {
-      const from = positionAt(source, span[0]), to = positionAt(source, span[1]);
+      const from = positionAt(starts, span[0]), to = positionAt(starts, span[1]);
       // trop loin de SyncTeX : homonyme ailleurs dans le document
       if (lineHint === null || Math.abs(from.line - lineHint) <= 40) {
         return {from, to, text: source.slice(span[0], span[1]), match: "exact"};

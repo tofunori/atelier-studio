@@ -66,6 +66,59 @@ final class AttachmentTests: XCTestCase {
         XCTAssertFalse(sent)
         XCTAssertEqual(workspace.chat.attachments.count,6)
         XCTAssertFalse(workspace.chat.running)
+        XCTAssertTrue(workspace.chat.historyFiles.isEmpty)
+    }
+    @MainActor func testRefusedPDFLeavesOnlyTheDraftForSendAndSteering() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ChatResumeStore(directory: folder)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AttachmentSendProtocol.self]
+        let gateway = GalleryModel(address: URL(string: "https://gateway.invalid")!, token: "test", session: URLSession(configuration: config))
+        let chat = RemoteChatModel()
+        chat.resumeStore = store
+        chat.selected = .init(id: "thread", title: "Test", provider: "codex", model: nil, projectId: nil, status: "idle")
+        chat.providers = [.init(id: "codex", label: "Codex", models: [], defaultModel: "", efforts: [], ok: true, modelLabels: nil, capabilities: .init(permissionModes: ["default", "bypassPermissions"], steering: true))]
+        let pdf = GalleryArtifact(name: "annual.pdf", data: Data(repeating: 7, count: 8 * 1024 * 1024 + 1))
+        chat.attach(pdf)
+        var transmitted = false
+        let sent = await chat.send("Lire", using: gateway, includingAttachments: true, onWillTransmit: { transmitted = true })
+        XCTAssertFalse(sent)
+        XCTAssertEqual(chat.attachments.map(\.id), [pdf.id])
+        XCTAssertTrue(chat.historyFiles.isEmpty)
+        chat.running = true
+        let steered = await chat.intervene("Précision", using: gateway, requestID: "second", files: [pdf], onWillTransmit: { transmitted = true })
+        XCTAssertFalse(steered)
+        XCTAssertFalse(transmitted)
+        XCTAssertTrue(chat.historyFiles.isEmpty)
+        chat.attachments.removeAll()
+        await chat.flushResume()
+        let saved = try await store.load()
+        XCTAssertTrue(saved?.historyFiles.isEmpty == true)
+        XCTAssertTrue(saved?.attachments["thread"]?.isEmpty == true)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertFalse(names.contains { $0.hasSuffix(".bin") })
+    }
+
+    @MainActor func testUncertainTransmissionPreservesFilesEvenWhenTheNextUploadFails() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AttachmentSendProtocol.self]
+        let gateway = GalleryModel(address: URL(string: "https://interruption.invalid")!, token: "test", session: URLSession(configuration: config))
+        let chat = RemoteChatModel()
+        chat.permissionMode = .ask
+        chat.selected = .init(id: "thread", title: "Test", provider: "codex", model: nil, projectId: nil, status: "idle")
+        let file = GalleryArtifact(name: "old.png", data: Data([1,2,3]))
+        var transmitting = false
+        let sent = await chat.send("Lire", using: gateway, explicitFiles: [file], requestID: "id") {
+            transmitting = true
+            XCTAssertEqual(chat.historyFiles["thread"]?["id"]?.first?.id, file.id)
+        }
+        XCTAssertTrue(transmitting)
+        XCTAssertFalse(sent)
+        let offline = GalleryModel(restoreCredentials: false)
+        let retry = await chat.send("Lire", using: offline, explicitFiles: [GalleryArtifact(name: "other.pdf")], requestID: "id")
+        XCTAssertFalse(retry)
+        XCTAssertEqual(chat.historyFiles["thread"]?["id"]?.first?.id, file.id)
     }
     @MainActor func testImageOnlyRetryTransmitsAndKeepsCurrentDraftAttachments() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -125,6 +178,10 @@ private final class AttachmentSendProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let isUpload = request.url?.path == "/remote/v1/attachments/old.png"
+        if request.url?.host == "interruption.invalid", request.url?.path == "/remote/v1/send" {
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         guard isUpload || request.url?.path == "/remote/v1/send" else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }

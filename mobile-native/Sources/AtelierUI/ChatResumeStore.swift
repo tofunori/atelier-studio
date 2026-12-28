@@ -26,6 +26,8 @@ struct ChatTranscriptSnapshot: Codable, Sendable {
     var activeTurns: Set<String>
     var interactionStates: [String: String]
     var running: Bool
+    var historyCursor: ChatHistoryCursor? = nil
+    var snapshotOnly: Bool? = nil
 }
 
 struct ChatResumeSnapshot: Codable, Sendable {
@@ -57,11 +59,41 @@ actor ChatResumeStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return ChatResumeStore(directory: base.appendingPathComponent("ChatResume", isDirectory: true))
     }
+    private static func isAttachmentName(_ name: String) -> Bool {
+        name.utf8.count == 68 && name.hasSuffix(".bin") &&
+            name.utf8.prefix(64).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    private static func isRegularFile(_ file: URL) throws -> Bool {
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        return values.isRegularFile == true && values.isSymbolicLink != true
+    }
     func load() throws -> ChatResumeSnapshot? {
         let file = directory.appendingPathComponent("session.json")
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         var snapshot = try JSONDecoder().decode(ChatResumeSnapshot.self, from: Data(contentsOf: file))
         guard snapshot.version == 1 else { throw CocoaError(.fileReadUnknown) }
+        // One copy-on-write buffer per private blob, shared even across threads
+        // and the retry queue. The store itself retains no bytes after load.
+        var buffers: [String: Data] = [:]
+        func restore(_ items: [GalleryArtifact]) throws -> [GalleryArtifact] {
+            try items.map { item in
+                guard let name = item.storedDataName else { return item }
+                var copy = item
+                if let shared = buffers[name] {
+                    copy.data = shared
+                } else {
+                    guard Self.isAttachmentName(name) else { throw CocoaError(.fileReadInvalidFileName) }
+                    let url = directory.appendingPathComponent(name)
+                    guard try Self.isRegularFile(url) else { throw CocoaError(.fileReadInvalidFileName) }
+                    // These files are immutable. Saving a new version writes a
+                    // different name, then unlinks the old one after commit.
+                    let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+                    buffers[name] = bytes
+                    copy.data = bytes
+                }
+                return copy
+            }
+        }
         snapshot.pendingAttachments = try restore(snapshot.pendingAttachments ?? [])
         for key in snapshot.attachments.keys { snapshot.attachments[key] = try restore(snapshot.attachments[key] ?? []) }
         for thread in snapshot.historyFiles.keys {
@@ -76,31 +108,39 @@ actor ChatResumeStore {
         }
         return snapshot
     }
-    private func restore(_ items: [GalleryArtifact]) throws -> [GalleryArtifact] {
-        try items.map { item in
-            var copy = item
-            if let name = item.storedDataName {
-                guard name.range(of: #"^[a-f0-9]{64}\.bin$"#, options: .regularExpression) != nil else { throw CocoaError(.fileReadInvalidFileName) }
-                copy.data = try Data(contentsOf: directory.appendingPathComponent(name))
-            }
-            return copy
-        }
-    }
     func save(_ source: ChatResumeSnapshot) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var snapshot = source
         var retained: Set<String> = []
+        // An attachment can be in several drafts or sent messages. Reuse a
+        // digest only for identical bytes, never on the file ID alone.
+        var archived: [String: (bytes: Data, name: String)] = [:]
         func archive(_ items: [GalleryArtifact]) throws -> [GalleryArtifact] {
             try items.map { item in
                 var copy = item
                 if let data = item.data {
-                    let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + ".bin"
-                    let file = directory.appendingPathComponent(name)
-                    if !fm.fileExists(atPath: file.path) { try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
-                    copy.storedDataName = name; copy.data = nil; retained.insert(name)
-                } else if let name = copy.storedDataName { retained.insert(name) }
+                    let key = item.storedDataName ?? item.id.uuidString
+                    if let previous = archived[key], previous.bytes == data {
+                        copy.storedDataName = previous.name
+                    } else {
+                        let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + ".bin"
+                        let file = directory.appendingPathComponent(name)
+                        if fm.fileExists(atPath: file.path) {
+                            guard try Self.isRegularFile(file) else { throw CocoaError(.fileReadInvalidFileName) }
+                        } else {
+                            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                        }
+                        archived[key] = (data, name)
+                        copy.storedDataName = name
+                    }
+                    copy.data = nil
+                }
+                if let name = copy.storedDataName {
+                    guard Self.isAttachmentName(name) else { throw CocoaError(.fileReadInvalidFileName) }
+                    retained.insert(name)
+                }
                 return copy
             }
         }
@@ -118,7 +158,10 @@ actor ChatResumeStore {
         }
         try JSONEncoder().encode(snapshot).write(to: directory.appendingPathComponent("session.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         // Only unreferenced files owned by this store are removed after the atomic save.
-        for file in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where file.pathExtension == "bin" && !retained.contains(file.lastPathComponent) {
+        for file in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            let name = file.lastPathComponent
+            guard Self.isAttachmentName(name), !retained.contains(name),
+                  (try? Self.isRegularFile(file)) == true else { continue }
             try? fm.removeItem(at: file)
         }
     }

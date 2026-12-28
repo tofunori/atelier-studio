@@ -4,7 +4,14 @@
 //! rsvg-convert, ruff. Chemins pinnés sous le projet. SyncTeX est lu en Rust
 //! (`crate::synctex`) : plus besoin de la CLI `synctex` de MacTeX.
 
-use atelier_core::{atomic_write, find_tex_root, pdf_annots, safe_project_path};
+mod pdf_store;
+mod pdf_writes;
+mod tex_outputs;
+
+pub(crate) use pdf_store::PdfStore;
+pub(crate) use pdf_writes::PdfWrites;
+
+use atelier_core::{find_tex_root, pdf_annots, safe_project_path};
 use axum::{
     Json,
     extract::{Query, State},
@@ -14,6 +21,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -295,9 +303,12 @@ pub fn compiling(root: &Path) -> bool {
         .contains_key(root)
 }
 
-/// Lit un flux du compilateur : tout est gardé pour le journal, et ce qui
-/// arrive fait avancer la progression de `root`. Les octets restent bruts (un
-/// journal TeX n'est pas toujours de l'UTF-8).
+/// Une ligne sans saut ou des avertissements en boucle ne doivent pas
+/// remplir la mémoire. Drainer les deux tubes jusqu'au bout, conserver
+/// l'en-tête et surtout la fin (dernière passe, erreur, chemin du journal).
+const LOG_HEAD: usize = 64 * 1024;
+const LOG_TAIL: usize = 960 * 1024;
+
 async fn pump_compiler_stream<R>(stream: Option<R>, root: PathBuf) -> Vec<u8>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -305,21 +316,42 @@ where
     use tokio::io::AsyncReadExt;
     let mut out = Vec::new();
     let Some(mut stream) = stream else { return out };
-    // Début, dans `out`, de la ligne que le compilateur n'a pas finie.
-    let mut unfinished = 0;
-    while let Ok(1..) = stream.read_buf(&mut out).await {
-        let mut map = compile_progress_map()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some((progress, _)) = map.get_mut(&root) else {
-            continue;
-        };
-        while let Some(end) = out[unfinished..].iter().position(|b| *b == b'\n') {
-            progress.advance(&String::from_utf8_lossy(&out[unfinished..unfinished + end]));
-            unfinished += end + 1;
+    let mut tail = std::collections::VecDeque::new();
+    let mut truncated = false;
+    let mut partial = Vec::new();
+    let mut buffer = [0; 8192];
+    while let Ok(n @ 1..) = stream.read(&mut buffer).await {
+        let bytes = &buffer[..n];
+        let split = n.min(LOG_HEAD - out.len());
+        out.extend_from_slice(&bytes[..split]);
+        let rest = &bytes[split..];
+        let cut = (tail.len() + rest.len()).saturating_sub(LOG_TAIL);
+        if cut > 0 {
+            tail.drain(..cut);
+            truncated = true;
         }
-        progress.glimpse(&String::from_utf8_lossy(&out[unfinished..]));
+        tail.extend(rest.iter().copied());
+        let mut map = compile_progress_map().lock().unwrap_or_else(|e| e.into_inner());
+        let Some((progress, _)) = map.get_mut(&root) else { continue };
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            if let Some(line) = part.strip_suffix(b"\n") {
+                partial.extend_from_slice(line);
+                progress.advance(&String::from_utf8_lossy(&partial));
+                partial.clear();
+            } else {
+                partial.extend_from_slice(part);
+                progress.glimpse(&String::from_utf8_lossy(&partial));
+                // Ne pas reparcourir une ligne de plusieurs Mo à chaque lecture.
+                if partial.len() > buffer.len() {
+                    partial.drain(..partial.len() - 8);
+                }
+            }
+        }
     }
+    if truncated {
+        out.extend_from_slice("\n[… journal abrégé par Atelier …]\n".as_bytes());
+    }
+    out.extend(tail);
     out
 }
 
@@ -421,6 +453,10 @@ where
             }
         });
     }
+    // Le producteur doit être seul à garder le canal ouvert. En cas de
+    // panique de sa tâche, les abonnés reçoivent une interruption et une
+    // nouvelle tentative crée bien une nouvelle passe.
+    drop(flight);
     loop {
         if let Some(response) = result.borrow().clone() {
             return response;
@@ -531,7 +567,6 @@ fn compile_budget(latexmk: bool) -> Duration {
 
 async fn compile_document(root: &Path, force: bool) -> Value {
     let pdf = root.with_extension("pdf");
-    let pdf_mtime_before = atelier_core::file_mtime_secs(&pdf).ok();
     let cwd = root.parent().unwrap_or_else(|| Path::new("."));
     let basename = match safe_argv_basename(
         root.file_name()
@@ -577,6 +612,13 @@ async fn compile_document(root: &Path, force: bool) -> Value {
             });
         }
     };
+    let source = root.to_path_buf();
+    let backup = match tokio::task::spawn_blocking(move || tex_outputs::TexOutputs::protect(&source)).await {
+        Ok(Ok(backup)) => backup,
+        Ok(Err(e)) => return json!({"ok": false, "error": format!("Compilation différée. {e}")}),
+        Err(e) => return json!({"ok": false, "error": e.to_string()}),
+    };
+    let pdf_mtime_before = atelier_core::file_mtime_secs(&pdf).ok();
     let mut cmd = Command::new(&compiler);
     if latexmk {
         cmd.args(latexmk_args(&basename, force));
@@ -633,26 +675,34 @@ async fn compile_document(root: &Path, force: bool) -> Value {
         let (stdout, stderr, status) = tokio::join!(stdout, stderr, child.wait());
         status.map(|status| (stdout, stderr, status))
     };
-    match tokio::time::timeout(budget, finished).await {
+    let mut response = match tokio::time::timeout(budget, finished).await {
         Ok(Ok((stdout, stderr, status))) => {
             let log = format!(
                 "{}{}",
                 String::from_utf8_lossy(&stdout),
                 String::from_utf8_lossy(&stderr)
             );
-            let ok = status.success() && pdf.is_file();
+            // Une sortie 0 ne garantit pas que le PDF a fini d'être écrit.
+            // Ne pas publier un fragment ni jeter la dernière copie lisible.
+            let ok = status.success() && {
+                let output = pdf.clone();
+                matches!(
+                    tokio::task::spawn_blocking(move || tex_outputs::pdf_complet(&output)).await,
+                    Ok(Ok(true))
+                )
+            };
             if ok {
                 prewarm_synctex(pdf.clone());
             }
             let issues = read_issues(root, &log, latexmk, !ok).await;
-            let mut response = json!({"ok": ok, "pdf": if ok {json!(pdf.to_string_lossy())} else {Value::Null},
+            let mut result = json!({"ok": ok, "pdf": if ok {json!(pdf.to_string_lossy())} else {Value::Null},
                 "root": root.to_string_lossy(), "log": log,
                 "issues": issues.iter().map(issue_json).collect::<Vec<_>>(),
                 "error": errors_text(&issues)});
-            if !ok {
-                mark_stale_pdf(&mut response, &pdf, pdf_mtime_before);
+            if status.success() && !ok {
+                signaler_recuperation(&mut result, "Compilation terminée sans PDF complet et lisible.");
             }
-            response
+            result
         }
         Ok(Err(error)) => json!({"ok": false, "error": error.to_string()}),
         Err(_) => {
@@ -662,12 +712,47 @@ async fn compile_document(root: &Path, force: bool) -> Value {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
             }
-            let mut response =
-                json!({"ok": false, "error": format!("compilation > {} s", budget.as_secs())});
-            mark_stale_pdf(&mut response, &pdf, pdf_mtime_before);
-            response
+            // Attendre la fin du processus avant de restaurer le PDF.
+            let _ = child.kill().await;
+            json!({"ok": false, "error": format!("compilation > {} s", budget.as_secs())})
+        }
+    };
+    if response["ok"] != true {
+        let restored = tokio::task::spawn_blocking(move || backup.restore())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|result| result);
+        match restored {
+            Ok(true) => mark_stale_pdf(&mut response, &pdf, pdf_mtime_before),
+            Ok(false) => {}
+            Err(message) => signaler_recuperation(&mut response, &message),
         }
     }
+    response
+}
+
+/// L'onglet PDF lit `error`, l'éditeur préfère les problèmes structurés.
+/// Conserver le journal original et aussi la cause d'un arrêt sans diagnostic
+/// TeX (délai dépassé, par exemple).
+fn signaler_recuperation(response: &mut Value, message: &str) {
+    let cause = response["error"].as_str().unwrap_or_default();
+    let combined = if cause.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{cause}\n{message}")
+    };
+    if !response["issues"].is_array() {
+        response["issues"] = json!([]);
+    }
+    if let Some(issues) = response["issues"].as_array_mut() {
+        let detail = if issues.iter().any(|issue| issue["severity"] == "error") {
+            message
+        } else {
+            &combined
+        };
+        issues.push(json!({"severity": "error", "message": detail, "text": [detail]}));
+    }
+    response["error"] = Value::String(combined);
 }
 
 /// Échec avec un PDF d'avant resté intact (`-halt-on-error` ne le réécrit
@@ -910,170 +995,33 @@ pub(crate) fn is_zotero_pdf_rel(rel: &str) -> bool {
         && file.to_ascii_lowercase().ends_with(".pdf")
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct PdfStoreStamp {
-    modified: Option<std::time::SystemTime>,
-    size: u64,
-    #[cfg(unix)]
-    identity: (u64, i64, i64),
-}
-impl PdfStoreStamp {
-    fn of(meta: &fs::Metadata) -> Self {
-        Self { modified:meta.modified().ok(), size:meta.len(),
-            #[cfg(unix)]
-            identity:{ use std::os::unix::fs::MetadataExt; (meta.ino(), meta.ctime(), meta.ctime_nsec()) },
-        }
-    }
-    fn read(path: &Path) -> Option<Self> {
-        fs::metadata(path).ok().map(|meta| Self::of(&meta))
-    }
-}
-struct CachedPdfStore { stamp:PdfStoreStamp, value:std::sync::Arc<Value>, bytes:u64 }
-fn pdf_store_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, CachedPdfStore>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, CachedPdfStore>>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(std::sync::Mutex::default)
-}
-
-/// Shared immutable values make a one-document GET clone only its annotations.
-/// Atomic replacements and in-place edits invalidate via inode/ctime/mtime/size;
-/// all metadata and JSON work runs on a blocking worker at the route boundary.
-///
-/// Absent = store vide. Présent mais illisible (vide, tronqué, JSON invalide,
-/// pas un objet) = erreur, copie mise de côté par `atelier_core::durable`, et
-/// rien n'est mis en cache : la lecture suivante relit le disque. Le GET
-/// répond alors une erreur, jamais `[]` en 200, et aucun POST ne réécrit le
-/// fichier par-dessus (c'était tout perdre).
-pub(crate) fn read_pdf_store(path: &Path) -> Result<std::sync::Arc<Value>, String> {
-    let stamp = match fs::metadata(path) {
-        Ok(meta) => PdfStoreStamp::of(&meta),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(std::sync::Arc::new(json!({}))),
-        Err(error) => return Err(format!("{} : {error}", path.display())),
-    };
-    {
-        let cache = pdf_store_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = cache.get(path).filter(|entry| entry.stamp == stamp) { return Ok(cached.value.clone()); }
-    }
-    let store = atelier_core::durable::load_object(path).map_err(|error| error.to_string())?;
-    let value = std::sync::Arc::new(Value::Object(store));
-    // Do not cache a read that raced an external writer. The next GET will
-    // retry; shared-store reads additionally retain their interprocess lock.
-    if stamp.size <= 16 * 1024 * 1024 && PdfStoreStamp::read(path).as_ref() == Some(&stamp) {
-        let mut cache = pdf_store_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 16 || cache.values().map(|entry| entry.bytes).sum::<u64>() + stamp.size > 32 * 1024 * 1024 { cache.clear(); }
-        cache.insert(path.to_path_buf(), CachedPdfStore {bytes:stamp.size, stamp, value:value.clone()});
-    }
-    Ok(value)
-}
-
-/// Sauvegarde du jour puis écriture durable (`atelier_core::durable::save`),
-/// au format de tous les écrivains du store : JSON indenté, saut de ligne final.
-fn write_pdf_store(path: &Path, store: &Value) -> Result<(), String> {
-    let result = atelier_core::durable::save_json_pretty(path, store).map_err(|error| error.to_string());
-    pdf_store_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(path);
-    result
-}
-
-#[cfg(test)]
-mod pdf_store_cache_tests {
-    use super::*;
-
-    #[test]
-    fn cached_reads_share_a_value_and_external_atomic_updates_invalidate_it() {
-        let root = tempfile::tempdir().unwrap(); let path = root.path().join("pdf_annots.json");
-        write_pdf_store(&path, &json!({"a.pdf":[{"id":"old"}]})).unwrap();
-        let first = read_pdf_store(&path).unwrap(); let warm = read_pdf_store(&path).unwrap();
-        assert!(std::sync::Arc::ptr_eq(&first, &warm));
-        atomic_write(&path, br#"{"a.pdf":[{"id":"new"}]}"#).unwrap();
-        let external = read_pdf_store(&path).unwrap();
-        assert_eq!(external["a.pdf"][0]["id"], "new");
-        assert!(!std::sync::Arc::ptr_eq(&first, &external));
-        write_pdf_store(&path, &json!({"a.pdf":[]})).unwrap();
-        assert_eq!(read_pdf_store(&path).unwrap()["a.pdf"], json!([]));
-        // Readers holding the old snapshot remain immutable across writes.
-        assert_eq!(first["a.pdf"][0]["id"], "old");
-    }
-
-    #[test]
-    fn cached_project_stores_never_mix_same_relative_pdf_names() {
-        let a = tempfile::tempdir().unwrap(); let b = tempfile::tempdir().unwrap();
-        let a = a.path().join("pdf_annots.json"); let b = b.path().join("pdf_annots.json");
-        write_pdf_store(&a, &json!({"same.pdf":[{"id":"a"}]})).unwrap();
-        write_pdf_store(&b, &json!({"same.pdf":[{"id":"b"}]})).unwrap();
-        assert_eq!(read_pdf_store(&a).unwrap()["same.pdf"][0]["id"], "a");
-        assert_eq!(read_pdf_store(&b).unwrap()["same.pdf"][0]["id"], "b");
-    }
-
-    #[test]
-    fn an_unreadable_store_is_an_error_that_is_never_cached() {
-        for (case, raw) in atelier_core::durable::UNREADABLE_SAMPLES {
-            let root = tempfile::tempdir().unwrap(); let path = root.path().join("pdf_annots.json");
-            fs::write(&path, raw).unwrap();
-            let error = read_pdf_store(&path).unwrap_err();
-            assert!(error.contains("illisible") && error.contains(".corrupt-"), "{case}: {error}");
-            // l'échec n'est pas en cache : une fois réparé, le fichier est relu
-            assert!(pdf_store_cache().lock().unwrap().get(&path).is_none(), "{case}");
-            fs::write(&path, r#"{"a":[]}"#).unwrap();
-            assert_eq!(read_pdf_store(&path).unwrap()["a"], json!([]), "{case}");
-        }
-    }
-}
-
 fn annotation_id(value: &Value) -> Option<String> {
-    value.get("id").and_then(|id| match id {
+    value.get("id").and_then(annotation_key)
+}
+
+fn annotation_key(id: &Value) -> Option<String> {
+    match id {
         Value::String(id) => Some(id.clone()),
         Value::Number(id) => Some(id.to_string()),
         _ => None,
-    })
+    }
 }
 
 /// Fusion additive d'un ancien store de projet vers le store Zotero commun.
 /// Le commun gagne en cas de meme id : il contient l'etat le plus recent
 /// (par exemple une note modifiee apres migration).
-fn merge_legacy_zotero_entries(shared: &mut Value, legacy: &Value) -> bool {
-    if !shared.is_object() {
-        *shared = json!({});
-    }
-    let Some(shared) = shared.as_object_mut() else {
-        return false;
-    };
-    let Some(legacy) = legacy.as_object() else {
-        return false;
-    };
-    let mut changed = false;
-    for (rel, old_value) in legacy {
-        if !is_zotero_pdf_rel(rel) {
-            continue;
-        }
-        let Some(old_annots) = old_value.as_array() else {
-            continue;
-        };
-        let current = shared.entry(rel.clone()).or_insert_with(|| json!([]));
-        let Some(current_annots) = current.as_array_mut() else {
-            *current = json!([]);
-            let Some(current_annots) = current.as_array_mut() else {
-                continue;
-            };
-            for annot in old_annots {
-                current_annots.push(annot.clone());
-            }
-            changed |= !old_annots.is_empty();
-            continue;
-        };
-        for annot in old_annots {
-            let duplicate = annotation_id(annot)
-                .map(|id| {
-                    current_annots
-                        .iter()
-                        .any(|item| annotation_id(item).as_deref() == Some(&id))
-                })
-                .unwrap_or_else(|| current_annots.contains(annot));
-            if !duplicate {
-                current_annots.push(annot.clone());
-                changed = true;
-            }
+fn merge_legacy_zotero_entries(current: &mut Vec<Value>, legacy: Vec<Value>) -> bool {
+    let before = current.len();
+    let mut ids: HashSet<_> = current.iter().filter_map(annotation_id).collect();
+    for annot in legacy {
+        let duplicate = annotation_id(&annot)
+            .map(|id| !ids.insert(id))
+            .unwrap_or_else(|| current.contains(&annot));
+        if !duplicate {
+            current.push(annot);
         }
     }
-    changed
+    current.len() != before
 }
 
 fn migration_key(root: &Path) -> String {
@@ -1087,29 +1035,25 @@ fn migration_key(root: &Path) -> String {
 /// fois l'ancien store du projet courant. Plusieurs serveurs Galerie peuvent
 /// ainsi partager le fichier sans perdre la derniere ecriture.
 ///
-/// Un store partagé illisible est une erreur : `operation` ne le voit jamais
-/// et rien n'est réécrit. Un journal de migration ou un store de projet
+/// Un store partagé illisible fait échouer l'opération sans aucune réécriture.
+/// Un journal de migration ou un store de projet
 /// illisible fait seulement remettre la migration à plus tard.
-fn with_shared_pdf_store<T>(
-    root: &Path,
-    operation: impl FnOnce(&mut std::sync::Arc<Value>) -> Result<(T, bool), String>,
-) -> Result<T, String> {
+fn shared_pdf_store(root: &Path, update: Option<(&str, &Value)>) -> Result<PdfStore, String> {
     let shared_path = shared_pdf_annots_path(root);
     let legacy_path = legacy_pdf_annots_path(root);
     let _lock = pdf_annots::lock(atelier_core::durable::parent_dir(&shared_path))?;
 
-    let mut store = read_pdf_store(&shared_path)?;
+    let mut store = PdfStore::read(&shared_path)?;
     let ledger_path = shared_path.with_file_name("pdf_annots_migrations.json");
     let key = migration_key(root);
     let mut ledger = None;
-    let mut legacy = None;
     if shared_path != legacy_path {
-        match read_pdf_store(&ledger_path) {
-            Ok(entries) if entries.get(&key).and_then(Value::as_bool) != Some(true) => {
-                match read_pdf_store(&legacy_path) {
+        match PdfStore::read(&ledger_path) {
+            Ok(entries) if entries.document(&key)? != Value::Bool(true) => {
+                match PdfStore::read(&legacy_path) {
                     Ok(old) => {
+                        store.import_legacy(&old)?;
                         ledger = Some(entries);
-                        legacy = Some(old);
                     }
                     Err(error) => eprintln!("[atelier-gallery] migration remise : {error}"),
                 }
@@ -1118,20 +1062,19 @@ fn with_shared_pdf_store<T>(
             Err(error) => eprintln!("[atelier-gallery] migration remise : {error}"),
         }
     }
-    let migrated = legacy
-        .as_ref()
-        .is_some_and(|old| merge_legacy_zotero_entries(std::sync::Arc::make_mut(&mut store), old));
-    let (value, changed) = operation(&mut store)?;
-    if migrated || changed {
-        write_pdf_store(&shared_path, &store)?;
-    }
     if let Some(mut ledger) = ledger {
-        if let Some(entries) = std::sync::Arc::make_mut(&mut ledger).as_object_mut() {
-            entries.insert(key, Value::Bool(true));
-        }
-        write_pdf_store(&ledger_path, &ledger)?;
+        // Seule l'importation additive peut précéder le journal. Si celui-ci
+        // échoue, on pourra la rejouer sans ressusciter une note supprimée
+        // par la première requête, ni rendre une erreur après l'avoir effacée.
+        store.commit()?;
+        ledger.put(&key, &true)?;
+        ledger.commit()?;
     }
-    Ok(value)
+    if let Some((rel, body)) = update {
+        store.update_document(rel, body)?;
+        store.commit()?;
+    }
+    Ok(store)
 }
 
 /// Fil de réponses d'une note (`thread`, messages à `id`) : l'agent y ajoute
@@ -1146,23 +1089,38 @@ fn keep_stored_thread_messages(stored: Option<&Value>, mut annots: Value) -> Val
         return annots;
     };
     let message_id = |m: &Value| m.get("id").and_then(Value::as_str).map(str::to_string);
+    // Le premier exemplaire reste prioritaire, y compris sans fil de réponses.
+    let mut by_id = HashMap::with_capacity(stored.len());
+    for annot in stored {
+        if let Some(id) = annotation_id(annot) {
+            by_id.entry(id).or_insert(annot);
+        }
+    }
     for annot in list.iter_mut() {
-        let Some(id) = annotation_id(annot) else { continue };
-        let Some(old) = stored
-            .iter()
-            .find(|a| annotation_id(a).as_deref() == Some(id.as_str()))
+        let Some(id) = annotation_id(annot) else {
+            continue;
+        };
+        let Some(old) = by_id
+            .get(&id)
             .and_then(|a| a.get("thread"))
             .and_then(Value::as_array)
         else {
             continue;
         };
-        let Some(object) = annot.as_object_mut() else { continue };
+        let Some(object) = annot.as_object_mut() else {
+            continue;
+        };
         let thread = object.entry("thread").or_insert_with(|| json!([]));
-        let Some(thread) = thread.as_array_mut() else { continue };
+        let Some(thread) = thread.as_array_mut() else {
+            continue;
+        };
+        let mut seen: HashSet<_> = thread.iter().filter_map(message_id).collect();
         let mut added = false;
         for message in old {
-            let Some(mid) = message_id(message) else { continue };
-            if !thread.iter().any(|m| message_id(m).as_deref() == Some(mid.as_str())) {
+            let Some(mid) = message_id(message) else {
+                continue;
+            };
+            if seen.insert(mid) {
                 thread.push(message.clone());
                 added = true;
             }
@@ -1174,51 +1132,32 @@ fn keep_stored_thread_messages(stored: Option<&Value>, mut annots: Value) -> Val
     annots
 }
 
+fn annotation_ids<'a>(ids: &'a Value, field: &str) -> Result<HashSet<&'a str>, String> {
+    ids.as_array()
+        .and_then(|list| list.iter().map(Value::as_str).collect::<Option<HashSet<_>>>())
+        .ok_or_else(|| format!("{field} must be an array of strings"))
+}
+
 fn updated_annotations(store: &Value, rel: &str, body: &Value) -> Result<Value, String> {
-    if let Some(ids) = body.get("removeIds") {
-        let Some(ids) = ids
-            .as_array()
-            .filter(|ids| ids.iter().all(Value::is_string))
-        else {
-            return Err("removeIds must be an array of strings".into());
-        };
-        let existing = store.get(rel).cloned().unwrap_or_else(|| json!([]));
-        return Ok(json!(
-            existing
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|annot| {
-                    let Some(id) = annotation_id(annot) else {
-                        return true;
-                    };
-                    !ids.iter()
-                        .any(|remove| remove.as_str() == Some(id.as_str()))
-                })
-                .collect::<Vec<_>>()
-        ));
-    }
-    let mut annots = keep_stored_thread_messages(store.get(rel), body.get("annots").cloned().unwrap_or_else(|| json!([])));
+    let mut annots = keep_stored_thread_messages(
+        store.get(rel),
+        body.get("annots").cloned().unwrap_or_else(|| json!([])),
+    );
     if let Some(list) = annots.as_array_mut() {
         crate::feedback::keep_reviewer_notes(store, rel, list);
     }
     let Some(known) = body.get("known") else {
         return Ok(annots);
     };
-    let Some(known) = known
-        .as_array()
-        .filter(|ids| ids.iter().all(Value::is_string))
-    else {
-        return Err("known must be an array of strings".into());
-    };
-    let Some(list) = annots.as_array() else {
+    let known = annotation_ids(known, "known")?;
+    let Some(list) = annots.as_array_mut() else {
         return Ok(annots);
     };
     // `known` = ids que l'écrivain a vus dans le store. Une annotation du
     // store qu'il n'a jamais vue a été posée ailleurs (MCP, autre fenêtre)
     // pendant qu'il travaillait : on la garde au lieu de l'écraser. Une
     // annotation vue puis absente de `annots` a été retirée exprès.
-    let mut merged = list.clone();
+    let sent: HashSet<_> = list.iter().filter_map(annotation_id).collect();
     for annot in store
         .get(rel)
         .and_then(Value::as_array)
@@ -1228,64 +1167,54 @@ fn updated_annotations(store: &Value, rel: &str, body: &Value) -> Result<Value, 
         let Some(id) = annotation_id(annot) else {
             continue;
         };
-        let seen = known.iter().any(|k| k.as_str() == Some(id.as_str()));
-        let sent = list
-            .iter()
-            .any(|item| annotation_id(item).as_deref() == Some(id.as_str()));
-        if !seen && !sent {
-            merged.push(annot.clone());
+        if !known.contains(id.as_str()) && !sent.contains(&id) {
+            list.push(annot.clone());
         }
     }
-    Ok(Value::Array(merged))
+    Ok(annots)
 }
 
-fn apply_pdf_store_update(
-    path: &Path,
-    store: &mut Value,
-    rel: &str,
-    body: &Value,
-) -> Result<(), String> {
-    let new_annots = updated_annotations(store, rel, body)?;
-    if !new_annots.is_array() {
-        return Err("annots must be an array".into());
-    }
-    let clearing = new_annots
-        .as_array()
-        .is_some_and(|annots| annots.is_empty())
-        && store
-            .get(rel)
-            .and_then(Value::as_array)
-            .is_some_and(|annots| !annots.is_empty());
-    if clearing {
-        let backup = PathBuf::from(format!("{}.bak", path.display()));
-        atomic_write(
-            &backup,
-            serde_json::to_vec(store).unwrap_or_default().as_slice(),
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    // `read_pdf_store` ne rend qu'un objet : un autre store n'est jamais remis à {}.
-    store
-        .as_object_mut()
-        .ok_or_else(|| "invalid annotation store".to_string())?
-        .insert(rel.to_string(), new_annots);
-    Ok(())
+#[derive(serde::Serialize)]
+struct PdfAnnotations<T> {
+    annots: T,
 }
 
 pub async fn get_pdfannot(
     State(state): State<AppState>,
     Query(query): Query<PdfAnnotQuery>,
 ) -> impl IntoResponse {
-    let result = tokio::task::spawn_blocking(move || {
-        let rel = query.rel.unwrap_or_default();
-        if is_zotero_pdf_rel(&rel) {
-            with_shared_pdf_store(&state.root, |store| Ok((store.get(&rel).cloned().unwrap_or_else(|| json!([])), false)))
-        } else {
-            Ok(read_pdf_store(&legacy_pdf_annots_path(&state.root))?.get(&rel).cloned().unwrap_or_else(|| json!([])))
+    read_annotations(state, Some(query.rel.unwrap_or_default())).await
+}
+
+/// JSON encodé sur le même fil bloquant que la lecture, après avoir relâché
+/// le verrou inter-processus. Ne matérialiser que les références aux sections.
+async fn read_annotations(state: AppState, rel: Option<String>) -> axum::response::Response {
+    let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let local_path = legacy_pdf_annots_path(&state.root);
+        if let Some(rel) = rel {
+            let store = if is_zotero_pdf_rel(&rel) {
+                shared_pdf_store(&state.root, None)?
+            } else {
+                PdfStore::read(&local_path)?
+            };
+            return Ok(match store.section(&rel) {
+                Some(annots) => Json(PdfAnnotations { annots }).into_response(),
+                None => Json(json!({"annots":[]})).into_response(),
+            });
         }
-    }).await;
+        let shared = shared_pdf_store(&state.root, None)?;
+        let local;
+        let annots = if shared_pdf_annots_path(&state.root) == local_path {
+            shared.entries()
+        } else {
+            local = PdfStore::read(&local_path)?;
+            local.library(&shared)
+        };
+        Ok(Json(PdfAnnotations { annots }).into_response())
+    })
+    .await;
     match result {
-        Ok(Ok(annots)) => (StatusCode::OK, Json(json!({"annots": annots}))).into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err(error)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error),
         Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
@@ -1343,21 +1272,7 @@ pub async fn get_texrevisions(Query(query): Query<TexRevisionsQuery>) -> impl In
 /// GET /pdfannot-all — les annotations Zotero communes, superposees aux
 /// annotations des PDF du projet courant pour la portee « Bibliotheque ».
 pub async fn get_pdfannot_all(State(state): State<AppState>) -> impl IntoResponse {
-    let result = tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        let shared = with_shared_pdf_store(&state.root, |store| Ok((store.clone(), false)))?;
-        let mut combined = (*read_pdf_store(&legacy_pdf_annots_path(&state.root))?).clone();
-        if let (Some(combined), Some(shared)) = (combined.as_object_mut(), shared.as_object()) {
-            for (rel, annots) in shared {
-                if is_zotero_pdf_rel(rel) { combined.insert(rel.clone(), annots.clone()); }
-            }
-        }
-        Ok(combined)
-    }).await;
-    match result {
-        Ok(Ok(annots)) => (StatusCode::OK, Json(json!({"annots":annots}))).into_response(),
-        Ok(Err(error)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error),
-        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
+    read_annotations(state, None).await
 }
 
 pub async fn post_pdfannot(
@@ -1390,24 +1305,28 @@ pub async fn post_pdfannot(
         return json_error(StatusCode::BAD_REQUEST, "rel required");
     }
     let result = tokio::task::spawn_blocking(move || {
-        if is_zotero_pdf_rel(&rel_key) {
-            let shared_path = shared_pdf_annots_path(&state.root);
-            with_shared_pdf_store(&state.root, |store| {
-                apply_pdf_store_update(&shared_path, std::sync::Arc::make_mut(store), &rel_key, &body)?;
-                Ok(((), true))
-            })
-        } else {
-            let store_path = legacy_pdf_annots_path(&state.root);
-            let _lock = pdf_annots::lock(atelier_core::durable::parent_dir(&store_path))?;
-            let mut store = read_pdf_store(&store_path)?;
-            apply_pdf_store_update(&store_path, std::sync::Arc::make_mut(&mut store), &rel_key, &body)?;
-            write_pdf_store(&store_path, &store)
-        }
+        let library = is_zotero_pdf_rel(&rel_key);
+        state.pdf_writes.apply(library, &rel_key, &body, || {
+            if library {
+                shared_pdf_store(&state.root, Some((&rel_key, &body))).map(|_| ())
+            } else {
+                let store_path = legacy_pdf_annots_path(&state.root);
+                let _lock = pdf_annots::lock(atelier_core::durable::parent_dir(&store_path))?;
+                let mut store = PdfStore::read(&store_path)?;
+                store.update_document(&rel_key, &body)?;
+                store.commit()
+            }
+        })
     }).await.unwrap_or_else(|error| Err(error.to_string()));
     match result {
         Ok(()) => (StatusCode::OK, Json(json!({"ok": true}))).into_response(),
+        Err(error) if error == pdf_writes::STALE || error == pdf_writes::CONFLICT => {
+            json_error(StatusCode::CONFLICT, error)
+        }
         Err(error)
-            if error == "removeIds must be an array of strings"
+            if error == pdf_writes::INVALID
+                || error == pdf_writes::INVALID_PATCH
+                || error == "removeIds must be an array of strings"
                 || error == "known must be an array of strings"
                 || error == "annots must be an array" =>
         {
@@ -1809,6 +1728,54 @@ mod tests {
         assert_eq!(progress_json(&root)["running"], json!(false));
     }
 
+    #[tokio::test]
+    async fn un_journal_sans_retours_reste_borne_et_conserve_la_derniere_erreur() {
+        let root = PathBuf::from("/test/log_limit.tex");
+        let _progress = ProgressGuard::start(&root);
+        let mut stream = b"Run number 1 of rule 'pdflatex'\n".to_vec();
+        stream.resize(5 * LOG_TAIL, b'x');
+        let end = b"\n[51]\n! erreur finale\n";
+        stream.extend_from_slice(end);
+        let log = pump_compiler_stream(Some(stream.as_slice()), root.clone()).await;
+        assert!(log.starts_with(b"Run number 1"));
+        assert!(log.ends_with(end));
+        assert!(log.len() <= LOG_HEAD + LOG_TAIL + 64);
+        assert_eq!(progress_json(&root)["page"], 51);
+    }
+
+    #[tokio::test]
+    async fn une_tache_de_compilation_interrompue_ne_bloque_pas_la_suivante() {
+        let root = PathBuf::from("/test/panic_worker.tex");
+        let first = coordinated_compile_with(root.clone(), false, |_, _| async {
+            panic!("arrêt simulé")
+        });
+        let stopped = tokio::time::timeout(Duration::from_secs(2), first).await.unwrap();
+        assert_eq!(stopped["ok"], false);
+        let next = coordinated_compile_with(root, false, |_, _| async { json!({"ok":true}) }).await;
+        assert_eq!(next["ok"], true);
+    }
+
+    #[test]
+    fn la_recuperation_est_visible() {
+        let message = "Copie précédente conservée dans /projet/.fig_thumbs/tex-recuperation";
+        let mut response = json!({
+            "ok": false, "error": "Erreur TeX", "log": "journal intégral\n",
+            "issues": [{"severity": "error", "message": "Erreur TeX", "line": 2}]
+        });
+        signaler_recuperation(&mut response, message);
+        assert_eq!(response["log"], "journal intégral\n");
+        assert_eq!(response["error"], format!("Erreur TeX\n{message}"));
+        assert_eq!(response["issues"][0]["line"], 2);
+        assert_eq!(response["issues"][1]["severity"], "error");
+        assert_eq!(response["issues"][1]["message"], message);
+        assert_eq!(response["issues"][1]["text"][0], message);
+
+        let mut timeout = json!({"ok": false, "error": "compilation > 180 s"});
+        signaler_recuperation(&mut timeout, message);
+        assert_eq!(timeout["issues"][0]["message"], format!("compilation > 180 s\n{message}"));
+        assert_eq!(timeout["error"], timeout["issues"][0]["message"]);
+    }
+
     #[test]
     fn a_failed_compile_that_left_the_pdf_untouched_flags_it_stale() {
         let dir = tempfile::tempdir().unwrap();
@@ -2021,7 +1988,7 @@ mod tests {
 
     #[test]
     fn legacy_zotero_merge_is_additive_and_idempotent() {
-        let mut shared = json!({
+        let shared = json!({
             "zotero/ABCD1234/article.pdf": [
                 {"id": "a1", "note": "version commune"}
             ]
@@ -2036,12 +2003,22 @@ mod tests {
             ]
         });
 
-        assert!(merge_legacy_zotero_entries(&mut shared, &legacy));
-        let annots = shared["zotero/ABCD1234/article.pdf"].as_array().unwrap();
-        assert_eq!(annots.len(), 2);
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join("commun.json");
+        let local = temp.path().join("local.json");
+        fs::write(&common, shared.to_string()).unwrap();
+        fs::write(&local, legacy.to_string()).unwrap();
+        let legacy = PdfStore::read(&local).unwrap();
+        let mut shared = PdfStore::read(&common).unwrap();
+        shared.import_legacy(&legacy).unwrap();
+        shared.commit().unwrap();
+        let mut shared = PdfStore::read(&common).unwrap();
+        let annots = shared.document("zotero/ABCD1234/article.pdf").unwrap();
+        assert_eq!(annots.as_array().unwrap().len(), 2);
         assert_eq!(annots[0]["note"], "version commune");
-        assert!(shared.get("article.pdf").is_none());
-        assert!(!merge_legacy_zotero_entries(&mut shared, &legacy));
+        assert!(shared.section("article.pdf").is_none());
+        shared.import_legacy(&legacy).unwrap();
+        assert_eq!(shared.document("zotero/ABCD1234/article.pdf").unwrap(), annots);
     }
 
     #[test]
@@ -2066,6 +2043,34 @@ mod tests {
             .collect();
         assert_eq!(ids, ["a", "d", "c"]);
         assert_eq!(merged[0]["note"], "modifiée");
+    }
+
+    #[test]
+    fn annotation_ids_merge_across_types_without_reordering_threads_or_unseen_items() {
+        let store = json!({"a":[
+            {"id":7, "thread":[{"id":"p","at":4},{"id":"q","at":3},{"id":"q","at":5}]},
+            {"id":"7", "thread":[{"id":"duplicate","at":0}]},
+            {"id":"8"}, {"id":9}, {"id":"10"}, {"without":"id"}
+        ]});
+        let body = json!({"known":["7","8"],"annots":[
+            {"id":"7","thread":[{"id":"p","at":4,"text":"local"},{"id":"m","at":1}]},
+            {"id":10}
+        ]});
+        assert_eq!(
+            updated_annotations(&store, "a", &body).unwrap(),
+            json!([
+                {"id":"7","thread":[{"id":"m","at":1},{"id":"q","at":3},{"id":"p","at":4,"text":"local"}]},
+                {"id":10}, {"id":9}
+            ])
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("annotations.json");
+        fs::write(&path, store.to_string()).unwrap();
+        let mut view = PdfStore::read(&path).unwrap();
+        view.update_document("a", &json!({"removeIds":["7","8","9"]})).unwrap();
+        view.commit().unwrap();
+        assert_eq!(PdfStore::read(&path).unwrap().document("a").unwrap(),
+            json!([{"id":"10"},{"without":"id"}]));
     }
 
     #[test]

@@ -12,6 +12,19 @@
 @import "tailwindcss/theme.css" layer(theme) prefix(tw);
 @import "tailwindcss/utilities.css" layer(utilities) prefix(tw);
 
+/* Le bundle galerie contient une copie compilée des primitives. Ne jamais
+ * réimporter ses anciennes classes à la place des sources TypeScript. */
+@source not "../../gallery/assets/shadcn-ui";
+
+/* Garder le groupe à gauche du descendant. Les variantes group-has de
+ * Tailwind imbriquent :has dans :is, ce qui élargit les invalidations de
+ * style dans Chromium à chaque mot du chat, même pour les groupes hors du
+ * fil. Même portée et même spécificité, sans cet emboîtement. */
+@custom-variant message-with-footer (:where(.tw\:group\/message):has([data-slot="message-footer"]) &);
+@custom-variant message-with-ghost (:where(.tw\:group\/message):has([data-variant="ghost"]) &);
+@custom-variant input-group-with-input (:where(.tw\:group\/input-group):has(> input) &);
+@custom-variant alert-with-icon (:where(.tw\:group\/alert):has(> svg) &);
+
 /* Sans Preflight, une bordure sans couleur (tw:border-t, tw:border-l…) vaut
  * currentColor : le pied des dialogues tirait un trait blanc en sombre, noir
  * en clair (audit PRIM-02). Seul fragment de Preflight repris : la couleur

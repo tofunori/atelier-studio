@@ -7,7 +7,7 @@ use crate::path_policy::{check_file_readable, normalize_relative};
 use crate::scopes::{has_scope, Scope};
 use crate::state::GatewayState;
 use atelier_protocol::remote::{
-    negotiate_protocol_version, slice_after, NegotiateResult, MAX_PROTOCOL_VERSION,
+    history_bounds, negotiate_protocol_version, slice_after, HistoryCursor, NegotiateResult, MAX_PROTOCOL_VERSION,
     MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
 };
 use axum::body::Bytes;
@@ -616,6 +616,8 @@ async fn create_thread(
 #[serde(rename_all = "camelCase")]
 struct HistoryQuery {
     after_sequence: Option<u64>,
+    epoch: Option<String>,
+    event_id: Option<String>,
 }
 
 async fn get_history(
@@ -645,29 +647,62 @@ async fn get_history(
     let journal = g.journal.clone();
     let has_sidecar = g.config.sidecar_base.is_some();
     drop(g);
-    let mut events = match fixture {
-        Some(events) => events,
-        None => { let thread = thread_id.clone(); tokio::task::spawn_blocking(move || journal.materialize(&thread)).await.map_err(|_| ApiError::not_found("historique indisponible"))? }
+    // A sequence alone cannot distinguish a previous incarnation of the file
+    // or a cursor removed by a rewind. Old phones understand snapshotRequired.
+    let (mut sliced, mut cursor, journal_head) = if let Some(events) = fixture {
+        (slice_after(&events, after), None, 0)
+    } else {
+        let thread = thread_id.clone();
+        let unavailable = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "history_unavailable", "historique indisponible");
+        let captured = tokio::task::spawn_blocking(move || journal.try_read_history(&thread))
+            .await.map_err(|_| unavailable())?.map_err(|_| unavailable())?;
+        if after == 0 {
+            let (events, head, epoch, id) = captured.into_snapshot();
+            let cursor = epoch.as_deref().zip(id.as_deref())
+                .and_then(|(epoch, id)| HistoryCursor::new(epoch, head, id));
+            (events, cursor, head)
+        } else {
+            let replay = q.epoch.as_deref().zip(q.event_id.as_deref())
+                .and_then(|(epoch, id)| HistoryCursor::new(epoch, after, id))
+                .filter(|cursor| Some(cursor.epoch.as_str()) == captured.epoch())
+                .and_then(|cursor| captured.replay_after(after, Some(&cursor.event_id), 4096));
+            let Some((events, head)) = replay else {
+                return Ok(Json(json!({
+                    "type":"history", "threadId":thread_id, "events":[],
+                    "fromSequence":0, "toSequence":0, "complete":false,
+                    "snapshotRequired":true, "historyCursor":null,
+                })));
+            };
+            let id = match events.last() {
+                Some(event) => event.pointer("/meta/eventId").and_then(Value::as_str),
+                None => q.event_id.as_deref(),
+            };
+            let cursor = captured.epoch().zip(id).and_then(|(epoch, id)| HistoryCursor::new(epoch, head, id));
+            (events, cursor, head)
+        }
     };
     if after == 0 && has_sidecar {
         if let Ok(history) = query_readonly(&state, "mobile-history", json!({"type":"getHistory","threadId":thread_id}), "history").await {
-            if let Some(native) = history.get("events").and_then(Value::as_array) { if native.len() >= events.len() { events = native.clone(); } }
+            if let Some(native) = history.get("events").and_then(Value::as_array) {
+                // The Mac may recover more dialogue in fewer rows (tool
+                // receipts are not transcripts). Compare journal positions
+                // rather than preferring the longer array of events.
+                let current = history["historyHeadSequence"].as_u64()
+                    .map_or_else(|| native.len() >= sliced.len(), |head| head >= journal_head);
+                if history["threadId"] == thread_id && current && history["complete"] != false {
+                    sliced = native.clone();
+                    cursor = serde_json::from_value::<HistoryCursor>(history["historyCursor"].clone()).ok();
+                }
+            }
         }
     }
-    let sliced = slice_after(&events, after);
-    let from = sliced
-        .first()
-        .and_then(|e| e.pointer("/meta/sequence").and_then(|v| v.as_u64()))
-        .unwrap_or(0);
-    let to = sliced
-        .last()
-        .and_then(|e| e.pointer("/meta/sequence").and_then(|v| v.as_u64()))
-        .unwrap_or(0);
+    let (from, to) = history_bounds(&sliced);
 
     Ok(Json(json!({
         "type": "history",
         "threadId": thread_id,
         "events": sliced,
+        "historyCursor": cursor,
         "fromSequence": from,
         "toSequence": to,
         "complete": true,
@@ -1729,6 +1764,10 @@ async fn live_events(State(state): State<GatewayState>, headers: HeaderMap, Path
                                 if value["type"]=="event" && value["threadId"]==thread_id {
                                     let event = value.get("event").cloned().unwrap_or(Value::Null);
                                     let _ = channel.events.send(Some(Bytes::from(format!("{event}\n"))));
+                                } else if value["type"] == "historyChanged" && value["threadId"] == thread_id {
+                                    // Discard pending deltas and force even older subscribers to reconnect.
+                                    let _ = channel.events.send(Some(Bytes::from_static(b"{\"kind\":\"historyChanged\"}\n")));
+                                    break;
                                 }
                             }
                         },

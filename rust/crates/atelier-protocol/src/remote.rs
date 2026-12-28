@@ -131,6 +131,39 @@ pub struct HarnessEventMeta {
     pub origin: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCursor {
+    pub epoch: String,
+    pub sequence: u64,
+    pub event_id: String,
+}
+
+impl HistoryCursor {
+    /// A resumable position must survive a JSON round trip through JavaScript.
+    pub fn new(epoch: &str, sequence: u64, event_id: &str) -> Option<Self> {
+        if epoch.trim().is_empty() || event_id.trim().is_empty() || !(1..=9_007_199_254_740_991).contains(&sequence) {
+            return None;
+        }
+        Some(Self { epoch: epoch.into(), sequence, event_id: event_id.into() })
+    }
+}
+
+impl<'de> Deserialize<'de> for HistoryCursor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Position {
+            epoch: String,
+            sequence: u64,
+            event_id: String,
+        }
+        let p = Position::deserialize(deserializer)?;
+        Self::new(&p.epoch, p.sequence, &p.event_id)
+            .ok_or_else(|| serde::de::Error::custom("invalid durable history cursor"))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetHistory {
@@ -139,6 +172,8 @@ pub struct GetHistory {
     pub thread_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_cursor: Option<HistoryCursor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -153,6 +188,8 @@ pub struct HistoryMessage {
     pub complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_cursor: Option<HistoryCursor>,
 }
 
 /// Validate required meta fields on a JSON event object.
@@ -176,6 +213,7 @@ pub fn validate_event_meta(event: &Value) -> Result<HarnessEventMeta, ProtocolEr
 pub struct SequenceCursor {
     pub last_sequence: u64,
     pub seen_event_ids: std::collections::HashSet<String>,
+    pub pending_sequences: std::collections::BTreeSet<u64>,
 }
 
 pub struct ApplyBatchResult {
@@ -188,7 +226,7 @@ pub struct ApplyBatchResult {
 pub fn apply_event_batch(mut cursor: SequenceCursor, events: &[Value]) -> ApplyBatchResult {
     let mut duplicates = 0usize;
     let mut applied = 0usize;
-    let mut seqs: Vec<u64> = Vec::new();
+    // Dense simulation feed only. The durable journal can skip ephemeral numbers.
 
     for ev in events {
         if let Some(meta) = ev.get("meta") {
@@ -199,34 +237,26 @@ pub fn apply_event_batch(mut cursor: SequenceCursor, events: &[Value]) -> ApplyB
                 }
             }
             if let Some(seq) = meta.get("sequence").and_then(|v| v.as_u64()) {
-                seqs.push(seq);
+                if seq > cursor.last_sequence {
+                    cursor.pending_sequences.insert(seq);
+                }
             }
         }
         applied += 1;
     }
 
-    seqs.sort_unstable();
-    let max = seqs.last().copied().unwrap_or(cursor.last_sequence);
-    let mut gaps = Vec::new();
-    for s in (cursor.last_sequence + 1)..=max {
-        if !seqs.contains(&s) {
-            gaps.push(s);
-        }
-    }
-
-    // Contiguous advance
-    let mut last = cursor.last_sequence;
-    for s in &seqs {
-        if *s == last + 1 {
-            last = *s;
-        } else if *s > last + 1 {
+    while let Some(next) = cursor.last_sequence.checked_add(1) {
+        if !cursor.pending_sequences.remove(&next) {
             break;
         }
+        cursor.last_sequence = next;
     }
-    if gaps.is_empty() && !seqs.is_empty() {
-        last = max;
+    let mut gaps = Vec::new();
+    let mut preceding = cursor.last_sequence;
+    for &sequence in &cursor.pending_sequences {
+        gaps.extend((preceding + 1)..sequence);
+        preceding = sequence;
     }
-    cursor.last_sequence = last;
 
     ApplyBatchResult {
         cursor,
@@ -234,6 +264,14 @@ pub fn apply_event_batch(mut cursor: SequenceCursor, events: &[Value]) -> ApplyB
         duplicates,
         gaps,
     }
+}
+
+/// Updating a tool replaces its original row in a materialized snapshot.
+/// Display order therefore need not match the journal sequence order.
+pub fn history_bounds(events: &[Value]) -> (u64, u64) {
+    let mut numbers = events.iter().filter_map(|event| event.pointer("/meta/sequence")?.as_u64());
+    let Some(first) = numbers.next() else { return (0, 0) };
+    numbers.fold((first, first), |(low, high), n| (low.min(n), high.max(n)))
 }
 
 /// Filter events with sequence > after_sequence.
@@ -313,6 +351,16 @@ mod tests {
     }
 
     #[test]
+    fn history_cursor_requires_a_representable_position_and_both_identities() {
+        for (epoch, sequence, id) in [(" ", 1u64, "e"), ("j", 1, ""), ("j", 0, "e"), ("j", 1 << 53, "e")] {
+            let raw = json!({"epoch":epoch,"sequence":sequence,"eventId":id});
+            assert!(serde_json::from_value::<HistoryCursor>(raw).is_err());
+        }
+        let valid = json!({"epoch":"j","sequence":3,"eventId":"e"});
+        assert_eq!(json!(serde_json::from_value::<HistoryCursor>(valid.clone()).unwrap()), valid);
+    }
+
+    #[test]
     fn apply_batch_dedup_and_gaps() {
         let events = vec![
             json!({"kind":"text","text":"a","meta":{
@@ -332,6 +380,26 @@ mod tests {
         assert_eq!(r.duplicates, 1);
         assert_eq!(r.gaps, vec![2]);
         assert_eq!(r.cursor.last_sequence, 1);
+        let event = |n: u64| json!({"meta":{"sequence":n,"eventId":format!("e{n}")}});
+        let r = apply_event_batch(r.cursor, &[event(2), event(3)]);
+        assert_eq!(r.duplicates, 1);
+        assert_eq!(r.cursor.last_sequence, 3);
+        let r = apply_event_batch(r.cursor, &[event(4)]);
+        assert!(r.gaps.is_empty() && r.cursor.pending_sequences.is_empty());
+        assert_eq!(r.cursor.last_sequence, 4);
+        let r = apply_event_batch(r.cursor, &[json!({"meta":{"sequence":1,"eventId":"older"}})]);
+        assert_eq!(r.cursor.last_sequence, 4);
+    }
+
+    #[test]
+    fn history_bounds_follow_the_sequences_even_after_tool_compaction() {
+        let events = [
+            json!({"kind":"tool_update","meta":{"sequence":5}}),
+            json!({"kind":"text","meta":{"sequence":2}}),
+            json!({"kind":"text"}),
+        ];
+        assert_eq!(history_bounds(&events), (2, 5));
+        assert_eq!(history_bounds(&events[2..]), (0, 0));
     }
 
     #[test]

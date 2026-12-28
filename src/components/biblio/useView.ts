@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { matches, NO_FILTER, passes, prepareSearch, queryWords, sortItems, toggleFilter, type Filter, type Filters } from "./filter";
 import { buildPlaces, itemsOf, VIEWS, type Place } from "./places";
 import type { PdfSearch } from "./pdfSearch";
-import { planRows, plainRows, searchRows, type ItemRow, type Row } from "./rows";
+import { planRows, plainRows, searchIndex, searchRows, type ItemRow, type Row } from "./rows";
 import { findText, type LibraryState } from "./store";
 import type { Found, LibraryItem, SortBy } from "./types";
 
@@ -14,12 +14,16 @@ const SORTS: SortBy[] = ["added", "year", "author", "title"];
 /** Le serveur en rend 500 au plus : de quoi compter juste dans un lieu. */
 const FIND_LIMIT = 500;
 
-/** Garde le dernier résultat : rouvrir la surface ne recalcule rien. */
-function once<A extends unknown[], R>(compute: (...args: A) => R): (...args: A) => R {
-  let last: { args: A; value: R } | null = null;
-  return (...args) => {
-    if (!last || last.args.some((arg, i) => arg !== args[i])) last = { args, value: compute(...args) };
-    return last.value;
+/** Réouverture immédiate, sans retenir une ancienne bibliothèque si elle a
+ * été remplacée hors de la surface (par exemple lors d'une citation). */
+function once<K extends object, A extends unknown[], R>(compute: (key: K, ...args: A) => R): (key: K, ...args: A) => R {
+  const cache = new WeakMap<K, { args: A; value: R }>();
+  return (key, ...args) => {
+    const last = cache.get(key);
+    if (last && last.args.every((arg, i) => arg === args[i])) return last.value;
+    const value = compute(key, ...args);
+    cache.set(key, { args, value });
+    return value;
   };
 }
 const sorted = once(sortItems);
@@ -45,8 +49,6 @@ function useFound(search: string): { found: Found | null; pending: boolean } {
   return { found: asked ? answer?.found ?? null : null, pending: asked && answer?.q !== q };
 }
 
-const byId = (items: readonly LibraryItem[]) => new Map(items.map((item) => [item.id, item]));
-
 export function useView(library: LibraryState, sought: PdfSearch | null) {
   const [wanted, setWanted] = useState<Place>(() => (localStorage.getItem(PLACE_KEY) ?? "all") as Place);
   const [sort, setSort] = useState<SortBy>(() => SORTS.find((by) => by === localStorage.getItem(SORT_KEY)) ?? "added");
@@ -67,21 +69,25 @@ export function useView(library: LibraryState, sought: PdfSearch | null) {
   useEffect(() => prepareSearch(items), [items]);
   const words = useMemo(() => queryWords(search), [search]);
   const searching = words.length > 0;
-  const { found, pending } = useFound(search);
+  const { found: reply, pending } = useFound(search);
+  // Une réponse sans extrait actualise la jauge de l'index, sans reconstruire
+  // toutes les rangées déjà trouvées en mémoire.
+  const found = reply && (reply.text.length || reply.annotations.length || reply.annotationsTotal || reply.textTotal) ? reply : null;
   const whole = place === "all" && !filters.size;
+  const scopeIndex = useMemo(() => searchIndex(scope, found), [scope, found]);
   const list = useMemo((): { rows: Row[]; count: number } => {
-    if (searching) return searchRows(scope.filter((item) => matches(item, words)), found, byId(scope), whole, showAll);
+    if (searching) return searchRows(scope.filter((item) => matches(item, words)), found, scopeIndex, whole, showAll);
     if (folder?.collection?.followed && folder.children.length) {
       return { rows: planRows(folder, inPlace, keep), count: scope.length };
     }
     return { rows: plainRows(scope, sort === "added" && place !== "reading"), count: scope.length };
-  }, [searching, words, scope, found, whole, showAll, folder, inPlace, keep, sort, place]);
+  }, [searching, words, scope, found, scopeIndex, whole, showAll, folder, inPlace, keep, sort, place]);
 
   // Trouvé ailleurs que dans ce lieu, avec les mêmes filtres.
   const elsewhere = useMemo(() => {
     if (!searching || place === "all") return 0;
     const everywhere = filters.size ? ordered.filter(keep) : ordered;
-    const { count } = searchRows(everywhere.filter((item) => matches(item, words)), found, byId(everywhere), !filters.size, false);
+    const { count } = searchRows(everywhere.filter((item) => matches(item, words)), found, searchIndex(everywhere, found), !filters.size, false);
     return count - list.count;
   }, [searching, place, filters, keep, ordered, words, found, list.count]);
 
@@ -102,7 +108,7 @@ export function useView(library: LibraryState, sought: PdfSearch | null) {
     places, place, folder, sort, filters, search, words, searching, pending, rows, itemRows, elsewhere,
     /** On regarde celles qui n'ont pas de PDF : les lieux comptent celles-là. */
     bare: filters.has("noPdf") || filters.has("sought"),
-    index: found?.index, inPlace, scope, count: list.count,
+    index: reply?.index, inPlace, scope, count: list.count,
     goTo,
     /** Tout, sans rien chercher ni filtrer. */
     showEverything() {

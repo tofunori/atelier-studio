@@ -17,6 +17,8 @@ export type Image = {
 export type Piloteur = {
   /** Fil de `tours` questions et réponses, puis une question en cours. */
   commencer(options?: { tours?: number; outils?: number }): void;
+  /** Une nouvelle question arrive dans le même fil depuis un autre appareil. */
+  demander(): void;
   /** La réponse s'écrit : `mots` mots, `paquet` mots toutes les `cadence` ms. */
   ecrire(options: { mots: number; paquet?: number; cadence?: number; prefixe?: string }): Promise<void>;
   /** Le texte écrit est une narration : la suite du tour vient après. */
@@ -80,6 +82,14 @@ export function installerPiloteur() {
       passe.push({ kind: "user", text: "La question en cours", ts: Date.now(), meta: { ...meta(), messageId: `m-${tour}` } });
       window.__fil!.ouvrir(FIL, passe as never, Date.now());
       for (let i = 0; i < outils; i += 1) { essai.outil(`passe-${i}`, false); essai.outil(`passe-${i}`, true); }
+    },
+    demander() {
+      tour += 1;
+      ecrit = "";
+      rang = 0;
+      recevoir({ kind: "user", text: "Question à distance", ts: Date.now(), meta: { ...meta(), messageId: `m-${tour}` } });
+      recevoir({ kind: "started", ts: Date.now(), meta: meta(false) });
+      window.__fil!.enCours(Date.now());
     },
     ecrire({ mots, paquet = 3, cadence = 40, prefixe = "" }) {
       return new Promise((resolve) => {

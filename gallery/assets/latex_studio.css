@@ -1432,8 +1432,10 @@ html.tex-read-only #msBar{display:none}
 .bc-card .bc-nav{display:inline-flex;align-items:center;gap:0;color:var(--text-muted,var(--muted))}
 .bc-card .bc-nav .bp-n{font-size:12px;margin-right:4px;font-variant-numeric:tabular-nums}
 #bibBtn[aria-pressed="true"]{background:var(--surface-hover,var(--card2));color:var(--text-primary,var(--txt))}
-/* La carte vit dans la ligne de CodeMirror : sans ses tampons de widget, pas de ligne vide fantôme dessous. */
-.cm-widgetBuffer:has(+ .bc-host),.bc-host ~ .cm-widgetBuffer,.bc-host ~ br{display:none}
+/* La carte termine sa ligne. Masquer ses deux tampons et le retour final
+   sans parcourir les centaines de voisins de chaque espace du texte fluide. */
+.cm-widgetBuffer:has(+ .bc-host),.bc-host + .cm-widgetBuffer,
+.bc-host + br,.bc-host + .cm-widgetBuffer + br{display:none}
 @media (prefers-reduced-motion:reduce){#bibPanel,#bibPanel .bp-spin,#bibPanel .bp-chev,#bibPanel .bp-bar span{animation:none!important;transition:none!important}}
 
 #tbCustom{position:fixed;z-index:400;display:none;width:320px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow-y:auto;box-sizing:border-box;padding:4px;

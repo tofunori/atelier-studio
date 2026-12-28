@@ -53,9 +53,9 @@ const SELECTION_KEY = "atelier-studio.qaSelection";
  *  sur une réponse ne change pas de cerveau en route. */
 function openingSelection(threadId: string | null | undefined, defaultProvider = "claude"): QaSelection {
   const key = threadModelKey(threadId ?? null);
-  const followed = key ? chatSelection(localStorage.getItem(key)) : null;
-  if (followed) return followed;
   try {
+    const followed = key ? chatSelection(localStorage.getItem(key)) : null;
+    if (followed) return followed;
     const saved = JSON.parse(localStorage.getItem(SELECTION_KEY) ?? "null");
     if (saved?.provider && saved.model) return saved;
   } catch { /* choix illisible : on repart de l'agent par défaut */ }
@@ -138,6 +138,7 @@ export default function QuickAsk({
   const [recentsOpen, setRecentsOpen] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [archiveFailure, setArchiveFailure] = useState<string | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteLeft, setQuoteLeft] = useState<number | null>(null);
 
@@ -162,7 +163,8 @@ export default function QuickAsk({
 
   function choose(next: QaSelection) {
     setWanted(next);
-    localStorage.setItem(SELECTION_KEY, JSON.stringify(next));
+    try { localStorage.setItem(SELECTION_KEY, JSON.stringify(next)); }
+    catch { /* le choix reste actif dans cette fenêtre */ }
   }
 
   function receive(event: QaEvent) {
@@ -214,13 +216,20 @@ export default function QuickAsk({
   // fenêtre disparaît, quel que soit le chemin.
   const latest = useRef({ qaId, msgs });
   latest.current = { qaId, msgs };
-  const archive = () => saveRecent(latest.current.qaId, latest.current.msgs);
-  useEffect(() => () => archive(), []);
+  const closing = useRef(false);
+  function archive() {
+    const status = saveRecent(latest.current.qaId, latest.current.msgs);
+    setArchiveFailure(status === "ok" ? null : t(status === "conflict" ? "qa.archive-conflict" : "qa.archive-unavailable"));
+    return status === "ok";
+  }
+  useEffect(() => () => {
+    if (!closing.current) saveRecent(latest.current.qaId, latest.current.msgs);
+  }, []);
 
   /** Change de conversation. Ce qui est écrit dans le champ y reste. */
   function show(id: string, conversation: QaMsg[]) {
+    if (!archive()) return;
     if (busy) stop();
-    archive();
     atBottom.current = true;
     setQaId(id);
     setMsgs(conversation);
@@ -231,9 +240,14 @@ export default function QuickAsk({
     focusInput();
   }
 
-  function close() {
+  function finishClose() {
     if (busy) stop();
+    closing.current = true;
     onClose();
+  }
+
+  function close() {
+    if (archive()) finishClose();
   }
 
   /** Échap ou un clic à côté : la fenêtre se replie si l'on y perdrait
@@ -485,6 +499,12 @@ export default function QuickAsk({
           )}
 
           {failure && <InlineNotice tone="error" className="qa-failure">{failure}</InlineNotice>}
+          {archiveFailure && (
+            <InlineNotice tone="error" className="qa-failure">
+              {archiveFailure}
+              <Button variant="ghost" onClick={finishClose}>{t("qa.discard")}</Button>
+            </InlineNotice>
+          )}
 
           {/* Le passage cité et le champ partagent un cadre : c'est ce qui part
               avec la question. */}

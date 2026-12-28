@@ -22,7 +22,7 @@ function createAtelierPdfThumbsApi(){
   const fit = (box: number, tall: number) => Math.min(1, box / tall);
 
   interface Host {
-    scheduler: {enqueue(key: object, work: (job: {cancelled: boolean}) => Promise<boolean>, priority: number, cancel: () => void): Promise<boolean>; cancel(key: object): void};
+    scheduler: {enqueue(key: object, work: (job: {cancelled: boolean; canvas?: HTMLCanvasElement}) => Promise<boolean>, priority: number, cancel: () => void): Promise<boolean>; cancel(key: object): void};
     /** Les feuilles du lecteur, à leur taille. */
     sheets(): HTMLElement[];
     page(n: number): Promise<any>;
@@ -102,7 +102,7 @@ function createAtelierPdfThumbsApi(){
       }
       busy = null; running = false;
     }
-    async function draw(cell: Cell, job: {cancelled: boolean}): Promise<boolean> {
+    async function draw(cell: Cell, job: {cancelled: boolean; canvas?: HTMLCanvasElement}): Promise<boolean> {
       const alive = () => !job.cancelled && cell.near && cells[cell.n - 1] === cell;
       if (!alive()) return false;
       const width = Math.round(cell.sheet.clientWidth * Math.min(2, window.devicePixelRatio || 1));
@@ -110,6 +110,7 @@ function createAtelierPdfThumbsApi(){
       if (!alive()) return false;
       const real = page.getViewport({scale: 1}), viewport = page.getViewport({scale: width / real.width}), canvas = document.createElement("canvas");
       shape(cell, real.height / real.width);
+      job.canvas = canvas;
       canvas.width = width; canvas.height = Math.round(viewport.height);
       const task = cell.task = page.render({canvas, canvasContext: canvas.getContext("2d"), viewport, intent: "display", ...host.params()});
       let whole = false;
@@ -158,6 +159,8 @@ function createAtelierPdfThumbsApi(){
       hide(){ shown = false; if (busy) host.scheduler.cancel(busy); },
       /** Autre document, ou le même recompilé. */
       reset(){
+        watcher?.disconnect(); watcher = null;
+        clearTimeout(resting); resting = 0;
         if (busy) host.scheduler.cancel(busy);
         cells.forEach(release); cells = []; box.replaceChildren();
         if (shown) this.show();
