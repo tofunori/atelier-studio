@@ -8,6 +8,7 @@ pub mod auth;
 pub mod error;
 pub mod hostcheck;
 pub mod notify;
+pub mod pairing_code;
 pub mod path_policy;
 pub mod rate_limit;
 pub mod routes;

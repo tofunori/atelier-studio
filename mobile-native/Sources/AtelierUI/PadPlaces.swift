@@ -49,7 +49,7 @@ struct PadMeasures: Equatable {
     }
     func share(at x: CGFloat) -> Double {
         let low = Self.chatMinimum / rest, high = 1 - Self.workMinimum / rest
-        return low < high ? min(max((x - left) / rest, low), high) : 0.5
+        return low < high ? Double(min(max((x - left) / rest, low), high)) : 0.5
     }
 }
 

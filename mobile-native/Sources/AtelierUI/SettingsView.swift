@@ -403,7 +403,7 @@ struct PairingView: View {
             if welcomes {
                 Text("Associe ton Mac").font(.title.weight(.semibold)).kerning(-0.5).foregroundStyle(AtelierTheme.text)
             }
-            Text(CodeScanner.available ? "Sur le Mac, ouvre Atelier, puis Réglages et Appareils. Vise le code avec l’appareil photo, ou colle le lien." : "Sur le Mac, ouvre Atelier, puis Réglages et Appareils. Copie le lien, puis colle-le ici.")
+            Text("Sur le Mac, dans les réglages d’Atelier : Général, Avancé, Appareils distants, puis Ajouter. " + (CodeScanner.available ? "Vise le code, ou colle le lien." : "Copie le lien, puis colle-le ici."))
                 .foregroundStyle(AtelierTheme.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
             if CodeScanner.available {
                 Group {

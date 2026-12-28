@@ -898,7 +898,7 @@ final class WorkspaceModel {
 
     \section{Relecture}
     Cette page sert à essayer la navigation.
-    Sélectionnez un passage pour le joindre au chat.
+    Sélectionne un passage pour le joindre au chat.
     Aucun résultat scientifique n'est présenté ici.
 
     \end{document}

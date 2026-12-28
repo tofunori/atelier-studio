@@ -13,10 +13,7 @@ import { DialogSurface } from "../../ui/DialogSurface";
 import { Spinner } from "../../ui/Spinner";
 import { showSuccess } from "../../ui/toast";
 import { Input } from "../../shadcn/input";
-import {
-  adminPageApi, isConnected, localSocketApi, pairingLink,
-  type Pairing, type RemoteDevice,
-} from "./remoteDevices";
+import { adminPageApi, isConnected, localSocketApi, type Pairing, type RemoteDevice } from "./remoteDevices";
 import { remoteDevicesText } from "./remoteDevicesText";
 import "./RemoteDevicesGroup.css";
 
@@ -42,6 +39,17 @@ function DeviceRow({ device, onForget }: { device: RemoteDevice; onForget: () =>
   );
 }
 
+/** Le code à viser. Du papier dans les deux thèmes : un appareil photo lit mal un code clair sur foncé. */
+function PairingCode({ qr, label }: { qr: NonNullable<Pairing["qr"]>; label: string }) {
+  const margin = 4;
+  const side = qr.size + 2 * margin;
+  return (
+    <svg className="pairing-qr" role="img" aria-label={label} viewBox={`${-margin} ${-margin} ${side} ${side}`} shapeRendering="crispEdges">
+      <path d={qr.path} />
+    </svg>
+  );
+}
+
 function PairingDialog({ open, pairing, failure, onRenew, onClose }: {
   open: boolean;
   pairing: Pairing | null;
@@ -60,11 +68,11 @@ function PairingDialog({ open, pairing, failure, onRenew, onClose }: {
 
   const left = pairing ? Math.max(0, pairing.expiresAt - Math.floor(now / 1000)) : 0;
   const expired = pairing != null && left === 0;
-  const link = pairing ? pairingLink(pairing) : "";
+  const link = pairing?.link ?? "";
 
   return (
     <DialogSurface open={open} onOpenChange={(next) => { if (!next) onClose(); }}
-      title={text.pairTitle} description={text.pairText} error={failure}
+      title={text.pairTitle} description={pairing && !pairing.qr ? text.pairOutside : text.pairText} error={failure}
       footerStart={pairing && (
         <span className="pairing-left" role={expired ? "status" : "timer"}>
           {expired ? text.expired : text.expiresIn(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`)}
@@ -77,10 +85,13 @@ function PairingDialog({ open, pairing, failure, onRenew, onClose }: {
           <CopyTextButton variant="primary" disabled={!pairing} text={link} label={text.copyLink} />
         )}>
       {pairing ? (
-        <dl className="pairing-words" data-expired={expired || undefined}>
-          {pairing.gatewayUrl && <div><dt>{text.address}</dt><dd>{pairing.gatewayUrl}</dd></div>}
-          <div><dt>{text.code}</dt><dd className="pairing-code">{pairing.code}</dd></div>
-        </dl>
+        <div className="pairing" data-expired={expired || undefined}>
+          {pairing.qr && <PairingCode qr={pairing.qr} label={text.scan} />}
+          <dl className="pairing-words">
+            {pairing.gatewayUrl && <div><dt>{text.address}</dt><dd>{pairing.gatewayUrl}</dd></div>}
+            <div><dt>{text.code}</dt><dd className="pairing-code">{pairing.code}</dd></div>
+          </dl>
+        </div>
       ) : !failure && <div className="pairing-wait"><Spinner /></div>}
     </DialogSurface>
   );

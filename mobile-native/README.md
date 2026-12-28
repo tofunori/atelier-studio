@@ -67,9 +67,9 @@ calcul arrêté porte sa cause (`memory`, `time`, `cancelled`, `machine`). Un Ma
 plus ancien répond 404 : l'écran cache alors ce qu'il ne peut pas montrer.
 
 Association : sur le Mac, Réglages → Général → Avancé → Appareils distants
-(iPhone) → Ajouter → Copier le lien de connexion. Sur l'iPhone, ouvrir le lien
-`atelier-native://pair?address=https://<mac>.<tailnet>.ts.net:8443&code=…`, ou
-le coller dans l'écran d'accueil de l'app. Le jeton de l'appareil reste dans le
+(iPhone) → Ajouter. Sur l'iPhone, viser le code que le Mac montre, ou copier le
+lien `atelier-native://pair?address=https://<mac>.<tailnet>.ts.net:8443&code=…`
+et le coller dans l'app. Le jeton de l'appareil reste dans le
 trousseau iOS. Détails et révocation : [docs/mobile/TAILSCALE_SERVE.md](../docs/mobile/TAILSCALE_SERVE.md).
 
 ## Compiler et tester

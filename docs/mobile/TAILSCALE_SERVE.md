@@ -47,12 +47,15 @@ passerelle écoute sur l'IP Tailscale du Mac, port 18765, et sur
    passerelle par la socket locale
    `~/Library/Application Support/atelier-studio/remote/pair.sock` (mode 0600,
    réservée au compte macOS). Aucun jeton administrateur n'intervient.
-2. **Copier le lien de connexion**. Il a la forme
+2. Le Mac montre un code à viser. **Copier le lien de connexion** donne la même
+   chose à coller :
    `atelier-native://pair?address=https://<machine>.<tailnet>.ts.net:8443&code=<code>`
-   (adresse encodée dans le lien).
-3. Sur l'iPhone : ouvrir ce lien (Notes, Messages, AirDrop), ou dans l'app,
-   Galerie → Connecter le Mac → Coller le lien du Mac. L'app échange le code
-   contre un jeton propre à l'appareil, gardé dans le trousseau iOS.
+   (adresse encodée dans le lien). La passerelle fait les deux
+   (`rust/crates/atelier-remote/src/pairing_code.rs`).
+3. Sur l'iPhone, dans l'app : Viser le code, ou coller le lien (premier écran, ou
+   Réglages → Associer un autre Mac). Ouvrir le lien depuis Notes, Messages ou
+   AirDrop marche aussi. L'app échange le code contre un jeton propre à
+   l'appareil, gardé dans le trousseau iOS.
 
 Dans le simulateur, `python3 mobile-native/scripts/connect-simulator.py <UDID>`
 fait les trois étapes d'un coup.

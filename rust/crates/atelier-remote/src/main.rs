@@ -137,8 +137,20 @@ async fn main() {
                                         if !matches!(read, Ok(Ok(_))) || line.len() > 512 { return; }
                                         let mut g = state.inner.lock().await;
                                         let result = match line.trim() {
-                                            "pair" => g.auth.start_pairing(Some("Atelier iOS".into()))
-                                                .map(|p| serde_json::json!({"code":p.code,"expiresAt":p.expires_at})),
+                                            // « pair https://… » : l'app dit l'adresse de ce Mac, et reçoit
+                                            // aussi le lien et le code à viser.
+                                            command if command == "pair" || command.starts_with("pair ") => {
+                                                let address = command[4..].trim();
+                                                g.auth.start_pairing(Some("Atelier iOS".into())).map(|p| {
+                                                    let mut answer = serde_json::json!({"code":p.code,"expiresAt":p.expires_at});
+                                                    if let Some((link, qr)) = atelier_remote::pairing_code::shown(address, &p.code) {
+                                                        answer["gatewayUrl"] = address.into();
+                                                        answer["link"] = link.into();
+                                                        answer["qr"] = qr;
+                                                    }
+                                                    answer
+                                                })
+                                            },
                                             "devices" => {
                                                 let devices: Vec<_> = g.auth.list_devices().into_iter().map(|d| serde_json::json!({
                                                     "deviceId": d.device_id, "name": d.name, "scopes": d.scopes,
