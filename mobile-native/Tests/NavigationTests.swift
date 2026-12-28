@@ -248,7 +248,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(view.contentOffset.y, 200, accuracy: 0.5, "A layout update must not replay the old request over user scrolling")
     }
     @MainActor func testAdaptiveColorsCanResolveOnBackgroundRenderer() async {
-        let accent = UIColor(AtelierTheme.accent(named: "sage"))
+        let accent = UIColor(AtelierTheme.accent)
         let surface = UIColor(AtelierTheme.surface)
         let components = await Task.detached {
             let traits = UITraitCollection(userInterfaceStyle: .dark)
@@ -500,7 +500,7 @@ final class DeepLinkTests: XCTestCase {
         XCTAssertNil(AtelierLink(try XCTUnwrap(URL(string: "https://thread/abc"))))
     }
 
-    @MainActor func testThreadLinkOpensItsChatAfterLoadingTheCatalogOrShowsTheList() async {
+    @MainActor func testThreadLinkOpensItsChatAfterLoadingTheCatalogOrShowsTheHomeScreen() async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ThreadCatalogProtocol.self]
         let workspace = WorkspaceModel()
@@ -512,8 +512,8 @@ final class DeepLinkTests: XCTestCase {
         XCTAssertFalse(workspace.sidebarRequested)
         workspace.surface = .gallery
         await workspace.openThread(id: "unknown")
-        XCTAssertEqual(workspace.surface, .chat)
-        XCTAssertTrue(workspace.sidebarRequested)
+        XCTAssertEqual(workspace.surface, .home)
+        XCTAssertFalse(workspace.sidebarRequested)
         XCTAssertEqual(workspace.chat.selected?.id, "linked")
     }
 }

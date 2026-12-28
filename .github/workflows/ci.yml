@@ -252,6 +252,21 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -resultBundlePath "$RUNNER_TEMP/AtelierNative.xcresult" \
             test CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+      # Les écrans tels que l'app les dessine, avec des données d'exemple.
+      - name: Photograph the screens
+        if: ${{ !cancelled() }}
+        run: |
+          APP="$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 2 -name AtelierNative.app | head -1)"
+          test -n "$APP" || { echo "Pas d'app construite, rien à photographier."; exit 0; }
+          bash mobile-native/scripts/captures.sh "${{ steps.sim.outputs.udid }}" "$APP" "$RUNNER_TEMP/captures"
+      - name: Upload the screens
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-native-captures
+          path: ${{ runner.temp }}/captures
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload xcresult on failure
         if: failure()
         uses: actions/upload-artifact@v4

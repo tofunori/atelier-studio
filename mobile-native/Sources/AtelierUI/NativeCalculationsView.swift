@@ -11,7 +11,7 @@ struct NativeCalculationsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                EditorialTabs(items: [(value: "all", title: "Tous"), (value: "mac", title: "Mac"), (value: "nas", title: "NAS"), (value: "narval", title: "Narval")], selection: $host)
+                ChipRow(items: [(value: "all", title: "Tous"), (value: "mac", title: "Mac"), (value: "nas", title: "NAS"), (value: "narval", title: "Narval")], selection: $host)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .bottom) { Rectangle().fill(AtelierTheme.separator).frame(height: 0.5) }
                     .accessibilityElement(children: .contain).accessibilityLabel("Emplacement")

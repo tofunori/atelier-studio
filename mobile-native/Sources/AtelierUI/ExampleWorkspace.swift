@@ -1,0 +1,155 @@
+import UIKit
+
+/// A whole workspace without a Mac, for the simulator: the screens CI
+/// photographs, and a place to look at a change. `--example home` and so on.
+@MainActor enum ExampleWorkspace {
+    static func install(in workspace: WorkspaceModel, arguments: [String] = ProcessInfo.processInfo.arguments) {
+        #if targetEnvironment(simulator)
+        guard let index = arguments.firstIndex(of: "--example") else { return }
+        let scene = arguments.indices.contains(index + 1) ? arguments[index + 1] : "home"
+        fill(workspace, now: .now)
+        show(scene, in: workspace)
+        #endif
+    }
+
+    static func fill(_ workspace: WorkspaceModel, now: Date) {
+        workspace.chat.isPreview = true
+        workspace.chatPreferences = ChatPreferences(defaults: UserDefaults(suiteName: "atelier.example") ?? .standard, now: now.addingTimeInterval(-86_400 * 3))
+        workspace.chatPreferences.settings = .init(since: now.addingTimeInterval(-3600 * 5))
+        workspace.gallery.projects = [("p1", "Chapitre1"), ("p2", "GEO1063"), ("p3", "Demo-Neige")].map { .init(projectId: $0.0, name: $0.1) }
+        workspace.gallery.selectedProject = "p1"
+        workspace.gallery.connected = true
+        workspace.home.reach = .live; workspace.home.seenAt = now
+        workspace.chat.connection = .live
+        let ms = now.timeIntervalSince1970 * 1000
+        func minutes(_ value: Double) -> Double { ms - value * 60_000 }
+        workspace.chat.threads = decode([RemoteChatModel.Thread].self, [
+            ["id": "t1", "title": "Pente sans 2021", "provider": "claude", "model": "claude-opus-5-6", "projectId": "p1", "status": "running",
+             "attention": ["requests": [["requestId": "r1", "interactionType": "approval", "title": "Exécution de commande", "detail": "python trace_albedo.py --sans 2021", "at": minutes(1)]],
+                           "excerpt": "Je lance le calcul sans 2021.", "since": minutes(3)]],
+            ["id": "t2", "title": "Correction du TP 2", "provider": "claude", "projectId": "p2", "status": "running",
+             "attention": ["requests": [["requestId": "r2", "interactionType": "user_input", "title": "Question", "at": minutes(6),
+                                         "fields": [["id": "q1", "question": "Combien de points pour la carte sans légende ?", "options": [["label": "Un point"], ["label": "Deux points (recommandé)"], ["label": "Aucun"]], "allowOther": true]]]]]],
+            ["id": "t3", "title": "Tuiles MODIS de 2016 à 2024", "provider": "codex", "projectId": "p1", "status": "running",
+             "attention": ["requests": [], "step": ["name": "Bash", "title": "Lit les tuiles de 2016 à 2024"], "since": minutes(4)]],
+            ["id": "t4", "title": "Légende de la figure 3", "provider": "claude", "projectId": "p1", "status": "idle",
+             "attention": ["requests": [], "excerpt": "La légende tient maintenant en deux lignes, sous l’axe.", "repliedAt": minutes(22)]],
+            ["id": "t5", "title": "Résumé pour le congrès", "provider": "claude", "projectId": "p3", "status": "idle",
+             "attention": ["requests": [], "excerpt": "Voici une version de 250 mots, sans sigle.", "repliedAt": minutes(140)]],
+            ["id": "t6", "title": "Idées de titre", "provider": "claude", "status": "idle",
+             "attention": ["requests": [], "excerpt": "Trois pistes, de la plus sobre à la plus directe.", "repliedAt": minutes(60 * 26)]],
+            ["id": "t7", "title": "Barème du TP 1", "provider": "claude", "projectId": "p2", "status": "idle",
+             "attention": ["requests": [], "excerpt": "Le barème est sur 20, avec un point par erreur d’unité.", "repliedAt": minutes(60 * 75)]]
+        ]) ?? []
+        workspace.chatPreferences.markRead("t5", at: now)
+        workspace.home.reviews = [DocumentReviewNotice(fileId: "f-doc", projectId: "p1", name: "chapitre1.docx", count: 4, agent: "Claude", at: minutes(9))]
+        workspace.home.calculations.snapshot = decode(CalculationSnapshot.self, [
+            "observedAt": now.timeIntervalSince1970, "errors": [[String: Any]](),
+            "runs": [
+                ["id": "c1", "label": "Modèle hiérarchique", "host": "narval", "state": "running", "workDir": "/home/t/Chapitre1", "startedAt": now.timeIntervalSince1970 - 2520,
+                 "progress": ["current": 2800, "total": 4000, "unit": "tirages"], "logTail": ["tirage 2800 sur 4000, 0 divergence"]],
+                ["id": "c2", "label": "Mosaïque MODIS 2024", "host": "nas", "state": "completed", "workDir": "/volume2/Chapitre1", "startedAt": now.timeIntervalSince1970 - 9000, "endedAt": now.timeIntervalSince1970 - 5400]
+            ]
+        ])
+        workspace.gallery.remoteItems = files(now: now)
+    }
+    private static func decode<T: Decodable>(_ type: T.Type, _ value: Any) -> T? {
+        guard let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+        do { return try JSONDecoder().decode(type, from: data) } catch { assertionFailure("Exemple illisible : \(error)"); return nil }
+    }
+
+    private static func show(_ scene: String, in workspace: WorkspaceModel) {
+        switch scene {
+        case "home": workspace.path = WorkspacePath(tab: .home, routes: [])
+        case "home-quiet":
+            workspace.home.reviews = []
+            for index in workspace.chat.threads.indices { workspace.chat.threads[index].attention?.requests = [] }
+            workspace.chat.threads.removeAll { ["t1", "t2"].contains($0.id) }
+            workspace.path = WorkspacePath(tab: .home, routes: [])
+        case "home-asleep":
+            workspace.home.reach = .asleep
+            workspace.home.seenAt = Calendar.current.date(byAdding: .minute, value: -43, to: .now)
+            workspace.path = WorkspacePath(tab: .home, routes: [])
+        case "files": workspace.select(.files)
+        case "articles": workspace.select(.articles)
+        case "calculations": workspace.open(.calculations)
+        case "settings": workspace.open(.settings(.main))
+        case "appearance": workspace.open(.settings(.appearance))
+        case "chat", "chat-request", "chat-running": openChat(scene, in: workspace)
+        default: break
+        }
+    }
+
+    private static func openChat(_ scene: String, in workspace: WorkspaceModel) {
+        guard let thread = workspace.chat.threads.first(where: { $0.id == "t1" }) else { return }
+        workspace.chat.select(thread, workspace: workspace)
+        workspace.chat.connection = .live; workspace.chat.live = true
+        var events: [[String: Any]] = []
+        var sequence = 0
+        func add(_ kind: String, _ turn: String, _ fields: [String: Any] = [:]) {
+            sequence += 1
+            var event = fields
+            event["kind"] = kind
+            event["meta"] = ["eventId": "e\(sequence)", "turnId": turn, "threadId": "t1", "sequence": sequence, "itemId": fields["id"] ?? "i\(sequence)", "messageId": "m\(sequence)"]
+            events.append(event)
+        }
+        add("user", "u1", ["text": "La pente tient-elle si on retire l’été 2021 ?"])
+        add("started", "u1")
+        add("thinking", "u1", ["text": "Il faut d’abord voir comment trace_albedo.py choisit les années, puis ajouter une option qui en retire une sans toucher aux données."])
+        add("tool", "u1", ["id": "a1", "name": "Read", "status": "completed", "detail": "/Users/t/Chapitre1/figures/trace_albedo.py", "durationMs": 300])
+        add("edit", "u1", ["id": "a2", "name": "Edit", "status": "completed", "files": [["path": "/Users/t/Chapitre1/figures/trace_albedo.py", "before": "ap.add_argument(\"--sortie\")\nargs = ap.parse_args()\n", "after": "ap.add_argument(\"--sortie\")\nap.add_argument(\"--sans\", type=int, nargs=\"*\", default=[])\nargs = ap.parse_args()\n"]]])
+        if scene != "chat" {
+            if scene == "chat-request" {
+                add("interaction", "u1", ["requestId": "r1", "interactionType": "approval", "title": "Exécution de commande", "detail": "python trace_albedo.py --sans 2021", "state": "pending"])
+            } else {
+                workspace.home.reviews = []
+                add("tool", "u1", ["id": "a3", "name": "Bash", "status": "in_progress", "command": "python trace_albedo.py --sans 2021"])
+            }
+        } else {
+            add("tool", "u1", ["id": "a3", "name": "Bash", "status": "completed", "command": "python trace_albedo.py --sans 2021", "output": "pente = -0.0031 par an [-0.0048, -0.0014]", "durationMs": 18_000])
+            add("text", "u1", ["text": "Oui. Sans 2021, la pente passe de **−0,0036** à **−0,0031** par an, et son intervalle reste sous zéro.\n\n| Région | Avec 2021 | Sans 2021 |\n| --- | --- | --- |\n| Rocheuses | −0,0041 | −0,0035 |\n| Côte | −0,0029 | −0,0026 |\n\nL’été 2021 accentue la pente, il ne la crée pas."])
+            add("done", "u1")
+        }
+        workspace.chat.applyHistoryBatch(events[...])
+        workspace.surface = .chat
+    }
+
+    // MARK: Files
+
+    private static func files(now: Date) -> [GalleryArtifact] {
+        func file(_ name: String, folder: String, data: Data? = nil, favorite: Bool = false) -> GalleryArtifact {
+            GalleryArtifact(name: name, data: data, fileID: "f-" + name, projectID: "p1", size: data?.count ?? 40_000, favorite: favorite, version: "3", folder: folder)
+        }
+        let source = "\\documentclass{article}\n\\begin{document}\n\\section{Résultats}\nLa pente reste négative dans les trois régions, avec ou sans 2021.\n\n\\subsection{Régions}\nLa Côte perd $0{,}0026$ par an.\n\\end{document}\n"
+        return [
+            file("article.tex", folder: "manuscrit", data: Data(source.utf8)),
+            file("notes.pdf", folder: "manuscrit", data: WorkspaceModel.initialPDFData),
+            file("pentes.csv", folder: "resultats", data: Data("region,annee,albedo\nRocheuses,2016,0.42\nRocheuses,2017,0.41\nCôte,2016,0.51\n".utf8)),
+            file("fig3_pentes.png", folder: "figures", data: figure(seed: 3), favorite: true),
+            file("fig2_carte.png", folder: "figures", data: figure(seed: 2)),
+            file("fig1_series.png", folder: "figures", data: figure(seed: 1)),
+            file("essai_sans2021.png", folder: "figures/explorations", data: figure(seed: 4)),
+            file("trace_albedo.py", folder: "figures", data: Data("import argparse\nap = argparse.ArgumentParser()\nap.add_argument(\"--sans\", type=int, nargs=\"*\")\n".utf8))
+        ]
+    }
+    /// A plain chart, drawn here so that no real figure ships with the app.
+    private static func figure(seed: Int) -> Data? {
+        let size = CGSize(width: 900, height: 600)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: size))
+            UIColor(white: 0.25, alpha: 1).setStroke()
+            let axes = UIBezierPath(); axes.lineWidth = 3
+            axes.move(to: CGPoint(x: 90, y: 50)); axes.addLine(to: CGPoint(x: 90, y: 520)); axes.addLine(to: CGPoint(x: 850, y: 520)); axes.stroke()
+            for (line, color) in [UIColor(red: 0.16, green: 0.38, blue: 0.62, alpha: 1), UIColor(red: 0.78, green: 0.38, blue: 0.25, alpha: 1)].enumerated() {
+                color.setStroke()
+                let path = UIBezierPath(); path.lineWidth = 6; path.lineJoinStyle = .round
+                for step in 0..<9 {
+                    let x = 110 + Double(step) * 88
+                    let y = 170 + Double(line) * 130 + Double(step) * 14 + sin(Double(step * (seed + line + 1))) * 34
+                    if step == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+                }
+                path.stroke()
+            }
+        }.pngData()
+    }
+}

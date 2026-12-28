@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct MessageRevision: Codable, Sendable {
+struct MessageRevision: Codable, Sendable, Equatable {
     let rootThreadId: String
     let parentThreadId: String
     let sourceEventId: String

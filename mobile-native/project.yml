@@ -19,6 +19,8 @@ targets:
             CFBundleURLSchemes: [atelier-native]
         NSMicrophoneUsageDescription: Dicter un message après avoir touché le microphone.
         NSSpeechRecognitionUsageDescription: Transcrire votre dictée pour la relire avant de l’envoyer.
+        NSCameraUsageDescription: Viser le code que montre ton Mac, ou joindre une photo à un message.
+        NSPhotoLibraryAddUsageDescription: Enregistrer une figure dans Photos quand tu le demandes.
         NSLocalNetworkUsageDescription: Accéder aux artefacts de vos projets sur votre Mac.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

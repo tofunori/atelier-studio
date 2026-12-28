@@ -100,7 +100,7 @@ struct NativeDocumentView: View {
                         Image(systemName: review.pendingChunks.isEmpty ? "checkmark" : "arrow.left.arrow.right")
                         if !review.pendingChunks.isEmpty { Text("\(review.pendingChunks.count)").monospacedDigit() }
                     }.font(.caption).frame(minWidth: 44, minHeight: 44)
-                }.foregroundStyle(AtelierTheme.accent(named: "sage"))
+                }.foregroundStyle(AtelierTheme.text)
                     .accessibilityLabel("\(review.pendingChunks.count) modifications. Afficher ou masquer le diff")
                     .accessibilityIdentifier("document.reviewToggle")
             }

@@ -5,16 +5,12 @@ struct NativeChatView: View {
     var composing: FocusState<Bool>.Binding
     var showsComposer = true
     @AppStorage("atelier.follow") private var followPreference = true
-    @AppStorage("atelier.density") private var density = "comfortable"
     @State private var showingWork = false
     @State private var showingOptions = false
-    @State private var showingConnection = false
     @State private var followsResponse = true
     @State private var nearBottom = true
     @State private var returnRequest = UUID()
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @AppStorage("atelier.motion") private var motion = "native"
-    private var reduceMotion: Bool { systemReduceMotion || motion == "off" }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         @Bindable var chat = workspace.chat
         Group {
@@ -25,7 +21,7 @@ struct NativeChatView: View {
                     Text("Reprenez une conversation dans le menu ou commencez un nouveau chat.")
                 } actions: {
                     Button("Nouvelle conversation", systemImage: "square.and.pencil") { workspace.newChatRequested = true }
-                    Button("Mes conversations", systemImage: "sidebar.left") { workspace.sidebarRequested = true }
+                    Button("Voir les chats", systemImage: "tray") { workspace.surface = .home }
                 }
             }
             else { chatContent }
@@ -36,7 +32,7 @@ struct NativeChatView: View {
             }
         }
         .background(AtelierTheme.background)
-        .toolbar(composing.wrappedValue ? .hidden : .visible, for: .tabBar)
+        .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if workspace.chat.selected != nil {
                 // Plain icons on the opaque bar, without the iOS 26 glass capsule.
@@ -46,7 +42,6 @@ struct NativeChatView: View {
                     Menu {
                         Button("Autorisations · " + chat.permissionMode.title, systemImage: "slider.horizontal.3") { showingOptions = true }
                         Button("Travail du Mac", systemImage: "desktopcomputer") { showingWork = true }
-                        Button("Connexion · " + chat.connectionLabel, systemImage: "network") { showingConnection = true }
                     } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Options du chat")
                 }.sharedBackgroundVisibility(.hidden)
             }
@@ -55,15 +50,7 @@ struct NativeChatView: View {
         .onChange(of: workspace.focusChatRequest) { _, _ in showingWork = false; composing.wrappedValue = true }
         .sheet(isPresented: $showingOptions) { ChatOptionsView(chat: chat) }
         .sheet(isPresented: $showingWork) { RemoteWorkView(workspace: workspace) }
-        .sheet(isPresented: $showingConnection) { ChatConnectionDetails(chat: chat) }
-        .onChange(of: chat.completedResponse) { _, _ in
-            if chat.connection == .live && chat.error == nil {
-                Task { await chat.deliverPrepared(using: workspace.gallery, automatic: true, workspace: workspace) }
-            }
-        }
         .sheet(isPresented: $workspace.chatPickerRequested) { ConversationPicker(workspace: workspace) }
-        .task(id: "\(chat.selected?.id ?? ""):\(chat.reconnectGeneration)") { await chat.observe(using: workspace.gallery) }
-        .task { if chat.providers.isEmpty { await chat.loadCatalog(using: workspace.gallery) } }
     }
     private var chatContent: some View {
         let chat = workspace.chat
@@ -120,15 +107,14 @@ private struct ChatReturnToBottomButton: View {
     let returning: Bool
     let reduceMotion: Bool
     var action: () -> Void
-    @AppStorage("atelier.accent") private var accent = "sage"
     var body: some View {
         Button(action: action) {
             Image(systemName: "arrow.down")
                 .font(.system(size: 18, weight: .medium, design: .rounded))
-                .foregroundStyle(AtelierTheme.accent(named: accent))
+                .foregroundStyle(AtelierTheme.text)
                 .frame(width: 44, height: 44)
                 .background(AtelierTheme.surface, in: Circle())
-                .overlay { Circle().strokeBorder(AtelierTheme.accent(named: accent).opacity(0.24), lineWidth: 0.75) }
+                .overlay { Circle().strokeBorder(AtelierTheme.separator, lineWidth: 0.75) }
                 .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
                 .contentShape(Circle())
         }

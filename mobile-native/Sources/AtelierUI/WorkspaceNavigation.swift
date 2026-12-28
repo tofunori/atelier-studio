@@ -1,0 +1,217 @@
+import SwiftUI
+
+/// The three places of the app. Everything else opens over one of them.
+enum WorkspaceTab: String, CaseIterable, Hashable, Codable {
+    case home, files, articles
+    var title: String { switch self { case .home: "Accueil"; case .files: "Fichiers"; case .articles: "Articles" } }
+    var symbol: String { switch self { case .home: "tray"; case .files: "folder"; case .articles: "books.vertical" } }
+}
+
+/// What opens over a tab. A route names a screen, its content lives in the workspace.
+enum WorkspaceRoute: Hashable {
+    case chat, document, calculations
+    /// All the figures of the selected project, or those of one folder.
+    case figures(folder: String?)
+    case documents
+    case folder(String)
+    case search
+    case settings(SettingsPage)
+
+    /// Screens that belong to a list and stay under a document opened from it.
+    var browses: Bool {
+        switch self { case .figures, .documents, .folder, .search: true; default: false }
+    }
+}
+
+/// One rule for every « open this » of the app: a screen already open is
+/// returned to, never stacked twice.
+struct WorkspacePath: Equatable {
+    var tab: WorkspaceTab
+    var routes: [WorkspaceRoute]
+
+    func showing(_ route: WorkspaceRoute) -> WorkspacePath {
+        var next = self
+        if let index = routes.firstIndex(of: route) { next.routes = Array(routes[...index]) }
+        else { next.routes.append(route) }
+        return next
+    }
+    func showing(_ surface: WorkspaceModel.Surface) -> WorkspacePath {
+        switch surface {
+        case .chat: showing(.chat)
+        case .document: showing(.document)
+        case .calculations: showing(.calculations)
+        case .home: WorkspacePath(tab: .home, routes: [])
+        case .gallery: list(.files)
+        case .articles: list(.articles)
+        }
+    }
+    /// Back to a list, at the folder where the document was opened.
+    private func list(_ target: WorkspaceTab) -> WorkspacePath {
+        WorkspacePath(tab: target, routes: tab == target ? Array(routes.prefix { $0.browses }) : [])
+    }
+    /// The surface the person looks at.
+    var surface: WorkspaceModel.Surface {
+        switch routes.last {
+        case .chat: .chat
+        case .document: .document
+        case .calculations: .calculations
+        case .figures, .documents, .folder: .gallery
+        case .search, .settings, nil:
+            switch tab { case .home: .home; case .files: .gallery; case .articles: .articles }
+        }
+    }
+}
+
+extension WorkspaceModel {
+    /// Tabs keep their place; touching the current one returns to its start.
+    func select(_ target: WorkspaceTab) {
+        path = WorkspacePath(tab: target, routes: [])
+    }
+    func open(_ route: WorkspaceRoute) { path = path.showing(route) }
+
+    func project(named id: String?) -> String? {
+        guard let id, !id.isEmpty else { return nil }
+        return gallery.projects.first { $0.id == id }?.name
+    }
+    /// The two letters of a chat's project, `nil` without one.
+    func symbol(for id: String?) -> String? {
+        project(named: id).flatMap { projectSymbols[$0] }
+    }
+    var projectSymbols: [String: String] { ProjectSymbols.make(gallery.projects.map(\.name)) }
+    /// How the assistant of a chat is called: « Claude ».
+    func assistant(_ provider: String) -> String {
+        let label = chat.providers.first { $0.id == provider }?.label ?? provider.capitalized
+        return provider == "claude" ? "Claude" : label
+    }
+    /// The answer on screen is read.
+    func markChatRead() {
+        guard surface == .chat, let selected = chat.selected else { return }
+        let thread = chat.threads.first { $0.id == selected.id } ?? selected
+        chatPreferences.markRead(thread.conversationID, at: max(.now, thread.repliedAt ?? .distantPast))
+    }
+    func openChat(_ thread: RemoteChatModel.Thread) {
+        rememberOpenDocument()
+        let current = chat.conversationThreads.first { $0.conversationID == thread.conversationID } ?? thread
+        chat.select(current, workspace: self)
+        markChatRead()
+    }
+    func feed(project: String? = nil, limit: Int = 12) -> HomeFeed {
+        HomeFeed.make(threads: chat.threads, conversations: chat.conversationThreads, reviews: home.reviews,
+                      answered: chat.answeredRequests, preferences: chatPreferences, project: project,
+                      hidden: sidebarPreferences.settings.hidden, limit: limit)
+    }
+
+    /// A Mac is known, or the app shows its own example.
+    var paired: Bool { gallery.hasAddress || chat.isPreview }
+
+    // MARK: The Mac
+
+    func pair(_ link: String) async throws {
+        try await gallery.connect(link: link)
+        home.connected()
+        chat.reconnect()
+        path = WorkspacePath(tab: .home, routes: [])
+        await chat.loadCatalog(using: gallery)
+        await home.refresh(self, everything: true)
+    }
+    func forgetMac() {
+        gallery.forget()
+        chat.showConversations(workspace: self)
+        chat.threads = []; chat.providers = []
+        home.connected()
+        home.seenAt = nil
+        HomeModel.discardCopy()
+        path = WorkspacePath(tab: .home, routes: [])
+    }
+
+    // MARK: Chats
+
+    func rename(_ thread: RemoteChatModel.Thread, to title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title != thread.title else { return }
+        update(thread, ["title": title]) { $0.title = title }
+    }
+    func move(_ thread: RemoteChatModel.Thread, to project: String) {
+        guard project != thread.projectId ?? "" else { return }
+        update(thread, ["projectId": project]) { $0.projectId = project.isEmpty ? nil : project }
+    }
+    /// Shown at once, and put back when the Mac refuses.
+    private func update(_ thread: RemoteChatModel.Thread, _ body: [String: String], change: (inout RemoteChatModel.Thread) -> Void) {
+        let previous = chat.threads.first { $0.id == thread.id } ?? thread
+        var next = previous
+        change(&next)
+        chat.replace(next)
+        guard !chat.isPreview else { return }
+        Task {
+            do { _ = try await gallery.chatRequest(["threads", thread.id], body: body, method: "PATCH") }
+            catch {
+                chat.replace(previous)
+                home.failure = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: Documents
+
+    /// A document whose bytes are on the phone: it opens without the Mac.
+    struct KeptDocument: Identifiable {
+        let id: UUID
+        let title: String
+        let detail: String
+        let symbol: String
+        let origin: Surface
+    }
+    var keptDocuments: [KeptDocument] {
+        [Surface.gallery, .articles].compactMap { origin in
+            guard let bookmark = lastDocuments[origin] else { return nil }
+            let item = bookmark.artifact
+            let page = savedDocuments[item.id].flatMap { $0.pdfFingerprint.isEmpty ? nil : "Page \($0.page + 1)" }
+            let author = bookmark.article.map { [$0.creators, $0.year].filter { !$0.isEmpty }.joined(separator: ", ") }
+            let detail = [author ?? project(named: item.projectID), page].compactMap { $0 }.joined(separator: " · ")
+            return KeptDocument(id: item.id, title: bookmark.article?.title ?? item.name, detail: detail, symbol: item.symbol, origin: origin)
+        }
+    }
+    func reopen(_ document: KeptDocument) {
+        guard let bookmark = lastDocuments[document.origin] else { return }
+        do {
+            try openArtifact(bookmark.artifact, data: bookmark.data)
+            documentOrigin = document.origin; currentArticle = bookmark.article
+        } catch { home.failure = error.localizedDescription }
+    }
+    /// Opens a document with changes to review, wherever its project is.
+    func openReview(_ review: DocumentReviewNotice) {
+        let item = gallery.remoteItems.first { $0.fileID == review.fileId }
+            ?? GalleryArtifact(id: gallery.identity(project: review.projectId ?? "", file: review.fileId), name: review.name, fileID: review.fileId, projectID: review.projectId)
+        Task { await openFile(item) }
+    }
+    /// Reads a file of the Mac and shows it. One at a time: the last one asked wins.
+    func openFile(_ item: GalleryArtifact) async {
+        opening = item.id
+        defer { if opening == item.id { opening = nil } }
+        do {
+            let data = try await gallery.contents(item)
+            guard opening == item.id else { return }
+            try openArtifact(item, data: data)
+        } catch is CancellationError {}
+        catch {
+            guard opening == item.id, (error as? URLError)?.code != .cancelled else { return }
+            home.failure = error.localizedDescription
+        }
+    }
+}
+
+extension GalleryArtifact {
+    /// The icon of a file in a list, thin and without colour.
+    var symbol: String {
+        if isImage { return "photo" }
+        return switch ext {
+        case "pdf": "doc.richtext"
+        case "docx": "doc.text"
+        case "tex", "bib", "sty", "cls": "function"
+        case "csv", "tsv": "tablecells"
+        case "ipynb": "book.closed"
+        case "py", "r", "sh", "js", "ts", "rs", "swift", "json", "yaml", "yml", "toml": "chevron.left.forwardslash.chevron.right"
+        default: "doc"
+        }
+    }
+}

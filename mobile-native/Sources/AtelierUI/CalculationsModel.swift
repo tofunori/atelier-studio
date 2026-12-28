@@ -49,6 +49,26 @@ struct CalculationRun: Decodable, Identifiable {
         return ["queued":"En attente de ressources", "running":"Progression non fournie", "completed":"Calcul terminé", "failed":"Consulter les dernières nouvelles"][state] ?? "Vérification nécessaire"
     }
 }
+extension CalculationRun {
+    /// Time left, once enough of the work is done to tell.
+    func remaining(now: Date = .now) -> TimeInterval? {
+        guard state == "running", let fraction = progress?.fraction, fraction > 0.02, fraction < 1, let start = startedAt?.date else { return nil }
+        let spent = now.timeIntervalSince(start)
+        guard spent > 5 else { return nil }
+        return spent * (1 - fraction) / fraction
+    }
+    /// One line on the home screen: « Narval, reste 18 min ».
+    func homeLine(now: Date = .now) -> String {
+        if state == "queued" { return location + ", en attente" }
+        if let left = remaining(now: now) { return location + ", reste " + AtelierText.duration(left < 600 ? max(5, left) : (left / 60).rounded() * 60) }
+        if let start = startedAt?.date { return location + ", depuis " + AtelierText.duration(max(0, now.timeIntervalSince(start))) }
+        return location
+    }
+    var endedRecently: Bool {
+        guard let ended = endedAt?.date ?? lastActivityAt?.date else { return false }
+        return Date.now.timeIntervalSince(ended) < 12 * 3600
+    }
+}
 struct CalculationSnapshot: Decodable {
     struct HostError: Decodable {
         let host: String

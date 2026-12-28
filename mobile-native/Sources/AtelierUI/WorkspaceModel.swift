@@ -45,7 +45,7 @@ final class AnnotationDraft: Identifiable {
 
 @MainActor @Observable
 final class WorkspaceModel {
-    enum Surface: Hashable { case chat, document, gallery, articles, calculations }
+    enum Surface: Hashable { case home, chat, document, gallery, articles, calculations }
     enum DocumentMode: String, CaseIterable { case reading = "Lecture", source = "Source", pdf = "PDF" }
     struct Message: Identifiable {
         let id = UUID()
@@ -272,16 +272,43 @@ final class WorkspaceModel {
         surface = .document
     }
 
+    /// The tab and what is open over it. `surface` follows it, and the reverse:
+    /// models say « show the chat », the phone says « went back ».
+    var path = WorkspacePath(tab: .home, routes: [.chat]) {
+        didSet {
+            guard path != oldValue, path.surface != surface else { return }
+            leavingScreen = oldValue.routes.last == .document
+            defer { leavingScreen = false }
+            surface = path.surface
+        }
+    }
+    /// The document still slides away: its pages go once the list has settled.
+    @ObservationIgnored private var leavingScreen = false
+    var home = HomeModel()
+    /// The file being read from the Mac before it opens.
+    var opening: UUID?
+    var chatPreferences = ChatPreferences()
+
     var surface: Surface = .chat {
         willSet { if surface == .document && newValue != .document { rememberOpenDocument() } }
         didSet {
+            if path.surface != surface { path = path.showing(surface) }
             // The sidebar and file picker can return straight to the grid
             // without calling returnToDocumentList. Keep a quick trip to
             // chat warm and discard decoded pages only with a valid bookmark.
-            if surface == documentOrigin && !sourceAvailable && lastDocuments[surface]?.artifact.id == documentID {
-                pdfDocument = nil
-                image = nil
+            releaseClosedDocument(afterTransition: leavingScreen)
+        }
+    }
+    private func releaseClosedDocument(afterTransition: Bool) {
+        guard surface == documentOrigin && !sourceAvailable && lastDocuments[surface]?.artifact.id == documentID else { return }
+        if afterTransition {
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                self?.releaseClosedDocument(afterTransition: false)
             }
+        } else {
+            pdfDocument = nil
+            image = nil
         }
     }
     var editingSource = false

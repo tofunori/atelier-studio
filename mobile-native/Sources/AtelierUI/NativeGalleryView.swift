@@ -66,7 +66,7 @@ struct NativeGalleryView: View {
     private var filterChips: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 12) {
-                EditorialTabs(items: GalleryFilterState.types.map { (value: $0, title: $0 == "Tous" ? "Tout" : $0) },
+                ChipRow(items: GalleryFilterState.types.map { (value: $0, title: $0 == "Tous" ? "Tout" : $0) },
                               selection: Binding(get: { filter }, set: { value in updateFilter { $0.type = value } }))
                 filterToggle("Favoris seulement", symbol: filterState.favoritesOnly ? "star.fill" : "star", on: filterState.favoritesOnly) {
                     updateFilter { $0.favoritesOnly.toggle() }

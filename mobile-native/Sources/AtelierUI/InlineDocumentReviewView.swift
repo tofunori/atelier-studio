@@ -118,7 +118,7 @@ struct InlineDocumentReviewView: View {
         .background(selected ? AtelierTheme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
             if pending {
-                Rectangle().fill(selected ? AtelierTheme.accent(named: "sage") : Color.secondary.opacity(0.3)).frame(width: 2)
+                Rectangle().fill(selected ? AtelierTheme.text2 : Color.secondary.opacity(0.3)).frame(width: 2)
             }
         }
         .accessibilityIdentifier("document.change.\(chunk.id)")

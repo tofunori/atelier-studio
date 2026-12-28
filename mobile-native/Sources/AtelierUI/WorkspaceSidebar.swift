@@ -29,8 +29,6 @@ struct ConversationProjectGroup: Identifiable {
 
 struct WorkspaceSidebar: View {
     @Bindable var workspace: WorkspaceModel
-    /// iPhone: the five sections head the menu, in place of a tab bar.
-    var showsSections = true
     var openSettings: () -> Void
     private var query: String { workspace.sidebarQuery }
     private var collapsed: Set<String> { workspace.sidebarCollapsed }
@@ -54,7 +52,6 @@ struct WorkspaceSidebar: View {
                     }
                 }
             }.padding(.horizontal, 12).padding(.top, 12)
-            if showsSections { sections }
             Text("Conversations").font(.title2.weight(.semibold)).kerning(-0.4)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 10)
             HStack(spacing: 8) {
@@ -115,45 +112,6 @@ struct WorkspaceSidebar: View {
                 catch { return }
             }
         }
-    }
-    /// The five sections as tiles under the menu buttons (editorial B, 2026-11-09).
-    private var sections: some View {
-        HStack(spacing: 6) {
-            sectionTile(.chat, glyph: .chat, title: "Chat")
-            sectionTile(.document, glyph: .document, title: "Fichier", detail: workingFileName)
-            sectionTile(.gallery, glyph: .gallery, title: "Galerie")
-            sectionTile(.articles, glyph: .book, title: "Articles")
-            sectionTile(.calculations, glyph: .calculations, title: "Calculs")
-        }
-        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 14)
-    }
-    private var workingFileName: String? {
-        (workspace.documentOrigin == .gallery ? workspace.viewedArtifact?.name : nil) ?? workspace.lastDocuments[.gallery]?.artifact.name
-    }
-    private func sectionTile(_ target: WorkspaceModel.Surface, glyph: WorkSurfaceGlyph.Kind, title: String, detail: String? = nil) -> some View {
-        let selected = workspace.selectedWorkSurface == target
-        let shape = RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous)
-        return Button {
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            workspace.switchWorkSurface(target)
-        } label: {
-            VStack(spacing: 6) {
-                WorkSurfaceGlyph(kind: glyph).frame(width: 21, height: 21)
-                    .foregroundStyle(selected ? AtelierTheme.accent : AtelierTheme.secondaryText)
-                Text(title).font(.caption.weight(selected ? .medium : .regular)).lineLimit(1).minimumScaleFactor(0.85)
-                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.8))
-            }
-            .frame(maxWidth: .infinity, minHeight: 62)
-            .background(selected ? AtelierTheme.accentSoft : AtelierTheme.card, in: shape)
-            .overlay { if !selected { shape.strokeBorder(AtelierTheme.separator, lineWidth: 0.5) } }
-            .contentShape(shape)
-        }
-        .disabled(target == .document && !workspace.hasWorkingFile)
-        .opacity(target == .document && !workspace.hasWorkingFile ? 0.45 : 1)
-        .accessibilityLabel(title)
-        .accessibilityValue(detail ?? "")
-        .accessibilityIdentifier("surface-" + String(describing: target))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
     private func glassButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(title, systemImage: symbol, action: action)

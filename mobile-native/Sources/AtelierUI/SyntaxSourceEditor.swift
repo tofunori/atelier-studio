@@ -67,7 +67,6 @@ struct SyntaxSourceEditor: UIViewRepresentable {
     var changedRanges: [NSRange] = []
     var revealRange: NSRange? = nil
     var revealRequest: UUID? = nil
-    @AppStorage("atelier.accent") private var accentName = "sage"
     func makeCoordinator() -> Coordinator { Coordinator(workspace: workspace) }
     func makeUIView(context: Context) -> UITextView {
         let view = PositionRestoringSourceView()
@@ -103,18 +102,15 @@ struct SyntaxSourceEditor: UIViewRepresentable {
         var documentID: UUID?
         var applying = false
         var noteIDs: [UUID] = []
-        var accentName: String?
         var changedRanges: [NSRange] = []
         var revealRequest: UUID?
         init(workspace: WorkspaceModel) { self.workspace = workspace }
         func update(_ view: UITextView, changedRanges: [NSRange] = []) {
             let notes = workspace.documentReadingNotes
-            let currentAccent = UserDefaults.standard.string(forKey: "atelier.accent") ?? "sage"
-            let accent = UIColor(AtelierTheme.accent(named: "sage"))
+            let accent = UIColor(AtelierTheme.text2)
             view.tintColor = accent
-            guard documentID != workspace.documentID || view.text != workspace.source || noteIDs != notes.map(\.id) || accentName != currentAccent || self.changedRanges != changedRanges else { return }
+            guard documentID != workspace.documentID || view.text != workspace.source || noteIDs != notes.map(\.id) || self.changedRanges != changedRanges else { return }
             self.changedRanges = changedRanges
-            accentName = currentAccent
             noteIDs = notes.map(\.id)
             let changedDocument = documentID != workspace.documentID
             applying = true

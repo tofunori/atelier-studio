@@ -1,0 +1,106 @@
+import SwiftUI
+
+/// The iPhone: three places under a glass bar, and what opens over them.
+struct PhoneShell: View {
+    @Bindable var workspace: WorkspaceModel
+    var composing: FocusState<Bool>.Binding
+    @State private var visited: Set<WorkspaceTab> = [.home]
+
+    var body: some View {
+        if workspace.paired { stack } else { welcome }
+    }
+    private var stack: some View {
+        NavigationStack(path: $workspace.path.routes) {
+            places
+                .toolbar(workspace.path.tab == .home ? .hidden : .visible, for: .navigationBar)
+                .navigationDestination(for: WorkspaceRoute.self) { screen($0) }
+        }
+        .onChange(of: workspace.path.tab, initial: true) { _, tab in visited.insert(tab) }
+    }
+    private var welcome: some View {
+        ScrollView { PairingView(workspace: workspace, welcomes: true).padding(.top, 60) }
+            .background(AtelierTheme.background)
+    }
+
+    /// The tabs stay mounted once seen: each keeps its place.
+    private var places: some View {
+        ZStack {
+            ForEach(WorkspaceTab.allCases, id: \.self) { tab in
+                if visited.contains(tab) || workspace.path.tab == tab {
+                    place(tab)
+                        .opacity(workspace.path.tab == tab ? 1 : 0)
+                        .allowsHitTesting(workspace.path.tab == tab)
+                        .accessibilityHidden(workspace.path.tab != tab)
+                }
+            }
+        }
+        .background(AtelierTheme.background)
+        .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+        .navigationTitle(workspace.path.tab.title)
+        .navigationBarTitleDisplayMode(.large)
+    }
+    @ViewBuilder private func place(_ tab: WorkspaceTab) -> some View {
+        switch tab {
+        case .home:
+            HomeView(workspace: workspace) { workspace.open(.settings(.main)) }
+                .task(id: workspace.path.routes.isEmpty && workspace.path.tab == .home) {
+                    // Read while the screen shows, and only then.
+                    while !Task.isCancelled && workspace.path.routes.isEmpty && workspace.path.tab == .home {
+                        await workspace.home.refresh(workspace)
+                        do { try await Task.sleep(for: .seconds(workspace.home.reach == .asleep ? 12 : 5)) } catch { return }
+                    }
+                }
+        case .files: NativeGalleryView(workspace: workspace)
+        case .articles: NativeLibraryView(workspace: workspace)
+        }
+    }
+
+    @ViewBuilder private func screen(_ route: WorkspaceRoute) -> some View {
+        switch route {
+        case .chat: NativeChatView(workspace: workspace, composing: composing)
+        case .document:
+            NativeDocumentView(workspace: workspace)
+                .navigationTitle(workspace.currentName).navigationBarTitleDisplayMode(.inline)
+        case .calculations:
+            NativeCalculationsView(workspace: workspace)
+                .navigationTitle("Calculs").navigationBarTitleDisplayMode(.inline)
+        case .settings(let page): SettingsPageView(workspace: workspace, page: page) { workspace.open(.settings($0)) }
+        case .figures, .documents, .folder, .search: NativeGalleryView(workspace: workspace)
+        }
+    }
+
+    private var bar: some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                HStack(spacing: 0) {
+                    ForEach(WorkspaceTab.allCases, id: \.self) { tab in
+                        let selected = workspace.path.tab == tab
+                        Button { workspace.select(tab) } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: tab.symbol).font(.system(size: 19)).frame(height: 24)
+                                Text(tab.title).font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(selected ? AtelierTheme.text : AtelierTheme.text2)
+                            .frame(maxWidth: 86, minHeight: 54)
+                            .background { if selected { Capsule().fill(AtelierTheme.fill) } }
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .overlay(alignment: .topTrailing) {
+                            if tab == .home, !selected, waiting > 0 { SignalDot(kind: .waiting).padding(.top, 9).padding(.trailing, 22) }
+                        }
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("tab-" + tab.rawValue)
+                    }
+                }
+                .padding(4)
+                .atelierGlass(in: Capsule(), interactive: true)
+                Spacer(minLength: 0)
+                RoundGlassButton("Nouveau chat", symbol: "square.and.pencil", side: 62) { workspace.newChatRequested = true }
+                    .accessibilityIdentifier("newChat")
+            }
+        }
+        .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 2)
+    }
+    private var waiting: Int { workspace.feed().waiting.count }
+}

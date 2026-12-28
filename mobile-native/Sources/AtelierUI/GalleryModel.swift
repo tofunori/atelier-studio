@@ -71,6 +71,8 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var hasAddress: Bool { baseURL != nil }
     /// The paired Mac, shown at the foot of the conversation menu.
     var macHost: String? { baseURL?.host }
+    /// Its first name, as a person says it: « MacBook-Pro ».
+    var macName: String { macHost?.split(separator: ".").first.map { $0.allSatisfy { $0.isNumber } ? "Mac" : String($0) } ?? "Mac" }
     var annotationServerID: String? { baseURL?.absoluteString }
     private var baseURL: URL?
     private var token = ""
@@ -117,6 +119,23 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             var item = query; item.merge(attributes) { _, new in new }
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw GalleryError.keychain }
         } else if status != errSecSuccess { throw GalleryError.keychain }
+    }
+
+    /// Forgets the paired Mac. Annotations and drafts stay on the phone.
+    func forget() {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "atelier.gateway"]
+        SecItemDelete(query as CFDictionary)
+        baseURL = nil; token = ""; connected = false; error = nil
+        connectionRevision = UUID()
+        remoteItems = []; cache = ArtifactDataCache(); identities = [:]; projects = []; selectedProject = ""
+        favoriteUpdates = [:]; thumbnailRefusals = [:]
+    }
+    /// The same file keeps the same identity, whichever list names it.
+    func identity(project: String, file: String) -> UUID {
+        let key = project + ":" + file
+        let id = identities[key] ?? UUID()
+        identities[key] = id
+        return id
     }
 
     func connect(address: String, code: String) async throws {
@@ -172,8 +191,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             guard selectedProject == project, refreshID == requestID else { return }
             remoteItems = items.map {
                 let key = project + ":" + $0.fileId
-                let id = identities[key] ?? UUID()
-                identities[key] = id
+                let id = identity(project: project, file: $0.fileId)
                 let update = favoriteUpdates[key]
                 let favorite = (update?.revision ?? 0) > startingFavoriteRevision ? update?.on : $0.favorite
                 return GalleryArtifact(id: id, name: $0.name, fileID: $0.fileId, projectID: project, size: $0.size, favorite: favorite, version: $0.version, folder: $0.folder, archive: $0.archive)
@@ -378,7 +396,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         "\(connectionRevision):\(item.projectID ?? ""):\(id)"
     }
     func invalidate(_ item: GalleryArtifact) { if let id = item.fileID { cache.remove(cacheKey(item, id: id)) } }
-    func chatRequest(_ components: [String], body: [String: Any]? = nil, timeout: TimeInterval = 20, query: [URLQueryItem] = []) async throws -> Data {
+    func chatRequest(_ components: [String], body: [String: Any]? = nil, timeout: TimeInterval = 20, query: [URLQueryItem] = [], method: String = "POST") async throws -> Data {
         guard let baseURL else { throw GalleryError.invalidAddress }
         var url = baseURL.appendingPathComponent("remote/v1")
         for component in components { url.appendPathComponent(component) }
@@ -386,7 +404,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         var request = URLRequest(url: url)
         request.setValue(token, forHTTPHeaderField: "x-atelier-device-token")
         if let body {
-            request.httpMethod = "POST"
+            request.httpMethod = method
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }

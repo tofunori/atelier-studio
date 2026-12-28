@@ -51,7 +51,6 @@ struct ChatAttachMenu: View {
     @State private var importing = false
     @State private var showingMenu = false
     @State private var pendingAction: AttachmentAction?
-    @AppStorage("atelier.accent") private var accent = "sage"
     private enum AttachmentAction { case gallery, photos, files }
 
     var body: some View {
@@ -110,7 +109,7 @@ struct ChatAttachMenu: View {
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: icon).font(.system(size: 19, weight: .regular))
-                    .foregroundStyle(AtelierTheme.accent(named: accent))
+                    .foregroundStyle(AtelierTheme.text2)
                     .frame(width: 40, height: 40)
                     .background(.primary.opacity(0.06), in: Circle())
                 Text(title).font(.body).foregroundStyle(.primary)
