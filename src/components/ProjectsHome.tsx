@@ -23,7 +23,7 @@ import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import { Input } from "./shadcn/input";
 import { LazyBoundary } from "./LazyBoundary";
 import { githubText } from "./github/githubText";
-import type { ProjMeta } from "./Rail";
+import type { ProjMeta } from "../lib/projectMeta";
 import "../styles/projects-home.css";
 
 import { EllipsisIcon, FileIcon, FolderGitIcon, FolderIcon, PlusIcon } from "lucide-react";

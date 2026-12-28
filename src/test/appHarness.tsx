@@ -52,7 +52,7 @@ export const sent = (sock: FakeWS, type: string) => parsed(sock).filter((message
 
 // --- ce qui se lit à l'écran -------------------------------------------------
 export const composer = () => document.querySelector(".composer textarea") as HTMLTextAreaElement;
-export const sidebar = () => document.querySelector(".sidebar") as HTMLElement;
+export const sidebar = () => document.querySelector(".side-col") as HTMLElement;
 export const header = () => document.querySelector(".chat-surface-header")?.textContent ?? "";
 export const bubbles = () => [...document.querySelectorAll(".messages .user-bubble")].map((node) => node.textContent);
 export const waiting = () => screen.queryAllByTestId("queued-follow-up-row")

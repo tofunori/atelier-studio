@@ -4,7 +4,7 @@ import { setLanguage, t } from "../lib/i18n";
 import { makeThread } from "../test/fixtures";
 import { renderUi } from "../test/render";
 import HighlightsPanel from "./HighlightsPanel";
-import type { HighlightEntry } from "./Rail";
+import type { HighlightEntry } from "../lib/highlightsStore";
 
 const entry = (over: Partial<HighlightEntry>): HighlightEntry => ({
   id: "h1", kind: "hl", text: "la neige fraîche", context: "Au printemps, la neige fraîche masque la suie.",

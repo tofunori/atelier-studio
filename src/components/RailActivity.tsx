@@ -1,71 +1,36 @@
-// Zone d'activité du rail (plan 055) — « ce qui tourne sans toi ». Les
-// surfaces étant montées dans la barre du haut, la colonne de gauche ne dit
-// plus que deux choses : où je suis (les projets) et ce qui vit (ici).
-// Règle de fond : AUCUNE progression inventée. Un agent n'a pas de
-// pourcentage — son anneau tourne, il ne se remplit pas.
+// Conversions d'articles en cours, au pied de la colonne : « ce qui tourne sans
+// toi ». Les agents, eux, se lisent sur leur chat. Règle de fond : AUCUNE
+// progression inventée, l'anneau tourne, il ne se remplit pas.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { t } from "../lib/i18n";
-import { useIntegrations } from "../lib/integrations";
+import { CheckIcon, FileIcon, ListChecksIcon, XIcon } from "lucide-react";
 import {
   articleImportSnapshot, fileName, openArticleDialog, stageLabel, subscribeArticleImport,
   type ArticleJob,
 } from "../lib/articleImports";
+import { t } from "../lib/i18n";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import { RowButton } from "./ui/RowButton";
+import "./RailActivity.css";
 
-import { CheckIcon, FileIcon, ListChecksIcon, MessageSquareIcon, XIcon } from "lucide-react";
 export const MAX_PASTILLES = 5;
 /** Un succès s'efface ; un échec attend qu'on le regarde. */
 export const DONE_LINGER_MS = 10_000;
 
-export type ActivityItem = {
-  id: string;
-  kind: "agent" | "article";
-  label: string;
-  /** Seul ce qui tourne a un arc ; le reste est un cercle fermé, immobile. */
-  state: "running" | "review" | "done" | "failed";
-  projectColor?: string;
-  detail: string;
-  onOpen: () => void;
-};
+type State = "running" | "review" | "done" | "failed";
+type Item = { id: string; label: string; state: State; detail: string };
 
-const RING = 2 * Math.PI * 15;
-const RING_STROKE: Record<ActivityItem["state"], string> = {
-  running: "var(--bg-ctl)",
-  review: "var(--border-strong)",
-  done: "color-mix(in srgb, var(--status-success) 60%, transparent)",
-  failed: "color-mix(in srgb, var(--status-error) 60%, transparent)",
-};
-
-function ring(state: ActivityItem["state"]) {
-  return (
-    <svg className="rail-act-ring" viewBox="0 0 34 34" aria-hidden="true">
-      <circle cx="17" cy="17" r="15" fill="none" stroke={RING_STROKE[state]} strokeWidth="1.5" />
-      {state === "running" && (
-        <circle cx="17" cy="17" r="15" fill="none" stroke="var(--accent)" strokeWidth="1.5"
-          strokeLinecap="round" strokeDasharray={`${RING * 0.22} ${RING}`} />
-      )}
-    </svg>
-  );
-}
-
-function glyph(item: ActivityItem) {
-  const Glyph = item.state === "failed" ? XIcon : item.state === "done" ? CheckIcon
-    : item.state === "review" ? ListChecksIcon
-      : item.kind === "article" ? FileIcon : MessageSquareIcon;
-  return <Glyph className="rail-act-glyph" />;
-}
+const GLYPH = { running: FileIcon, review: ListChecksIcon, done: CheckIcon, failed: XIcon } as const;
 
 /** Ce qu'un import a à dire ici : il tourne, il attend un accord, il a échoué
  *  ou il vient d'aboutir. Un PDF encore en file, un doublon ou un brouillon
  *  écarté ne tournent pas : la file de Ragdoc les montre. */
-const ARTICLE_STATE: Partial<Record<ArticleJob["phase"], ActivityItem["state"]>> = {
+const STATE: Partial<Record<ArticleJob["phase"], State>> = {
   converting: "running", writing: "running", ready: "review", error: "failed", done: "done",
 };
 
 /** L'infobulle dit l'étape en cours : c'est souvent le seul endroit regardé
  *  pendant qu'une conversion tourne en arrière-plan. */
-function articleDetail(job: ArticleJob) {
+function detailOf(job: ArticleJob) {
   switch (job.phase) {
     case "error": return t("rail.act-failed");
     case "done": return t("kbs.job-done");
@@ -75,87 +40,55 @@ function articleDetail(job: ArticleJob) {
   }
 }
 
-function articleItems(jobs: ArticleJob[]): ActivityItem[] {
+/** Une réussite s'efface après un court délai : la trace durable vit dans la
+ *  surface Connaissances, pas dans une pastille qui s'accumule. */
+function itemsOf(jobs: readonly ArticleJob[]): Item[] {
   return jobs.flatMap((job) => {
-    const state = ARTICLE_STATE[job.phase];
-    return state ? [{
-      id: job.requestId,
-      kind: "article" as const,
-      label: fileName(job.path),
-      state,
-      detail: articleDetail(job),
-      onOpen: () => openArticleDialog(job.requestId),
-    }] : [];
+    const state = STATE[job.phase];
+    if (!state || (state === "done" && Date.now() - (job.doneAt ?? 0) >= DONE_LINGER_MS)) return [];
+    return [{ id: job.requestId, label: fileName(job.path), state, detail: detailOf(job) }];
   });
 }
 
-export default function RailActivity(p: {
-  /** projets dont un agent travaille — la donnée que le rail avait déjà */
-  running: Set<string>;
-  meta: Record<string, { color?: string; label?: string }>;
-  onSelectProject: (root: string) => void;
-}) {
-  const imports = useSyncExternalStore(subscribeArticleImport, articleImportSnapshot);
-  // Sans Ragdoc configuré, les imports d'article (restaurés du stockage) n'ont
-  // plus de destination : ils ne s'affichent pas.
-  const ragdocOn = useIntegrations().effective.ragdoc;
+export default function RailActivity() {
+  const { jobs } = useSyncExternalStore(subscribeArticleImport, articleImportSnapshot);
   const [menuOpen, setMenuOpen] = useState(false);
   const [, setTick] = useState(0);
+  const items = itemsOf(jobs);
 
-  const agents: ActivityItem[] = [...p.running].map((root) => ({
-    id: `agent:${root}`,
-    kind: "agent" as const,
-    label: root.split("/").pop() ?? root,
-    state: "running" as const,
-    projectColor: p.meta[root]?.color,
-    detail: t("rail.act-agent"),
-    onOpen: () => p.onSelectProject(root),
-  }));
-  // Une réussite s'efface du rail après un court délai — la trace durable vit
-  // dans la surface Connaissances, pas dans une pastille qui s'accumule.
-  const jobs = ragdocOn ? imports.jobs.filter((job) => job.phase !== "done"
-    || Date.now() - (job.doneAt ?? 0) < DONE_LINGER_MS) : [];
-  const items = [...agents, ...articleItems(jobs)];
-
-  // rafraîchit l'affichage pendant qu'un anneau tourne (le temps écoulé vit
-  // dans le store, pas ici — on ne fait que redessiner)
+  // Rien n'annonce qu'un délai est passé : relire tant qu'il en reste un.
+  const lingering = items.some((item) => item.state === "done");
   useEffect(() => {
-    if (!items.some((item) => item.state === "running")) return;
+    if (!lingering) return;
     const timer = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [items.length, items.some((item) => item.state === "running")]);
+  }, [lingering]);
 
   if (items.length === 0) return null;
-
-  const visible = items.slice(0, MAX_PASTILLES);
-  const overflow = items.length - visible.length;
+  const more = items.slice(MAX_PASTILLES);
 
   return (
-    <div className="rail-activity" aria-label={t("rail.activity")}>
-      {visible.map((item) => (
-        <RowButton
-          key={item.id}
-          className={`rail-act ${item.state}`}
-          style={{ "--act-c": item.projectColor ?? "var(--accent)" } as React.CSSProperties}
-          title={`${item.label} · ${item.detail}`}
-          onClick={item.onOpen}
-        >
-          {ring(item.state)}
-          {glyph(item)}
-          {item.projectColor && <span className="rail-act-tick" />}
-        </RowButton>
-      ))}
-      {overflow > 0 && (
+    <div className="rail-activity" role="group" aria-label={t("rail.activity")}>
+      {items.slice(0, MAX_PASTILLES).map(({ id, label, state, detail }) => {
+        const Glyph = GLYPH[state];
+        return (
+          <RowButton key={id} className="rail-act" data-state={state} title={`${label} · ${detail}`} aria-label={`${label} · ${detail}`}
+            onClick={() => openArticleDialog(id)}>
+            <Glyph size={12} aria-hidden="true" />
+          </RowButton>
+        );
+      })}
+      {more.length > 0 && (
         <LazyDropdownMenu
           open={menuOpen}
           onOpenChange={setMenuOpen}
           align="start"
           label={t("rail.activity")}
-          trigger={<RowButton className="rail-act-more">+{overflow}</RowButton>}
-          items={items.slice(MAX_PASTILLES).map((item) => ({
+          trigger={<RowButton className="rail-act-more">+{more.length}</RowButton>}
+          items={more.map((item) => ({
             key: item.id,
             label: `${item.label} · ${item.detail}`,
-            onSelect: item.onOpen,
+            onSelect: () => openArticleDialog(item.id),
           }))}
         />
       )}

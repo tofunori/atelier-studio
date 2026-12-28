@@ -1,7 +1,6 @@
-// Calcule les signaux du rail hors de l'entrée (budget JS plein) : abonné au
+// Calcule les signaux de la colonne hors de l'entrée (budget JS plein) : abonné au
 // store d'événements, il ne publie dans railViewStore que ce qui change.
 import { useEffect, useMemo, useRef } from "react";
-import { isDiscussionContext } from "../lib/discussions";
 import { summarizeRail, useThreadAttention, type AttentionMap } from "../lib/railSignals";
 import { railViewStore } from "../lib/railViewStore";
 import type { ThreadEvents } from "../lib/threadEventStore";
@@ -15,13 +14,13 @@ export default function RailSignalsSource(p: {
 }) {
   const attention = useThreadAttention(p.store);
   const signals = useMemo(
-    () => summarizeRail(p.threads, attention, p.unread, p.activeId, isDiscussionContext),
+    () => summarizeRail(p.threads, attention, p.unread, p.activeId),
     [p.threads, attention, p.unread, p.activeId],
   );
   const sent = useRef<{ key: string; attention: AttentionMap } | null>(null);
   useEffect(() => {
     // la liste des fils change d'identité à chaque mise à jour : on ne
-    // redessine App que si ce que montre le rail a changé
+    // redessine App que si ce que montre la colonne a changé
     const key = JSON.stringify(signals);
     if (sent.current?.key === key && sent.current.attention === attention) return;
     sent.current = { key, attention };

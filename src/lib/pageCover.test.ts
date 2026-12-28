@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { watchCover } from "./pageCover";
+import { PAGE_COVER_CHANGE, watchCover } from "./pageCover";
 
 const place = (node: Element, left: number, top: number, width: number, height: number) => {
   node.getBoundingClientRect = () => new DOMRect(left, top, width, height);
@@ -53,6 +53,23 @@ describe("watchCover : ce qui s'ouvre au-dessus de la page native", () => {
     expect(onChange.mock.calls).toEqual([[true]]);
     viewer.remove();
     await settle();
+    expect(onChange.mock.calls).toEqual([[true], [false]]);
+    stop();
+  });
+
+  it("la colonne de gauche, déployée au survol, la recouvre quand elle l'atteint", () => {
+    const { onChange, stop } = watchPage();
+    const sheet = document.createElement("span");
+    sheet.setAttribute("data-page-sheet", "");
+    place(sheet, 0, 44, 256, 850);
+    document.body.append(sheet);
+    const announce = () => window.dispatchEvent(new Event(PAGE_COVER_CHANGE));
+    announce();
+    expect(onChange).not.toHaveBeenCalled();
+    place(sheet, 0, 44, 820, 850);
+    announce();
+    sheet.remove();
+    announce();
     expect(onChange.mock.calls).toEqual([[true], [false]]);
     stop();
   });

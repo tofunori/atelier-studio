@@ -34,7 +34,7 @@
   }
   var onMac = !/Linux|Win/i.test(navigator.platform);
   window.addEventListener("keydown", function (event) {
-    if (!(event.metaKey || (!onMac && event.ctrlKey)) || !/^(Key[AKP]|Digit[012]|Backslash)$/.test(event.code)) return;
+    if (!(event.metaKey || (!onMac && event.ctrlKey)) || !/^(Key[AKNP]|Digit[012]|Backslash)$/.test(event.code)) return;
     setTimeout(function () {
       if (!event.defaultPrevented) sendShortcut(event.code, event.shiftKey, event.altKey);
     }, 0);

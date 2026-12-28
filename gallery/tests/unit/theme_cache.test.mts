@@ -49,12 +49,13 @@ test("un raccourci de l'app tapé dans un éditeur part vers l'app, sauf si la p
     new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, metaKey: true, ...init }));
   press({ code: "KeyK" });
   press({ code: "KeyP", shiftKey: true });
+  press({ code: "KeyN" });
   press({ code: "KeyS" });
   press({ code: "KeyK", metaKey: false });
   win.addEventListener("keydown", (event) => { if (event.code === "Digit0") event.preventDefault(); });
   press({ code: "Digit0" });
   await new Promise((done) => setTimeout(done, 5));
-  assert.deepEqual(sent.filter((m) => m.type === "atelier-shortcut").map((m) => [m.code, m.shift]), [["KeyK", false], ["KeyP", true]]);
+  assert.deepEqual(sent.filter((m) => m.type === "atelier-shortcut").map((m) => [m.code, m.shift]), [["KeyK", false], ["KeyP", true], ["KeyN", false]]);
 });
 
 // ---- pages qui n'éditent pas : galerie, SVG, PDF, Markdown (GAL-03, PDF-24) --

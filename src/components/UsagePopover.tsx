@@ -108,10 +108,9 @@ export default function UsagePopover({ open, onClose }: { open: boolean; onClose
   const known = ids.filter((id) => !silent(id));
   const models = Object.entries(usage?.models ?? {}).sort((a, b) => b[1].output - a[1].output).slice(0, 6);
 
-  // Ouvert par un événement (« usage-toggle ») : le pied de la colonne, sinon
-  // la jauge du rail, sinon son bouton des réglages, dont le menu l'ouvre aussi.
-  const anchor = () => document.querySelector<HTMLElement>(".scol-usage, .rail-usage")
-    ?? document.querySelector<HTMLElement>(".rail-pinned .rail-btn");
+  // Ouvert par un événement (« usage-toggle ») : au-dessus des réglages, au
+  // même endroit que la colonne soit ouverte, repliée ou déployée au survol.
+  const anchor = () => document.querySelector<HTMLElement>(".side-settings");
 
   return (
     <Popover
@@ -120,7 +119,7 @@ export default function UsagePopover({ open, onClose }: { open: boolean; onClose
         if (next) return;
         // Le bouton du quota ferme déjà ce qu'il a ouvert : laisser passer le
         // clic extérieur fermerait, puis rouvrirait aussitôt.
-        if (details.reason === "outside-press" && anchor()?.contains(details.event.target as Node)) return;
+        if (details.reason === "outside-press" && (details.event.target as Element | null)?.closest?.(".side-usage")) return;
         onClose();
       }}
     >

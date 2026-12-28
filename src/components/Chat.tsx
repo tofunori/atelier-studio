@@ -21,7 +21,7 @@ import { annotationCarried, buildAnnotationBlock, snapSelectionToWords, undelive
 import { changeThreadMarks, subscribeThreadMarks, threadMarks } from "../lib/threadMarks";
 import { useThreadOverlay, useThreadState } from "../hooks/useThreadState";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
-import type { HighlightEntry } from "./Rail";
+import type { HighlightEntry } from "../lib/highlightsStore";
 import { RowButton } from "./ui";
 import { providerName } from "../lib/providerName";
 import { ProviderInfo, agentIsGone, answeringAgent, commandsFor } from "../lib/providers";

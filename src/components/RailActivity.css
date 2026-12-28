@@ -1,0 +1,56 @@
+/* Conversions en cours : une ligne dans la colonne ouverte, une pile dans la
+   colonne repliée. Les pastilles tombent sous les icônes des rangées. */
+.rail-activity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+}
+
+.rail-act.ui-rowbtn {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.rail-act.ui-rowbtn:hover { color: var(--text-primary); }
+.rail-act[data-state="failed"] { color: var(--status-error); }
+
+.rail-act::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: inherit;
+}
+
+.rail-act[data-state="running"]::before {
+  border-top-color: var(--accent);
+  animation: rail-act-turn var(--motion-spin) linear infinite;
+}
+
+@keyframes rail-act-turn { to { transform: rotate(360deg); } }
+
+.rail-act-more.ui-rowbtn {
+  height: 20px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.rail-act-more.ui-rowbtn:hover { color: var(--text-primary); }
+[data-side="rail"] .rail-activity { width: 40px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-act[data-state="running"]::before { animation: none; }
+}

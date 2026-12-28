@@ -13,7 +13,7 @@ import TopBarTabs, { isDocumentTab, type PaneTab } from "./TopBarTabs";
 import { WorkspacePaneMenuSlot } from "./WorkspacePaneMenuSlot";
 import type { Surface } from "./surfaces";
 import { CollapseIcon, ExpandIcon, MoreIcon, PanelIcon, ZapIcon } from "./icons";
-import { MinusIcon, SquareIcon, XIcon } from "lucide-react";
+import { MinusIcon, PanelLeftIcon, SearchIcon, SquareIcon, XIcon } from "lucide-react";
 
 function isNonMacTauriWindow(): boolean {
   return typeof window !== "undefined"
@@ -97,6 +97,8 @@ function panelActions(layout: Layout, onSetLayout: (layout: Layout) => void) {
  */
 export default function TopBar({
   home = false,
+  sideOpen,
+  onToggleSide,
   dividerVisible,
   chatTabControls,
   chatTabActions,
@@ -128,6 +130,9 @@ export default function TopBar({
   /** L'accueil des projets couvre l'app : la barre se tait (elle agirait sur
    *  ce qu'on ne voit pas) et ne garde que la fenêtre. */
   home?: boolean;
+  /** colonne de gauche ouverte, ou repliée en icônes */
+  sideOpen: boolean;
+  onToggleSide: () => void;
   dividerVisible?: boolean;
   chatTabControls?: ChatTabControls;
   chatTabActions?: ChatTabActions;
@@ -190,6 +195,17 @@ export default function TopBar({
       onMouseDown={handleTopBarMouseDown}
       data-chat-attached={chatVisible ? "" : undefined} data-atelier-attached={showAtelier && layout !== "chat" ? "" : undefined}
       data-atelier-top={atelierTopBar ? "bar" : undefined}>
+      {/* à côté des boutons de la fenêtre, au même endroit que la colonne soit
+          ouverte ou repliée */}
+      <div className="topbar-lead">
+        <IconButton label={t(sideOpen ? "sidebar.hide" : "sidebar.show")}
+          title={`${t(sideOpen ? "sidebar.hide" : "sidebar.show")} (${shortcutLabel("mod+\\")})`} onClick={onToggleSide}>
+          <PanelLeftIcon size={16} />
+        </IconButton>
+        <IconButton label={t("topbar.search")} title={`${t("topbar.search")} (${shortcutLabel("mod+K")})`} onClick={onOpenPalette}>
+          <SearchIcon size={16} />
+        </IconButton>
+      </div>
       <div className="topbar-start" data-tauri-drag-region>
       {onSelectChat && onNewChat && (chats.length > 0 || activeProject) ? (
         <ProjectChatTabs unread={unreadChatIds} controls={chatTabControls} actions={chatTabActions} chats={chats} activeId={activeChatId}

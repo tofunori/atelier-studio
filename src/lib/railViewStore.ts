@@ -1,18 +1,9 @@
-// Signaux du rail calculés par le chunk de RailSignalsSource (hors de
+// Signaux de la colonne calculés par le chunk de RailSignalsSource (hors de
 // l'entrée) et lus par App : un petit store plutôt qu'un rappel vers le
-// parent, pour qu'App ne se redessine que quand ce que montre le rail change.
-import type { RailSignal } from "./railSignalLabel";
-import type { AttentionMap } from "./railSignals";
+// parent, pour qu'App ne se redessine que quand ce que montre la colonne change.
+import type { AttentionMap, RailSignalSummary } from "./railSignals";
 
-export type RailView = {
-  signals: {
-    projects: Record<string, RailSignal>;
-    threads: Record<string, RailSignal>;
-    notes: Record<string, string[]>;
-    discussions: number;
-  };
-  attention: AttentionMap;
-};
+export type RailView = { signals: RailSignalSummary; attention: AttentionMap };
 
 let current: RailView | null = null;
 const listeners = new Set<() => void>();

@@ -206,7 +206,7 @@ if ("no-caret" in args) await page.addStyleTag({ content: ".stream-caret, .strea
 if ("no-transitions" in args) await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; }" });
 try {
   const home = page.locator(".ph-card-open").first();
-  const thread = page.locator(".sidebar").getByText(THREAD.title).first();
+  const thread = page.locator(".side-col").getByText(THREAD.title).first();
   // La barre latérale peut apparaître avant que l'accueil ne la recouvre.
   // Traiter ce dernier pendant la recherche du fil, y compris au clic.
   await page.addLocatorHandler(home, async open => {

@@ -29,7 +29,7 @@ test('toolbar follows divider, sidebar and layout changes without an extra chat 
   await page.mouse.move(1150, 300, { steps: 12 });
   await page.mouse.up();
   await expectAligned(page);
-  await page.getByRole('button', { name: 'Sidebar', exact: true }).click();
+  await page.getByRole('button', { name: /^(Collapse sidebar|Replier la colonne)$/ }).click();
   await expectAligned(page);
   await page.locator('.project-chat-menu').click();
   await page.getByRole('menuitemcheckbox', { name: 'Données Copernicus', exact: true }).click();

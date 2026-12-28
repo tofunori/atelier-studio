@@ -88,8 +88,10 @@ import { deriveResearchHomeModel } from "./lib/researchHome";
 import { focusComposer, type ResearchHomeBundle } from "./components/ResearchHome";
 import { useWorkspaceEvents } from "./hooks/useWorkspaceEvents";
 import WorkspaceShell from "./components/shell/WorkspaceShell";
-import Sidebar, { type SideView } from "./components/Sidebar";
-import type { ProjMeta, HighlightEntry } from "./components/Rail";
+import Sidebar, { type SideActions, type SideView } from "./components/Sidebar";
+import type { HighlightEntry } from "./lib/highlightsStore";
+import type { ProjMeta } from "./lib/projectMeta";
+import { useStableActions } from "./lib/useStableActions";
 import TopBar from "./components/TopBar";
 import type { Surface } from "./components/surfaces";
 import ThreadChat from "./components/ThreadChat";
@@ -135,7 +137,7 @@ import { followNotificationClicks } from "./lib/notificationClicks";
 import { requestTitle } from "./lib/requestText";
 import { railViewStore } from "./lib/railViewStore";
 import { CloseIcon } from "./components/icons";
-import { loadSettings, saveSettings, withBootPromotions, migrateRetired, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
+import { loadSettings, saveSettings, withBootPromotions, migrateRetired, Settings, ProviderId, DEFAULT_SETTINGS } from "./lib/settings";
 import { ProviderInfo, agentIsGone, answeringAgent, linkableAgentProviders, newChatAgents, offeredProviders } from "./lib/providers";
 import type { ConsigneDuFil } from "./lib/consignes";
 import { garderProposition, mentionSpecialiste, ouvrirFicheSpecialiste, specialisteAJour, type PropositionSpecialiste } from "./lib/specialistes";
@@ -219,15 +221,10 @@ import "./styles/primitives.css";
 import "./styles/inspector.css";
 import "./App.css";
 
-// Task 25 (perf) : TopBar/Rail sont la coquille de l'appli — figée pour
+// Task 25 (perf) : TopBar et Sidebar sont la coquille de l'appli, figée pour
 // qu'un delta de stream (App re-rend au plus 1×/frame, Task 1) ne les
 // re-rende plus tant que leurs props restent référentiellement stables.
 const TopBarMemo = memo(TopBar);
-// Le rail n'apparaît plus qu'en mode replié (variante A, 2026-11-08) : hors de
-// l'entrée, comme les morceaux de la colonne latérale qui l'entourent.
-const RailMemo = memo(lazyWithRetry(() => import("./components/Rail")));
-const SideNav = lazyWithRetry<import("./components/sidebar/SideColumnParts").SideNavProps>(() => import("./components/sidebar/SideColumnParts").then((m) => ({ default: m.SideNav })));
-const SideBottom = lazyWithRetry<import("./components/sidebar/SideColumnParts").SideBottomProps>(() => import("./components/sidebar/SideColumnParts").then((m) => ({ default: m.SideBottom })));
 const RailSignalsSource = lazyWithRetry(() => import("./components/RailSignalsSource"));
 const NO_SIGNALS = {};
 const FIGURE_FILE = /\.(?:png|jpe?g|gif|webp)$/i;
@@ -609,7 +606,9 @@ export default function App() {
   const [pins, setPins] = useStoredJson<Record<string, { index: number; label: string; anchor?: string; color?: string; style?: string }[]>>(
     "atelier-studio.pins", {},
   );
-  const [compact, setCompact] = useState(() => localStorage.getItem("atelier-studio.compact") === "1");
+  // colonne de gauche ouverte, ou repliée en icônes
+  const [sideOpen, setSideOpen] = useState(() => localStorage.getItem("atelier-studio.compact") !== "1");
+  const toggleSide = useCallback(() => setSideOpen((open) => !open), []);
   // vue active du panneau latéral (barre d'activité) — persistée dans settings
   const activeView = settings.activeView;
   // Task 25 (fix) : useCallback — dep de selectProject et de handleSelectView
@@ -649,7 +648,7 @@ export default function App() {
   // tenu à jour ligne 540, à chaque render) : lit l'état COURANT sans faire
   // de `events` une dep — sinon selectProject changerait d'identité à
   // chaque delta de stream (au plus 1×/frame après Task 1, mais évitable).
-  // Deps exactes restantes : activeView, activeProject, lastThreadByProject
+  // Deps exactes restantes : activeProject, lastThreadByProject
   // (lus dans le corps) + setActiveView (déjà stabilisé plus haut) ; refs et
   // setters useState omis (stables garantis par React).
   const openProject = useCallback((root: string) => {
@@ -686,20 +685,11 @@ export default function App() {
     }
     setActiveView("chats");
   }, [activeProject, lastThreadByProject, setActiveView, markProjectOpened]);
-  // Dans les surlignés, changer de projet change ce que la liste montre ; elle
-  // reste ouverte, et le chat affiché à côté aussi.
-  const selectProject = useCallback((root: string) => {
-    if (activeView !== "highlights") { openProject(root); return; }
-    discussionNavigation.current = false;
-    markProjectOpened(root);
-    setActiveProject(root);
-    setHlFilterProject(root);
-  }, [activeView, openProject, markProjectOpened]);
   const [projectSettingsRoot, setProjectSettingsRoot] = useState<string | null>(null);
 
   useEffect(() => {
-    localStorage.setItem("atelier-studio.compact", compact ? "1" : "0");
-  }, [compact]);
+    localStorage.setItem("atelier-studio.compact", sideOpen ? "0" : "1");
+  }, [sideOpen]);
   const projMetaRef = useRef(projMeta);
   projMetaRef.current = projMeta;
   const projectsRef = useRef(projects);
@@ -2991,7 +2981,14 @@ export default function App() {
       // la touche avant (phase de capture) pour son propre panneau.
       if (primaryMod && !e.shiftKey && !e.altKey && (e.code === "Backslash" || e.key === "\\")) {
         e.preventDefault();
-        setCompact((c) => !c);
+        setSideOpen((open) => !open);
+        return;
+      }
+      // ⌘N : nouveau chat, comme le bouton en tête de la colonne. Pas sous une
+      // fenêtre ni sur l'accueil des projets : on n'y voit pas le chat.
+      if (primaryMod && !e.shiftKey && !e.altKey && e.code === "KeyN") {
+        e.preventDefault();
+        if (!overlayOpenRef.current) newChatRef.current();
         return;
       }
       if (e.key === "Escape") setPaletteOpen(false);
@@ -3044,6 +3041,8 @@ export default function App() {
     // 2026-08-23, threads.json alternait "" et le projet actif).
     setNewChatRequest({ projectRoot: isDiscussionContext(activeProject) ? "" : activeProject! });
   }, [activeProject]);
+  const newChatRef = useRef(newChat);
+  const overlayOpenRef = useRef(false);
 
   async function createChat(projectRoot: string, provider: string) {
     const id = crypto.randomUUID();
@@ -3060,6 +3059,8 @@ export default function App() {
     if (projectRoot) setActiveProject(projectRoot);
     setActiveView("chats");
     setNewChatRequest(null);
+    // Panneau de droite en grand : le chat qu'on vient d'ouvrir serait caché.
+    setLayout((current) => (current === "atelier" ? "split" : current));
   }
 
   function newThread(projectRoot: string) {
@@ -3931,9 +3932,9 @@ export default function App() {
 
 
   // Task 25 : memo — sinon `new Set(...)` change d'identité à chaque render
-  // de App et casse RailMemo même quand aucun thread ne (dé)marre.
-  // signaux du rail (demandes, échecs, non lus), calculés par le chunk de
-  // RailSignalsSource ; null tant qu'il charge (le rail montre alors les
+  // de App même quand aucun thread ne (dé)marre.
+  // signaux des chats (demandes, échecs, non lus), calculés par le chunk de
+  // RailSignalsSource ; null tant qu'il charge (la colonne montre alors les
   // agents en cours)
   const railView = useSyncExternalStore(railViewStore.subscribe, railViewStore.get);
   const runningProjects = useMemo(
@@ -3941,14 +3942,6 @@ export default function App() {
     [allThreads],
   );
   const recentRoots = useMemo(() => recentProjects(projects, projMeta, allThreads), [projects, projMeta, allThreads]);
-  const projectMenu = useMemo(() => ({
-    recents: recentRoots.filter((root) => root !== activeProject).slice(0, 5)
-      .map((root) => ({ root, name: projectName(root, projMeta[root]) })),
-    onSelect: openProject,
-    onAll: openProjectsHome,
-    onOpenFolder: () => { void addProject(); },
-    onNew: () => setProjectsHome("new"),
-  }), [recentRoots, activeProject, projMeta, openProject, addProject, openProjectsHome]);
 
   // Research Home (plan 017) : modèle dérivé pur + vrais workflows, calculés
   // uniquement quand aucun thread n'est actif (la timeline monte l'accueil à
@@ -4182,6 +4175,8 @@ export default function App() {
   const topBarNode = (
     <TopBarMemo
       home={projectsHome != null}
+      sideOpen={sideOpen}
+      onToggleSide={toggleSide}
       dividerVisible={layout === "split" && showAtelier && !!activeProject}
       chats={projectChats}
       unreadChatIds={unread}
@@ -4235,27 +4230,6 @@ export default function App() {
       onCloseTab={handleClosePaneTab}
     />
   );
-  // Task 25 : idem TopBar — chaque handler inline de railNode devient un
-  // useCallback nommé. `setActiveView` et `openSettings` (déclarés plus haut,
-  // hors de ce fragment) sont eux-mêmes des useCallback à deps [] depuis le
-  // fix Task 25 : ils restent listés ici comme deps exactes (le corps les
-  // lit), mais leur propre stabilité fait que handleSelectView/
-  // handleOpenSettings ne changent plus d'identité entre deux renders.
-  const handleDiscussions = useCallback(() => {
-    discussionNavigation.current = true;
-    const latest = allThreadsRef.current.filter(th => isDiscussionContext(th.projectRoot) && !th.agentLink)
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
-    setActiveView("chats");
-    setCompact(false);
-    if (latest) selectThread(latest.id, latest.projectRoot);
-    else { setActiveId(null); activeIdRef.current = null; setActiveProject(null); }
-  }, [setActiveView]);
-  const handleSelectView = useCallback((view: ViewId) => {
-    setActiveView(view);
-    setCompact(false);
-  }, [setActiveView]);
-  const handleExpand = useCallback(() => setCompact((c) => !c), []);
-  const handleOpenSettings = useCallback(() => openSettings(), [openSettings]);
   const handleSetProjMeta = useCallback(
     (root: string, m: ProjMeta) => setProjMeta((p) => ({ ...p, [root]: m })),
     [setProjMeta],
@@ -4311,84 +4285,63 @@ export default function App() {
     onOpen: (threadId: string) => openThreadFromSignalRef.current(threadId),
     onMarkAllRead: () => setUnread((u) => (u.size ? new Set() : u)),
   }), [railView, allThreads, unread, activeId]);
-  const railNode = (
-      <>
-        <LazyBoundary fallback={null}>
-          <RailSignalsSource store={eventStore} threads={allThreads} unread={unread} activeId={activeId} />
-        </LazyBoundary>
-        {compact && <LazyBoundary fallback={<nav className="rail rail-clean" aria-hidden="true" />}>
-        <RailMemo
-          signals={railView?.signals}
-          inbox={railInbox}
-          threads={allThreads}
-          activeId={activeId}
-          favorites={{
-            unread,
-            signals: railView?.signals.threads,
-            seals: settings.chatSeals,
-            onSetSeal: (id, seal) => setSettings(current => ({ ...current, chatSeals: { ...current.chatSeals, [id]: seal } })),
-            threads: favorites.flatMap(id => { const th = threadsById.get(id); return th ? [th] : []; }),
-            activeId,
-            onOpen: th => { setActiveView("chats"); if (!th.projectRoot) setActiveProject(null); selectThread(th.id, th.projectRoot); setLayout(current => current === "atelier" ? "split" : current); },
-            onToggle: id => setFavorites(current => current.includes(id) ? current.filter(x => x !== id) : [...current, id]),
-            onReorder: (from, to) => setFavorites(current => { if (from === to || !current.includes(from) || !current.includes(to)) return current; const next = current.filter(id => id !== from); next.splice(next.indexOf(to), 0, from); return next; }),
-          }}
-          projects={projects}
-          activeProject={activeProject}
-          meta={projMeta}
-          running={runningProjects}
-          activeView={activeView}
-          onNewChat={newChat}
-          onDiscussions={handleDiscussions}
-          onSelectView={handleSelectView}
-          onSelectProject={selectProject}
-          onAddProject={addProject}
-          onAllProjects={openProjectsHome}
-          compact={compact}
-          onExpand={handleExpand}
-          // Correction de revue lot A #6 : la branche « re-clic ferme »
-          // n'est plus atteignable — depuis que les réglages sont une
-          // feuille modale, le Rail vit sous le voile et Base UI Dialog le
-          // rend `inert` pendant que la feuille est ouverte (clic bloqué).
-          onProjectSettings={setProjectSettingsRoot}
-          onSettings={handleOpenSettings}
-          onSetMeta={handleSetProjMeta}
-          onRemoveProject={handleRemoveProject}
-          onReorder={handleReorderProjects}
-        />
-        </LazyBoundary>}
-      </>
-  );
-  // Colonne unifiée (variante A, 2026-11-08) : le projet, la recherche et les
-  // rangées nommées en haut, les autres projets et les réglages en bas. Entre
-  // les deux, les chats ou la vue choisie : rien d'autre ne bouge.
-  const discussionsActive = activeView === "chats" && isDiscussionContext(activeProject);
-  const sideNavNode = (
-    <LazyBoundary fallback={<div className="scol-nav scol-nav-skel" aria-hidden="true" />}>
-      <SideNav view={activeView} inbox={railInbox} onSelectView={handleSelectView} />
-    </LazyBoundary>
-  );
-  const sideBottomNode = (
-    <LazyBoundary fallback={<div className="scol-bottom" aria-hidden="true" />}>
-      <SideBottom
-        projects={projects}
-        meta={projMeta}
-        headerProject={isDiscussionContext(activeProject) ? null : activeProject}
-        discussionsActive={discussionsActive}
-        signals={railView?.signals}
-        running={runningProjects}
-        onSelectProject={selectProject}
-        onAddProject={addProject}
-        onAllProjects={openProjectsHome}
-        onDiscussions={handleDiscussions}
-        onSettings={handleOpenSettings}
-        onProjectSettings={setProjectSettingsRoot}
-        onSetMeta={handleSetProjMeta}
-        onRemoveProject={handleRemoveProject}
-        onReorder={handleReorderProjects}
-      />
-    </LazyBoundary>
-  );
+  const linkProviders = useMemo(() => linkableAgentProviders(providerList), [providerList]);
+  // Colonne de gauche : une identité stable pour toutes ses actions, sinon elle
+  // se redessinerait à chaque morceau de réponse reçu.
+  const sideActions = useStableActions<SideActions>({
+    openThread: (threadId, projectRoot) => {
+      setActiveView("chats");
+      selectThread(threadId, projectRoot);
+      // panneau de droite en grand : le chat demandé serait caché
+      setLayout((current) => (current === "atelier" ? "split" : current));
+    },
+    openProject,
+    openDiscussions: () => {
+      discussionNavigation.current = true;
+      const latest = allThreadsRef.current.filter(th => isDiscussionContext(th.projectRoot) && !th.agentLink)
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+      setActiveView("chats");
+      if (latest) selectThread(latest.id, latest.projectRoot);
+      else { setActiveId(null); activeIdRef.current = null; setActiveProject(null); }
+    },
+    projectHome: (root) => {
+      discussionNavigation.current = false;
+      markProjectOpened(root);
+      setActiveView("chats");
+      setActiveProject(root);
+      setActiveId(null);
+      activeIdRef.current = null;
+    },
+    newChatIn: newThread,
+    newChat,
+    selectView: setActiveView,
+    allProjects: openProjectsHome,
+    openFolder: () => { void addProject(); },
+    newProject: () => setProjectsHome("new"),
+    renameProject: handleRenameProject,
+    setProjectMeta: handleSetProjMeta,
+    projectSettings: setProjectSettingsRoot,
+    removeProject: handleRemoveProject,
+    reorderProjects: handleReorderProjects,
+    toggleFavorite: (id) => setFavorites((list) => (list.includes(id) ? list.filter((other) => other !== id) : [...list, id])),
+    reorderFavorites: (from, to) => setFavorites((list) => {
+      if (from === to || !list.includes(from) || !list.includes(to)) return list;
+      const next = list.filter((id) => id !== from);
+      next.splice(next.indexOf(to), 0, from);
+      return next;
+    }),
+    setSeal: (id, seal) => setSettings((current) => ({ ...current, chatSeals: { ...current.chatSeals, [id]: seal } })),
+    renameThread: threadActions.renameThread,
+    deleteThread: threadActions.deleteThread,
+    continueWith: continueConversationWith,
+    unlink: threadActions.unlinkConversation,
+    importSession: (...session) => {
+      setActiveView("chats");
+      threadActions.importSession(...session);
+    },
+    toggleSide,
+    settings: () => openSettings(),
+  });
   const sideView: SideView | undefined = activeView === "highlights" ? {
     id: "highlights",
     searchLabel: t("highlights.search"),
@@ -4449,45 +4402,30 @@ export default function App() {
       </LazyBoundary>
     ),
   } : undefined;
-  const viewPanelNode = compact ? null : (
-        <Sidebar
-          nav={sideNavNode}
-          view={sideView}
-          onCollapse={() => setCompact(true)}
-          onHome={activeProject && !isDiscussionContext(activeProject) ? () => openProject(activeProject) : undefined}
-          projectMenu={projectMenu}
-          onProjectSettings={setProjectSettingsRoot}
-          projects={projects}
-          threads={allThreads}
-          unread={unread}
-          chatSeals={settings.chatSeals}
-          heartbeatThreadIds={heartbeatThreadIds}
-          favorites={favorites}
-          onToggleFavorite={(id) =>
-            setFavorites((f) => (f.includes(id) ? f.filter((x) => x !== id) : [...f, id]))
-          }
-          threadOrder={settings.threadOrder}
-          activeProject={activeProject}
-          activeId={activeId}
-          onSelect={selectThread}
-          onNew={newThread}
-          onNewChat={newChat}
-          onImportSession={(...session) => {
-            setActiveView("chats");
-            threadActions.importSession(...session);
-          }}
-          onRemoveProject={(root) => {
-            setProjects((prev) => prev.filter((r) => r !== root));
-            if (activeProject === root) setActiveProject(null);
-          }}
-          onDelete={threadActions.deleteThread}
-          onRename={threadActions.renameThread}
-          projMeta={projMeta}
-          onSetMeta={(root, m) => setProjMeta((prev) => ({ ...prev, [root]: m }))}
-          linkProviders={linkableAgentProviders(providerList)}
-          onContinueWith={continueConversationWith}
-          onUnlinkConversation={threadActions.unlinkConversation}
-        />
+  const sideNode = (
+    <>
+      <LazyBoundary fallback={null}>
+        <RailSignalsSource store={eventStore} threads={allThreads} unread={unread} activeId={activeId} />
+      </LazyBoundary>
+      <Sidebar
+        projects={projects}
+        projMeta={projMeta}
+        threads={allThreads}
+        unread={unread}
+        signals={railView?.signals ?? null}
+        inbox={railInbox}
+        heartbeatThreadIds={heartbeatThreadIds}
+        favorites={favorites}
+        chatSeals={settings.chatSeals}
+        threadOrder={settings.threadOrder}
+        activeProject={activeProject}
+        activeId={activeId}
+        activeView={activeView}
+        view={sideView}
+        linkProviders={linkProviders}
+        actions={sideActions}
+      />
+    </>
   );
   // ArticleDialog (import d'article MinerU) est monté globalement dans
   // AppOverlays.tsx, hors de l'arbre de panes — son état vit dans le store
@@ -4515,6 +4453,10 @@ export default function App() {
   const overlayOpen = galleryFullscreen || showSettings || paletteOpen || qaMode === "open" || pluginsOpen
     || newChatRequest != null || articleDialogOpen || projectSettingsRoot != null || setupWelcomeOpen
     || projectsHome != null;
+  useLayoutEffect(() => {
+    newChatRef.current = newChat;
+    overlayOpenRef.current = overlayOpen;
+  }, [newChat, overlayOpen]);
   function updateProjectFolders(value: import("./lib/projectFolders").ProjectFolders) {
     if (!projectSettingsRoot) return;
     const next = { ...settingsRef.current, projectFolders: { ...settingsRef.current.projectFolders, [projectSettingsRoot]: value } };
@@ -4646,19 +4588,13 @@ export default function App() {
   const deletingChat = activeId != null && deletingIds.has(activeId);
 
   return (
-    // Barre du haut, rail, panneau de vue : chacun sa frontière, pour qu'une
+    // Barre du haut et colonne de gauche : chacune sa frontière, pour qu'une
     // exception de rendu là-bas ne remonte pas jusqu'à BootBoundary, qui
     // démonterait aussi les éditeurs de l'atelier (relecture du 2026-10-19).
     <WorkspaceShell
       topBar={<RenderBoundary>{topBarNode}</RenderBoundary>}
-      rail={<RenderBoundary>{railNode}</RenderBoundary>}
-      viewPanel={viewPanelNode == null ? null : (
-        <div className="scol">
-          <div className="scol-main"><RenderBoundary>{viewPanelNode}</RenderBoundary></div>
-          <RenderBoundary>{sideBottomNode}</RenderBoundary>
-        </div>
-      )}
-      unified={viewPanelNode != null}
+      side={<RenderBoundary>{sideNode}</RenderBoundary>}
+      sideOpen={sideOpen}
       overlays={<RenderBoundary>{overlaysNode}</RenderBoundary>}
       dragging={dragging} onDraggingChange={setDragging}>
     <PanelGroup direction="horizontal" className="app">

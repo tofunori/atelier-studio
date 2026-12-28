@@ -37,9 +37,9 @@ it("fermer un onglet épinglé d'un autre projet que le premier l'oublie pour de
   const sock = FakeWS.last();
   await act(async () => { sock.open(); }); await settle();
 
-  // colonne unifiée : les autres projets sont listés en bas de la colonne
+  // tous les projets sont dans la colonne, l'un sous l'autre
   await act(async () => { await vi.dynamicImportSettled(); }); await settle();
-  const beta = [...document.querySelectorAll<HTMLButtonElement>(".scol-proj")]
+  const beta = [...document.querySelectorAll<HTMLButtonElement>(".side-project .side-row")]
     .find((button) => button.getAttribute("aria-label") === "beta");
   expect(beta, "projet beta dans la colonne").toBeTruthy();
   fireEvent.click(beta!);

@@ -29,9 +29,6 @@
      Mac en sombre. Remplace le cran « anthracite » (80 % de noir, 2026-11-09).
      Valeurs réelles : themeContractVars (src/lib/themes.ts). */
   --canvas: color-mix(in srgb, var(--bg) 95%, var(--fg));
-  /* la colonne d'icônes appartient au cadre en sombre : ton du sol, sans ombre */
-  --surface-rail: var(--canvas);
-  --rail-lift: none;
   --chrome-line: color-mix(in srgb, var(--fg) 10%, transparent);
   --chrome-fill: color-mix(in srgb, var(--fg) 9%, transparent);
   /* poignée de redimensionnement au survol — un ton de BORDURE, jamais un
@@ -65,6 +62,8 @@
   --panel-hi: rgba(255,255,255,.14);
   --panel-edge: inset 0 .5px 0 .5px var(--panel-hi);
   --panel-float: 0 0 0 .5px var(--panel-ring), 0 1px 1px rgba(0,0,0,.55), 0 10px 16px rgba(0,0,0,.38);
+  /* colonne de gauche déployée par-dessus le travail (WorkspaceShell.css) */
+  --side-lift: 0 0 0 .5px var(--panel-ring), inset 0 0 0 .5px rgba(255,255,255,.12), 0 12px 32px rgba(0,0,0,.45), 0 2px 6px rgba(0,0,0,.30);
   --tab-lift: var(--panel-edge);
   /* Carte levée dans le fil (carte de calcul, variante « Flottante »,
      2026-11-16) : même grammaire que les panneaux, à plus petite échelle —
@@ -115,8 +114,6 @@
   --bg: #f1f4f7; --bg-side: #e3e7ec; --bg-pop: #fafcfe; --bg-card: #fafcfe;
   --bg-ctl: #dadee4; --border: #dde0e5; --border2: #b8bcc2;
   --canvas: color-mix(in srgb, var(--bg) 91%, #000);
-  --surface-rail: var(--bg);
-  --rail-lift: var(--card-lift);
   --chrome-line: var(--border);
   --chrome-fill: var(--bg-ctl);
   --grip: color-mix(in srgb, var(--fg) 26%, var(--bg));
@@ -126,6 +123,7 @@
   --panel-ring: rgba(40,34,20,.10);
   --panel-hi: rgba(255,255,255,.95);
   --panel-float: 0 0 0 .5px var(--panel-ring), 0 1px 1px rgba(40,34,20,.08), 0 10px 18px rgba(40,34,20,.15);
+  --side-lift: 0 0 0 .5px rgba(40,34,20,.14), 0 12px 32px rgba(40,34,20,.20), 0 2px 6px rgba(40,34,20,.10);
   --card-float: inset 0 .5px 0 .5px rgba(255,255,255,.95), 0 0 0 .5px rgba(40,34,20,.13), 0 1px 1px rgba(40,34,20,.07), 0 8px 18px rgba(40,34,20,.10);
   --well-shade: inset 0 1px 2px rgba(40,34,20,.08), inset 0 0 0 .5px rgba(40,34,20,.09), 0 .5px 0 rgba(255,255,255,.9);
   --float-lift: 0 0 0 .5px rgba(20,28,38,.08), 0 2px 4px rgba(20,28,38,.06), 0 12px 28px rgba(20,28,38,.10);
@@ -171,7 +169,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    (rail ↔ conversations ↔ atelier ↔ chat) ; les splits internes gardent leur
    poignée fine, sinon on paierait 8 px à chaque division. */
 .app-row { background: var(--surface-canvas);
-  padding: var(--gutter) var(--panel-gutter) var(--panel-gutter) var(--gutter); }
+  padding: var(--gutter) var(--panel-gutter) var(--panel-gutter) 0; }
 /* sous la barre du haut, pas de gouttière : l'onglet actif se pose sur le
    panneau qu'il pilote (onglets posés, 2026-11-09).
    Panneaux flottants (2026-11-15) : le filet sombre du HAUT des panneaux
@@ -186,7 +184,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    onglets et ses dispositions agiraient sur ce qu'on ne voit pas. Restent la
    poignée de la fenêtre et, sous Linux, ses boutons. */
 .topbar[data-home] { background: var(--bg); }
-.topbar[data-home] :is(.topbar-start, .topbar-right) { visibility: hidden; }
+.topbar[data-home] :is(.topbar-lead, .topbar-start, .topbar-right) { visibility: hidden; }
 .topbar[data-home] .topbar-linux-win-controls { visibility: visible; }
 /* le temps que l'écran se charge (au lancement), l'app ne se montre pas */
 .ph-wait { position: fixed; inset: 38px 0 0 0; z-index: var(--z-popover); background: var(--bg); }
@@ -210,9 +208,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   background-attachment: local, scroll;
 }
 .side-scroll, .exp-tree { --shade-bg: var(--surface-panel); }
-.rail, .side-fixed { border-radius: var(--r-m); box-shadow: var(--card-lift); }
-.rail { box-shadow: var(--rail-lift); }
-.rail { margin-right: var(--gutter); }
 /* .main-card et .app ne sont QUE des conteneurs : s'ils peignaient un fond,
    les coins arrondis des cartes qu'ils contiennent se découperaient dessus
    au lieu de laisser voir le sol. */
@@ -234,7 +229,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    panneau → coin haut gauche carré (data-tab-edge posé par syncTabEdges) */
 .app > [data-panel][data-tab-edge],
 .app > [data-panel][data-tab-edge] .pane-row > .workspace-root:first-child { border-top-left-radius: 0; }
-.app-row > .side-handle { width: var(--gutter); flex: 0 0 var(--gutter); }
 .app > .handle { width: var(--panel-gutter); flex: 0 0 var(--panel-gutter); }
 /* atelier seul : le chat est masqué, son séparateur ne sépare plus rien. Sans
    ça l'atelier gardait la gouttière entière entre lui et la colonne. */
@@ -242,7 +236,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 /* La gouttière est trop fine pour être visée au pixel : la cible de pointage
    déborde de 3 px de chaque côté SANS déplacer les cartes (le ::after, lui,
    reste centré dans la gouttière). */
-.app > .handle::before, .app-row > .side-handle::before {
+.app > .handle::before {
   content: ""; position: absolute; inset-block: 0; left: -3px; right: -3px;
 }
 /* Gouttières internes de l'atelier : le MÊME sol que les grandes divisions,
@@ -268,36 +262,11 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .handle:hover::after,
 .handle:focus-visible::after,
 .handle[data-resize-handle-active]::after { opacity: 1; }
-/* .side-handle est une poignée maison (WorkspaceShell), pas react-resizable-
-   panels : ni data-resize-handle-active, ni focus. Sans ce repli, la pastille
-   disparaît dès que le curseur quitte la gouttière EN PLEIN redimensionnement. */
-.app-row.dragging .side-handle::after { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .handle::after { transition: none; } }
-.sidebar { padding: 12px 12px; display: flex; flex-direction: column; gap: 8px;
-  height: 100%; background: var(--surface-panel); font-size: var(--fs-l); color: var(--text-secondary);
-  min-height: 0; overflow: hidden; }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex;
   flex-direction: column; gap: 8px; scrollbar-width: var(--atelier-scrollbar-width, thin); }
 /* les enfants ne se COMPRIMENT jamais : c'est side-scroll qui scrolle, pas eux */
 .side-scroll > * { flex: none; }
-/* reset historique des boutons du panneau — ne touche NI les primitives ui/
-   NI les contrôles du Research Navigator (qui définissent leur propre géométrie) */
-.sidebar button:not([class*="ui-"]):not(.pnav-row-main):not(.pnav-more) { padding: var(--pad-y, 6px); background: transparent; color: var(--text-muted);
-  border: none; border-radius: var(--r-s); cursor: pointer; font-size: var(--fs-l); }
-.sidebar button:not([class*="ui-"]):not(.pnav-row-main):not(.pnav-more):hover { background: var(--bg-ctl); color: var(--text-primary); }
-.sidebar button:not([class*="ui-"]):disabled { opacity: var(--disabled-opacity); cursor: default; }
-.sidebar ul { list-style: none; padding: 0; } /* plus de scroller interne par liste */
-/* rangée générique du panneau — c'est ELLE qui porte le réglage Densité pour
-   le Research Navigator (.pnav-row est un <li> de cette liste) */
-.sidebar li { padding: var(--pad-y, 6px) 8px; border-radius: var(--r-s); cursor: pointer;
-  display: flex; gap: 6px; align-items: center; font-size: var(--fs-l); }
-/* rangée active : repère commun des listes (fond + pilule), voir « repère de
-   sélection » en fin de fichier */
-.sidebar li.multi-sel { background: var(--selection-surface); outline: 1px solid var(--selection-border); outline-offset: -1px; }
-.sidebar li.multi-sel .title { color: var(--text-primary); }
-.sidebar li.active .title { color: var(--text-primary); }
-.sidebar li:hover .title { color: var(--text-primary); }
-.sidebar li .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .dot { width: 8px; height: 8px; border-radius: var(--r-pill); flex-shrink: 0; }
 /* EXCEPTION GELÉE (5 déclarations dans ce fichier, verrouillées par
    css-contract.test.ts) : un fond de MARQUE peint dans l'encre secondaire.
@@ -1276,20 +1245,15 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    laisse les onglets tronquer. */
 .topbar { height: 38px; flex-shrink: 0; display: grid; position: relative; z-index: 2;
   grid-template-columns: minmax(0, max(var(--tb-axis, 50%), var(--tb-lights))) minmax(0, 1fr); align-items: center;
-  background: var(--surface-canvas); gap: 0; --tb-lights: 92px; }
+  background: var(--surface-canvas); gap: 0;
+  /* où finissent les boutons de la fenêtre, et ceux de la colonne après eux */
+  --tb-lead: 80px; --tb-lights: calc(var(--tb-lead) + 68px); }
 /* chat seul : l'atelier n'a pas de panneau, sa moitié garde une largeur
    fixe au bord (Galerie, documents, ⌄, disposition) */
 .topbar[data-layout="chat"] { grid-template-columns: minmax(0, 1fr) clamp(240px, 36%, 560px); }
+.topbar-lead { position: absolute; left: var(--tb-lead); top: 9px; z-index: 1; display: flex; }
 .topbar-start { display: flex; align-items: center; min-width: 0; height: 100%; gap: 4px; }
 
-/* menu sélecteur de projet : surface élevée (fond + ombre, pas de bordure) */
-.proj-menu { width: 264px;
-  background: var(--bg-pop); border-radius: var(--r-m); padding: 6px;
-  box-shadow: var(--elev); }
-.proj-menu-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px;
-  margin: 0 0 4px; border-radius: var(--r-s);
-  background: color-mix(in srgb, var(--pc) 8%, transparent); }
-.proj-menu-sep { height: 1px; background: var(--border); margin: 4px 8px; }
 .topbar .flex { flex: 1; }
 /* La recherche était un champ de clamp(280px, 32vw, 420px) qui annonçait un
    raccourci tapé de mémoire (lot 068) : elle est redevenue une icône du
@@ -1310,30 +1274,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    au lieu de laisser voir le sol (option 3) */
 .main-card { flex: 1; min-width: 0; height: 100%;
   background: transparent; position: relative; }
-/* rail = activity bar, 48px — carte flottante depuis 2026-08-16 : sa gouttière
-   le sépare, un filet suivrait le rayon du coin en arc de 1px */
-.rail { width: 48px; flex-shrink: 0; background: var(--surface-rail, var(--surface-panel)); display: flex;
-  flex-direction: column; align-items: center; position: relative; }
-/* Commands and Discussions stay reachable; favorites and projects scroll
-   independently when the window is short. Controls never shrink. */
-.rail-scroll { flex: 1 1 auto; min-height: 0; width: 100%; overflow: hidden;
-  display: flex; flex-direction: column; align-items: center; gap: 0;
-  padding: 8px 0; }
-.rail-scroll > *, .rail-top > *, .rail-projects > * { flex: none; }
-.rail-top, .rail-projects { width: 100%; display: flex; flex-direction: column;
-  align-items: center; gap: 8px; overflow-y: auto; overflow-x: hidden;
-  scrollbar-width: none; min-height: 0; }
-/* la zone haute cède la place en premier ; les projets gardent trois rangées */
-/* 4 px dedans, 4 px dehors : l'anneau de focus du premier et du dernier bouton
-   n'est plus rogné par la zone qui défile */
-.rail-top { flex: none; gap: 2px; padding: 4px 0; margin: -4px 0 8px; }
-.rail-projects { flex: 1 1 auto; gap: 4px; min-height: 80px; padding: 4px 0; margin: -4px 0; }
-.rail-scroll::-webkit-scrollbar, .rail-top::-webkit-scrollbar,
-.rail-projects::-webkit-scrollbar { display: none; }
-/* zone épinglée en bas : Réglages, toujours visible */
-/* Les fichiers ouverts ont quitté le rail pour la barre du haut (lot 068) :
-   à 48 px ils tenaient en deux lettres, et « methods_en.tex » comme
-   « memoire.tex » donnaient « me ». Styles : .topbar-tab* plus bas. */
 /* nuancier du menu de pane (plan 057, rescapé du menu contextuel des onglets) */
 .workspace-pane-colors { display: flex; gap: 4px; padding: 4px 8px 6px; }
 .workspace-pane-swatch { width: 14px; height: 14px; border-radius: var(--r-s);
@@ -1341,27 +1281,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .workspace-pane-swatch.is-none { background: transparent;
   background-image: linear-gradient(45deg, transparent 44%, var(--border-strong) 44%,
     var(--border-strong) 56%, transparent 56%); }
-/* Zone d'activité (plan 055) : « ce qui tourne sans toi », en bas du rail.
-   Vide = absente — pas de cadre « aucune activité ». */
-.rail-activity { width: 100%; flex: none; display: flex; flex-direction: column;
-  align-items: center; gap: 4px; padding-top: 8px; margin-top: 4px;
-  border-top: 1px solid var(--border); }
-.rail-act { position: relative; width: 34px; height: 34px; flex: none; border-radius: var(--r-pill);
-  display: flex; align-items: center; justify-content: center; color: var(--text-secondary);
-  background: transparent; transition: color var(--ease); }
-.rail-act:hover { color: var(--text-primary); }
-.rail-act.failed { color: var(--status-error); }
-.rail-act-ring { position: absolute; inset: 0; width: 34px; height: 34px; transform: rotate(-90deg); }
-.rail-act.running .rail-act-ring { animation: rail-act-turn var(--motion-spin) linear infinite; }
-@keyframes rail-act-turn { to { transform: rotate(270deg); } }
-@media (prefers-reduced-motion: reduce) { .rail-act.running .rail-act-ring { animation: none; } }
-.rail-act-glyph { width: 14px; height: 14px; }
-.rail-act-tick { position: absolute; right: 0; bottom: 0; width: 9px; height: 9px;
-  border-radius: var(--r-pill); background: var(--act-c);
-  border: 2px solid var(--surface-panel); }
-.rail-act-more { font-size: var(--fs-xs); color: var(--text-muted);
-  font-variant-numeric: tabular-nums; padding: 2px 6px; border-radius: var(--r-s); }
-.rail-act-more:hover { color: var(--text-secondary); }
 /* Barre du haut : groupes séparés, surface active soulignée sur la bordure */
 .topbar-surfaces { display: inline-flex; align-items: center; gap: 4px; }
 .topbar-div { width: 1px; height: 16px; background: var(--border); flex: none; margin: 0 2px; }
@@ -1415,89 +1334,12 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 @media (max-width: 1150px) { .topbar-tabs .topbar-tab { max-width: 160px; } }
 .topbar-menu-icon { display: inline-flex; width: 15px; justify-content: center; color: var(--text-muted); }
 .topbar-menu-icon svg { width: 14px; height: 14px; }
-.rail-pinned { flex: none; width: 100%; display: flex; flex-direction: column; align-items: center;
-  gap: 6px; padding: 8px 0 8px; }
-.rail .flex { flex: 1; }
-.rail-btn { width: 38px; height: 38px; border-radius: var(--r-m); border: none;
-  background: transparent; color: var(--text-secondary); font-size: var(--fs-xl); cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center; }
-.rail-btn:hover { color: var(--text-primary); background: var(--bg-ctl); }
-/* barre d'activité : icônes de vue (Chats / Surlignés) au-dessus des projets */
-.rail-views { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; margin-bottom: 12px; }
-.rail-view { position: relative; width: 38px; height: 38px; border-radius: var(--r-m); border: none;
-  background: transparent; color: var(--text-secondary); cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
-  transition: background-color var(--ease), color var(--ease); }
-.rail-view:hover { color: var(--text-primary); background: var(--bg-ctl); }
-.rail-sep { width: 26px; height: 1px; background: var(--border); margin: 4px 0 12px; flex-shrink: 0; }
-.rail-proj { position: relative; width: 38px; height: 38px; border-radius: var(--r-m);
-  border: none; background: transparent !important; color: var(--text-secondary);
-  font-size: var(--fs-xl); font-weight: 500; cursor: pointer; overflow: hidden;
-  display: flex; align-items: center; justify-content: center;
-  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-/* Identité = la couleur du projet passe dans son icône (2026-10-21) : le
-   point de couleur du coin se lisait comme une alerte. Le coin ne porte plus
-   que les signaux (.rail-signal) ; la sélection garde son repère à gauche. */
-.rail-proj.tinted, .rail-proj.tinted:hover, .rail-proj.tinted.on {
-  color: color-mix(in srgb, var(--proj-c) 72%, var(--text-primary)); }
-.rail-add-project { margin-top: 2px; color: var(--text-muted); }
-/* actif = repère commun (fond + pilule, fin de fichier) ; le survol reste plus
-   léger que la sélection (A13) */
-.rail-proj:hover:not(.on) { color: var(--text-primary); background: var(--surface-hover) !important; }
-.rail-proj.drag-over { background: var(--drop-fill); box-shadow: var(--drop-ring); }
-/* Signaux du rail (piste B, 2026-10-21) : quatre mots, toujours au même
-   coin, à l'intérieur de la puce (à cheval sur le coin, le point se perdait
-   dans le cadre du projet actif). Anneau qui tourne = un agent travaille ;
-   ambre = attend ta réponse ; rouge = échec ; bleu = réponse non lue. */
-.rail-signal { position: absolute; top: 2px; right: 2px; pointer-events: none; }
-.rail-signal.sig-dot { width: 9px; height: 9px; border-radius: var(--r-pill);
-  border: 2px solid var(--surface-rail, var(--surface-panel)); }
-.on > .rail-signal.sig-dot, .rail-proj:hover > .rail-signal.sig-dot { border-color: var(--bg-ctl); }
-.rail-signal.sig-wait { background: var(--status-warning); }
-.rail-signal.sig-fail { background: var(--status-error); }
-.rail-signal.sig-unread { background: var(--info); }
-.rail-signal.sig-run { width: 12px; height: 12px; top: 1px; right: 1px;
-  animation: rail-signal-turn 1.2s linear infinite; }
-.rail-signal.sig-run .trk { fill: none; stroke: color-mix(in srgb, var(--text-primary) 14%, transparent); stroke-width: 2; }
-.rail-signal.sig-run .arc { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round;
-  stroke-dasharray: 8 30; }
-@keyframes rail-signal-turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .rail-signal.sig-run { animation: none; } }
-.rail-favorite > .rail-signal { top: 1px; right: 1px; }
-/* compteur (Discussions, À traiter) : pilule grise, jamais un fond blanc */
-.rail-count { position: absolute; top: 1px; right: 0; min-width: 16px; height: 16px; padding: 0 4px;
-  border-radius: var(--r-pill); background: var(--bg-ctl); color: var(--text-primary);
-  font-size: var(--fs-xs); font-weight: 600; line-height: 16px; text-align: center;
-  font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--surface-rail, var(--surface-panel)); pointer-events: none; }
-.rail-count.wait { background: color-mix(in srgb, var(--status-warning) 24%, var(--surface-rail, var(--surface-panel))); }
-.rail-view, .rail-inbox-btn { position: relative; }
-.rail-inbox-btn.on { background: var(--bg-ctl); color: var(--text-primary); }
-.rail-inbox-btn.on .rail-count { box-shadow: 0 0 0 2px var(--bg-ctl); }
-/* boîte « À traiter » : peau .ui-menu-surface (fond + ombre), rangées de menu */
-.rail-inbox { width: 300px; max-height: min(520px, 70vh); overflow-y: auto; display: flex; flex-direction: column; }
-.rail-inbox-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 4px 8px; }
-.rail-inbox-title { font-size: var(--fs-l); font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }
-.rail-inbox-clear { font-size: var(--fs-s); color: var(--text-muted); padding: 4px 8px; border-radius: var(--r-s); }
-.rail-inbox-clear:hover { color: var(--text-primary); background: var(--bg-ctl); }
-.rail-inbox-empty { margin: 0; padding: 8px 8px 12px; color: var(--text-muted); font-size: var(--fs-m); }
-.rail-inbox-label { padding: 8px 8px 4px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-muted); }
-.rail-inbox-item.ui-menu-item { align-items: flex-start; }
-.rail-inbox-icon { flex: none; margin-top: 2px; }
-.rail-inbox-icon.wait { color: var(--status-warning); }
-.rail-inbox-icon.fail { color: var(--status-error); }
-.rail-inbox-icon.done { color: var(--info); }
-.rail-inbox-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.rail-inbox-main, .rail-inbox-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rail-inbox-main { color: var(--text-primary); }
-.rail-inbox-detail { font-size: var(--fs-s); color: var(--text-muted); }
-.rail-inbox-age { flex: none; font-size: var(--fs-s); color: var(--text-disabled); font-variant-numeric: tabular-nums; }
 .swatches { display: flex; flex-wrap: wrap; gap: 6px; }
 .swatch { width: 22px; height: 22px; border-radius: var(--r-s); cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--text-muted); font-size: var(--fs-m); }
 .swatch:hover { outline: 2px solid var(--accent); }
 .swatch.none { background: var(--bg-ctl); }
-.proj-dot { width: 8px; height: 8px; border-radius: var(--r-pill); flex-shrink: 0; }
 .working-stack { display: flex; flex-direction: column; align-items: stretch;
   gap: 4px; min-width: 0; color: var(--text-muted); }
 .working-stack > .ui-activity { width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
@@ -2049,10 +1891,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   background: var(--bg-ctl); color: var(--text-muted); font-size: var(--fs-m); font-weight: 500; }
 .pasted-thumb figcaption { font-size: var(--fs-xs); color: var(--text-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-time { margin-left: auto; flex-shrink: 0; color: var(--text-muted);
-  font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
-.unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
-  flex-shrink: 0; }
 /* largeur/interligne du chat pilotés par les réglages */
 .messages > * { max-width: var(--chat-col, var(--chat-w, 760px)); }
 .messages > .legend-list-content-container { max-width: none; width: 100%; }
@@ -2061,11 +1899,8 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 
 pre, code, .msg pre, .msg code { font-family: var(--code-font); }
 /* densité : --pad-y est consommé À LA DÉCLARATION de chaque famille de rangées
-   (.sidebar li/button, .exp-row, .set-nav-item, .git-file-row,
-   .biblio-line, .ledger-row, .set-row). Un `.sidebar button` global
-   vivait ici : sa spécificité (0,1,1) écrasait silencieusement
-   `.pnav-row-main { padding: 0 }` et le padding des primitives ui/ — retiré au
-   profit du reset ciblé du haut de fichier. */
+   (.side-view-open, .exp-row, .set-nav-item, .git-file-row, .biblio-line,
+   .ledger-row, .set-row). */
 .seg { display: inline-flex; background: var(--bg-ctl); border-radius: var(--r-m); padding: 4px; gap: 2px; }
 .seg button { background: transparent; border: none; color: var(--text-muted); padding: 4px 12px;
   border-radius: var(--r-s); cursor: pointer; font-size: var(--fs-m); }
@@ -2102,8 +1937,6 @@ input[type="color"] { width: 40px; height: var(--control-height-compact); border
 .prov-ico { position: relative; display: inline-flex; flex-shrink: 0; }
 .prov-ico svg { width: 11px; height: 11px; }
 .prov-ico.busy { opacity: 0.9; }
-.unread-badge { position: absolute; top: -3px; right: -4px; width: 7px; height: 7px;
-  border-radius: var(--r-pill); background: var(--status-success); border: 1.5px solid var(--bg-side); }
 /* menu modèle/effort façon Synara */
 .model-pick, .effort-pick { position: relative; }
 .mp-btn { display: inline-flex; align-items: center; gap: 8px; background: transparent;
@@ -2229,23 +2062,6 @@ button.ghost:disabled { opacity: var(--disabled-opacity); cursor: default; }
   min-height: calc(var(--chat-fs, var(--fs-xl)) * var(--chat-lh, 1.7));
   height: calc(var(--chat-fs, var(--fs-xl)) * var(--chat-lh, 1.7)); overflow-y: hidden; }
 .plus-up { min-width: 240px; }
-/* Reprendre une session (SHELL-29) : un panneau de menu ordinaire — titre en
-   eyebrow, SegmentedControl, recherche, liste ; Échap ou clic dehors ferme. */
-.resume-pop { width: 340px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.resume-pop-title { font: var(--eyebrow-weight) var(--eyebrow-size)/1.3 var(--ui-font); letter-spacing: var(--eyebrow-tracking);
-  color: var(--eyebrow-color); }
-.resume-search { width: 100%; }
-.resume-skeletons { display: flex; flex-direction: column; gap: 4px; padding: 4px 0;
-  animation: skeleton-appear 1ms linear 350ms both; }
-.resume-skeleton { height: 28px; border-radius: var(--r-s); background: var(--surface-hover); }
-.resume-empty { padding: 12px 8px; color: var(--text-muted); font-size: var(--fs-m); }
-.resume-list { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.resume-item { align-items: baseline; }
-.resume-item:hover { background: var(--bg-ctl); }
-.resume-project { margin-left: auto; color: var(--text-secondary); font-size: var(--fs-label, 11px); max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.resume-title { flex: 1; font-size: var(--fs-m); color: var(--text-secondary); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.resume-date { font-size: var(--fs-s); color: var(--text-muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
 /* liens dans les réponses du chat */
 .msg .md-link { color: var(--accent-text); text-decoration: none;
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
@@ -2268,11 +2084,6 @@ button.ghost:disabled { opacity: var(--disabled-opacity); cursor: default; }
   transition: text-decoration-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
 .chat-md .file-ref:hover { color: var(--text-primary); text-decoration-color: var(--text-muted); }
 .chat-md .file-ref > svg { display: none; }
-/* panneau de vue (Chats/Surlignés) hors PanelGroup : largeur fixe, poignée de
-   resize manuelle — collé, séparateur 1px, pas de carte */
-.side-fixed { flex-shrink: 0; height: 100%; overflow: hidden;
-  background: var(--surface-panel); border-right: none; }
-.side-handle { cursor: col-resize; flex-shrink: 0; }
 /* barre de sélection (Highlight / Underline / Add to chat) façon Synara */
 .sel-toolbar { position: fixed; transform: translateX(-50%); z-index: var(--z-popover);
   display: flex; align-items: center; gap: 2px; padding: 4px 6px;
@@ -2490,21 +2301,18 @@ body.dragging iframe { pointer-events: none; }
 .fglyph { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
 
 /* les double-clics sur les en-têtes/toggles ne sélectionnent pas le texte */
-.sidebar, .surface-bar, .atelier-bar, .chapters, .suggest, .mp-menu, .seg,
-.rail, .qa-head {
+.surface-bar, .atelier-bar, .chapters, .suggest, .mp-menu, .seg, .qa-head {
   user-select: none; -webkit-user-select: none; }
-.sidebar input, .sidebar textarea { user-select: text; -webkit-user-select: text; }
 .pin-rename { margin: 8px 12px 4px; width: calc(100% - 20px); background: var(--bg-ctl);
   border: 1px solid var(--border); border-radius: var(--r-s); color: var(--text-primary);
   padding: 4px 8px; font-size: var(--fs-m); box-sizing: border-box; }
-.sidebar li { position: relative; }
 
 /* ===== Typographie de craft (plan 023, étape 3) ===== */
 /* titres courts équilibrés ; la prose évite les veuves quand le moteur le
    supporte (progressive enhancement, aucun impact layout sinon) */
 /* PAS .ui-surface-header .title ici : son contrat = nowrap + ellipsis, or le
    shorthand text-wrap réinitialise text-wrap-mode à wrap (piège vérifié) */
-.rh-title, .set-body h1, .set-body h2, .pnav-name, .empty-title { text-wrap: balance; }
+.rh-title, .set-body h1, .set-body h2, .empty-title { text-wrap: balance; }
 .msg p, .set-sub { text-wrap: pretty; }
 /* Bulle EN COURS de stream : jamais pretty. L'algorithme redistribue les fins
    de ligne de tout le paragraphe à chaque token — les mots déjà affichés
@@ -2577,190 +2385,10 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
    import le banc régresse (golden settings-setup-1280-dark, revue finale
    lot 2 2026-08-28). */
 
-/* ===== Research Navigator (plan 024) — Precision Native =====
-   Panneau du projet actif : header d'identité, action primaire, chronologie
-   calme. Tokens uniquement ; motion = contrat Quiet Instrument (120/140 ms,
-   opacity/transform, zéro layout shift). */
-.pnav { gap: 0; }
-.pnav-header { display: flex; flex-direction: column; gap: 8px; flex: none;
-  padding: 8px 8px 12px; margin-bottom: 4px;
-  background: var(--surface-panel); }
-.pnav-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.pnav-id-ico { width: 18px; height: 18px; flex: none; display: inline-flex;
-  align-items: center; justify-content: center; color: var(--text-muted); }
-.pnav-id-letter { font-size: var(--fs-s); font-weight: 500; color: var(--text-secondary); }
-.pnav-id-col { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
-.pnav-name { font-size: var(--fs-l); font-weight: 600; letter-spacing: -0.01em;
-  color: var(--text-primary); line-height: 1.3; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
-/* le nom ouvre le menu des projets (écran d'ouverture, 2026-11-08) */
-.pnav-name-btn.ui-rowbtn { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start;
-  max-width: 100%; min-width: 0; height: 24px; margin-left: -4px; padding: 0 4px;
-  border-radius: var(--r-s); color: var(--text-muted); transition: background-color var(--ease); }
-.pnav-name-btn.ui-rowbtn:hover, .pnav-name-btn.ui-rowbtn[aria-expanded="true"] { background: var(--surface-hover); }
-.pnav-name-btn.ui-rowbtn svg { flex: none; }
-/* seconde ligne : recherche toujours visible + « Nouveau chat » en
-   bouton-icône relief (gris, jamais d'encre blanche) */
-.pnav-cta { display: flex; align-items: center; gap: 8px; }
-.pnav-search { flex: 1; min-width: 0; }
-.pnav-cta .pnav-new.ui-btn { flex: none; width: var(--control-height); min-width: var(--control-height);
-  height: var(--control-height); padding: 0; justify-content: center; }
-
-/* contenu : fondu 140 ms au changement de projet (remount par key), opacity
-   seule — aucun déplacement, reduced-motion neutralisé par les tokens */
-.pnav-scroll { animation: pnav-fade var(--motion-standard) var(--ease-out); }
-/* les rubriques portent leur propre respiration (12 px au-dessus) */
-.side-scroll.pnav-scroll { gap: 0; }
-@keyframes pnav-fade { from { opacity: 0; } to { opacity: 1; } }
-.pnav-group { display: flex; flex-direction: column; flex: none; }
-/* rubriques à un seul niveau, en casse normale : « Épinglés », puis les
-   libellés de récence (Aujourd'hui, Hier…) au même rang */
-.pnav-sec { margin: 0; padding: 12px 8px 4px; line-height: 1.3; font-size: var(--fs-s); font-weight: 500;
-  color: var(--text-muted); }
-.pnav-list { margin: 0; }
-.pnav-empty { margin: 4px 8px; color: var(--text-muted); font-size: var(--fs-m); line-height: 1.5; }
-
-/* rangées « deux lignes » (variante B, 2026-11-02) : titre pleine largeur,
-   méta dessous ; actions superposées en haut à droite, révélées au
-   hover/focus-within — seule l'ellipse du titre recule, jamais la hauteur */
-.pnav-row { gap: 8px; position: relative; }
-.pnav-row:not(.active):hover { background: var(--row-hover); }
-/* Repère de la rangée active : la pilule 2×16 commune (« repère de
-   sélection », fin de fichier) — jamais une seconde marque (SHELL-02). */
-.pnav-row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
-  background: none; border: none; padding: 0; margin: 0; color: inherit; font: inherit;
-  height: auto; min-height: 26px; text-align: left; cursor: pointer; }
-.pnav-row-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
-.pnav-title-row { min-width: 0; display: flex; align-items: center; gap: 8px; }
-/* Une ligne, ellipse : le titre prend toute la largeur de la rangée. */
-.sidebar .pnav-title-row .title { display: block; min-width: 0; flex: 1;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  line-height: 1.4; color: var(--text-primary); }
-.pnav-row.active .pnav-title-row .title { font-weight: 500; }
-.pnav-row:is(:hover, :focus-within, .menu-open, .family-preview) .pnav-title-row { padding-right: 48px; }
-.pnav-row.has-family:is(:hover, :focus-within, .menu-open, .family-preview) .pnav-title-row { padding-right: 72px; }
-/* méta : heure · branche · liées, en gris secondaire */
-.pnav-meta { display: flex; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap;
-  font-size: var(--fs-s); line-height: 1.3; color: var(--text-muted); }
-.pnav-title-row .prov-ico svg { width: 12px; height: 12px; }
-/* la méta s'aligne sur le texte du titre, pas sur l'icône (12 + 8) */
-.pnav-meta { padding-left: 20px; }
-.pnav-meta-item { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.pnav-meta-item + .pnav-meta-item::before { content: "\00b7"; margin: 0 4px; color: var(--text-muted); }
-.pnav-meta .row-time { margin-left: 0; }
-.pnav-meta-family svg { width: 12px; height: 12px; }
-.pnav-meta-count { font-variant-numeric: tabular-nums; }
-.pnav-heartbeat { width: 11px; height: 11px; flex: none; color: var(--text-muted); stroke-width: 1.5; }
-.pnav-row .unread-dot { display: inline-block; width: 6px; height: 6px;
-  margin: 0 4px 1px 0; border-radius: var(--r-pill); background: var(--accent); }
-.pnav-row-end { position: absolute; top: calc(var(--pad-y, 6px) - 2px); right: 4px;
-  display: flex; align-items: center; gap: 2px; opacity: 0; pointer-events: none;
-  transition: opacity var(--motion-fast) var(--ease-out); }
-.pnav-row:is(:hover, :focus-within, .menu-open, .family-preview) .pnav-row-end {
-  opacity: 1; pointer-events: auto; }
-.pnav-row-end .row-actions { display: inline-flex; }
-.pnav-row-end .ui-iconbtn { width: 22px; min-width: 22px; height: 22px; padding: 0; }
-.pnav-act { color: var(--text-secondary); }
-.pnav-act:hover { color: var(--text-primary); }
-.pnav-act.on { color: var(--u-warn); }
-
-/* Fils rangés sous la conversation qui les a lancés (coordinateur et fils,
-   2026-11-09) : en retrait sur le titre du parent (icône 12 + 8), deux
-   lignes comme lui, l'état écrit dans la méta. Pas d'onglet à eux : le clic
-   les ouvre dans le chat. */
-.pnav-child .pnav-row-main { padding-left: 20px; }
-.pnav-child .pnav-title-row .title { color: var(--text-secondary); }
-.pnav-child.active .pnav-title-row .title { color: var(--text-primary); }
-.pnav-child-state { gap: 4px; }
-.pnav-child:is([data-state="waiting"], [data-state="review"]) .pnav-child-state { color: var(--accent-text); }
-.pnav-meta-children { font-variant-numeric: tabular-nums; }
-/* bascule des fils : toujours visible, au bout de la ligne de méta */
-.pnav-children-toggle.ui-iconbtn { position: absolute; right: 4px; bottom: 2px;
-  width: 20px; min-width: 20px; height: 20px; padding: 0; color: var(--text-muted); }
-.pnav-children-toggle.ui-iconbtn:hover { color: var(--text-primary); }
-.pnav-children-toggle svg { transition: transform var(--motion-fast) var(--ease-out); }
-.pnav-children-toggle[data-open] svg { transform: rotate(90deg); }
-
-/* La relation reste un signal discret : le survol révèle la famille entière,
-   le clic ouvre la structure. Aucun numéro ni couleur ne sert d'identifiant. */
-.pnav-family-marker.ui-btn { min-width: 22px; width: 22px; height: 22px;
-  padding: 0; flex: none; border-color: transparent; border-radius: var(--r-s);
-  background: transparent; color: var(--text-muted); }
-.pnav-family-marker svg { width: 14px; height: 14px; }
-.pnav-family-marker.ui-btn:hover,
-.pnav-family-marker.ui-btn:focus-visible,
-.pnav-row.active .pnav-family-marker.ui-btn,
-.pnav-row.family-preview .pnav-family-marker.ui-btn {
-  background: var(--surface-inset); color: var(--text-secondary); }
-.pnav-family-marker .ui-btn-label { gap: 0; }
-
-.pnav-row.family-preview { background: color-mix(in srgb, var(--surface-inset) 72%, transparent);
-  box-shadow: inset 1px 0 var(--mark-neutral); }
-.pnav-row.family-preview:not(.active)::after { content: ""; position: absolute; left: 5px; top: 50%;
-  /* marque en encre secondaire — exception gelée, voir .dot.claude */
-  width: 3px; height: 3px; border-radius: var(--r-pill); background: var(--fg2);
-  transform: translateY(-50%); opacity: .82; transition: opacity var(--motion-fast) var(--ease-out); }
-
-.pnav-family-popover { width: min(310px, calc(100vw - 24px)); padding: 12px; }
-.pnav-family-popover [data-slot="popover-header"] { gap: 2px; padding: 1px 2px 8px; }
-.pnav-family-tree { display: flex; flex-direction: column; gap: 2px; }
-.pnav-family-row { display: grid; grid-template-columns: minmax(0, 1fr) 26px;
-  align-items: center; min-width: 0; border-radius: var(--r-s); }
-.pnav-family-row.current { background: var(--surface-inset); }
-.pnav-family-open.ui-btn { width: 100%; min-width: 0; height: 38px;
-  justify-content: flex-start; padding: 4px 4px 4px
-  calc(6px + var(--pnav-family-depth, 0) * 13px); border-color: transparent;
-  background: transparent; color: var(--text-secondary); }
-.pnav-family-open.ui-btn:hover { background: var(--bg-ctl); color: var(--text-primary); }
-.pnav-family-open .ui-btn-label { width: 100%; min-width: 0; display: grid;
-  grid-template-columns: 18px minmax(0, 1fr); align-items: center; gap: 8px; text-align: left; }
-.pnav-family-provider { width: 18px; height: 18px; display: inline-flex;
-  align-items: center; justify-content: center; color: var(--text-muted); }
-.pnav-family-provider .prov-ico, .pnav-family-provider svg { width: 14px; height: 14px; }
-.pnav-family-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.pnav-family-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pnav-family-copy > span:first-child { color: inherit; font-size: var(--fs-m); line-height: 1.25; }
-.pnav-family-copy > span:last-child { color: var(--text-muted); font-size: var(--fs-s); line-height: 1.2; }
-.pnav-family-unlink { color: var(--text-muted); opacity: 0; pointer-events: none;
-  transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.pnav-family-row:hover .pnav-family-unlink,
-.pnav-family-row:focus-within .pnav-family-unlink { opacity: 1; pointer-events: auto; }
-.pnav-family-unlink:hover { color: var(--text-primary); }
-
-/* icônes provider neutralisées dans le panneau : l'identité passe par la
-   forme, pas la couleur de marque (budget accent — icône au repos ≠ orange) */
-.pnav-row .prov-ico { color: var(--text-muted); }
-
-/* marqueur de branche : remplace l'ancien préfixe « ⑂ » du titre. Éteint au
-   repos, accent sur la rangée active — même règle que les toggles galerie.
-   La profondeur ne s'affiche qu'à partir de la deuxième coupe. */
-.pnav-fork { flex-shrink: 0;
-  color: var(--text-muted);
-  transition: color var(--motion-fast) var(--ease-out); }
-.pnav-fork svg { width: 12px; height: 12px; }
-.pnav-fork-depth { font-size: var(--fs-xs); font-weight: 500; line-height: 1;
-  font-variant-numeric: tabular-nums; }
-.pnav-row.active .pnav-fork, .pnav-row-main[aria-current="true"] .pnav-fork {
-  color: var(--accent-text); }
-
-/* « N conversations plus anciennes » / « Afficher moins » */
-.sidebar button.pnav-more { display: block; width: 100%; text-align: left;
-  background: none; border: none; color: var(--text-muted); font-size: var(--fs-m);
-  padding: 4px 8px; cursor: pointer; border-radius: var(--r-s);
-  transition: color var(--motion-fast) var(--ease-out); }
-.sidebar button.pnav-more:hover { color: var(--text-secondary); }
-
-/* focus clavier visible sur les contrôles maison du panneau */
-.pnav-row-main:focus-visible, .sidebar button.pnav-more:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset); }
-
 /* ===== Motion unifié : feedback immédiat, sans déplacement du layout =====
    Les durées passent exclusivement par les tokens Quiet Instrument. */
-.sidebar button:not([class*="ui-"]), .sidebar li,
-.rail-btn, .rail-view, .rail-proj,
 .chip,
-.exp-row, .pnav-row, .set-nav-item,
+.exp-row, .set-nav-item,
 .git-file, .git-file-row, .ledger-row,
 .model-provider-row, .model-row, .mp-item {
   transition:
@@ -2770,36 +2398,15 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
     box-shadow var(--motion-standard) var(--ease-out),
     opacity var(--motion-fast) var(--ease-out);
 }
-.exp-row:hover, .git-file:hover, .ledger-row:hover,
-.pnav-row:not(.active):hover {
+.exp-row:hover, .git-file:hover, .ledger-row:hover {
   background-color: var(--row-hover);
 }
-.rail-btn:hover, .rail-view:hover, .rail-proj:hover {
-  background-color: color-mix(in srgb, var(--surface-inset) 72%, transparent);
-}
-
-/* panneau étroit (180–220 px) : masquer le chemin et la méta secondaire
-   avant de tronquer les actions essentielles */
-.side-fixed { container-type: inline-size; }
 
 /* une seule boucle par surface + reduced-motion : aucun indicateur ne pulse */
 @media (prefers-reduced-motion: reduce) {
-  .arc, .prov-ico.busy, .unread-badge, .dot.unread, .dot.busy { animation: none; }
-  .pnav-scroll { animation: none; }
+  .arc, .prov-ico.busy, .dot.unread, .dot.busy { animation: none; }
 }
 
-/* libellés de récence : même rang que les rubriques (.pnav-sec), en casse
-   normale — un seul niveau de titres dans le panneau */
-.sidebar li.thread-recency-label {
-  display: block;
-  padding: 12px 8px 4px;
-  border-radius: 0;
-  cursor: default;
-  color: var(--text-muted);
-  font-size: var(--fs-s);
-  font-weight: 500;
-  line-height: 1.3;
-}
 /* picker d'icônes de projet */
 .emoji-grid { display: grid; grid-template-columns: repeat(6, 27px); gap: 4px;
   margin: 8px 0 6px; justify-content: start; }
@@ -2868,7 +2475,7 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .rv-notes .rv-actions { margin-top: 8px; }
 
 /* ===== passe finition : motion homogène ===== */
-.sidebar li, .suggest li, .mp-menu div, .seg button,
+.suggest li, .mp-menu div, .seg button,
 .tool-group-row, .turn-diff-toggle {
   transition: background var(--ease), color var(--ease), border-color var(--ease); }
 /* pop-in : réservé aux panneaux EN FLUX (disclosure, listbox inline) — les
@@ -3424,17 +3031,7 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .project-context-identity { min-width: 0; }
 .project-context-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--menu-heading); }
 .project-context-path { display: block; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-caption, 10px); direction: rtl; text-align: left; }
-.project-context-actions { display: flex; flex-direction: column; }
-.project-context-action { transition: background 120ms ease; }
-.project-context-action > svg { flex-shrink: 0; color: var(--text-muted); }
-.project-context-action:hover, .project-context-back:hover { background: var(--bg-ctl); }
-.project-context-chevron { margin-left: auto; color: var(--text-muted); font-size: var(--fs-xl); line-height: 1; }
-.project-context-divider { width: auto; height: 1px; background: var(--border); margin: 4px 4px; }
-.project-context-danger { color: var(--status-error); }
-.project-context-danger:hover { color: var(--status-error); background: color-mix(in srgb, var(--status-error) 10%, transparent); }
-.project-context-danger:hover > svg { color: inherit; }
 .project-context-appearance { border-top: 1px solid var(--border); padding: 4px 8px 8px; }
-.project-context-back { margin-bottom: 8px; color: var(--text-muted); }
 .project-context-label { display: block; margin: 12px 0 8px; color: var(--text-muted); font-size: var(--fs-label, 11px); }
 .project-context-panel .swatches { display: grid; grid-template-columns: repeat(9, 1fr); gap: 4px; }
 .project-context-panel .swatch { width: 21px; height: 21px; border-radius: 50%; border: 3px solid var(--bg-pop); box-shadow: 0 0 0 1px transparent; }
@@ -3442,16 +3039,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .project-context-panel .emoji-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 0; margin: 0; }
 .project-context-panel .emoji-cell { width: 100%; height: 31px; border-radius: var(--r-s); }
 .project-context-panel .icon-letter { width: 100%; margin: 0; }
-.project-context-hint { margin: 8px 0 0; color: var(--text-muted); font-size: var(--fs-label, 11px); line-height: 1.5; }
-@media (prefers-reduced-motion: reduce) { .project-context-action { transition: none; } }
-
-/* Narrow navigator: keep the title stationary while exposing its menu.
- * The pin remains directly accessible; family access keeps its own hit target. */
-.sidebar { container-type: inline-size; container-name: navigator; }
-@container navigator (max-width: 220px) {
-  .pnav-row { gap: 4px; }
-  .pnav-row-main { gap: 6px; }
-}
 
 /* Quiet controls: surfaces and hover communicate affordance; only inputs,
  * focus and destructive/primary actions need stronger emphasis. */
@@ -3875,108 +3462,7 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
   font-size: var(--fs-m); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tool-image-deliverable { margin: 4px 0 8px; }
 
-/* Infobulle d'un projet du rail : nom, puis signaux sur leurs lignes (SHELL-13). */
-.rail-tip { display: flex; flex-direction: column; gap: 2px; }
-.rail-tip > span:first-child { color: var(--text-primary); }
-/* Fils récents du projet actif sous sa puce (2026-11-12, option A, relu par
-   Fable) : marques plus petites que les puces, rattachées au projet par un
-   filet qui reste hors des cases ; la sélection n'y prend que le fond, la
-   pilule reste au projet. Cible de 38×28 (comme les puces), fond peint en
-   retrait par ::before pour garder la marque petite. */
-.rail-threads { position: relative; width: 100%; flex: none; display: flex; flex-direction: column;
-  align-items: center; gap: 0; margin: 0 0 4px; }
-.rail-threads::before { content: ""; position: absolute; left: 8px; top: 0; bottom: 0; width: 1px;
-  background: var(--border); pointer-events: none; }
-.rail-clean .rail-thread { position: relative; width: 38px; height: 28px; min-width: 0; padding: 0; flex: none;
-  border-radius: var(--r-s); color: var(--text-muted); background: transparent !important;
-  transition: color var(--motion-fast) var(--ease-out); }
-.rail-clean .rail-thread::before { content: ""; position: absolute; inset: 1px 5px; border-radius: var(--r-s);
-  transition: background-color var(--motion-fast) var(--ease-out); }
-.rail-clean .rail-thread > .chat-seal { position: relative; width: 14px; height: 14px; flex: none; }
-.rail-clean .rail-thread:hover { color: var(--text-primary); }
-.rail-clean .rail-thread:hover::before { background: var(--surface-hover); }
-.rail-clean .rail-thread.on { color: var(--text-primary); }
-.rail-clean .rail-thread.on::before { background: var(--bg-ctl); }
-.rail-clean .rail-thread:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: calc(-1 * var(--focus-ring-width)); }
-.rail-clean .rail-thread > .rail-signal.sig-dot { top: 1px; right: 6px; width: 8px; height: 8px; border-width: 1px;
-  background-clip: padding-box; }
-.rail-clean .rail-thread:hover > .rail-signal.sig-dot { border-color: var(--surface-hover); }
-.rail-clean .rail-thread > .rail-signal.sig-run { top: 1px; right: 5px; width: 10px; height: 10px; }
-/* Sous-fils sous leur conversation (2026-11-15, variante A « Branches ») :
-   une ligne de 22 px chacun, en retrait, reliés par un guide et un coude au
-   filet du parent ; la marque est l'état du sous-fil (anneau, point ambre,
-   point bleu, rouge, coche), le fond se peint en retrait comme pour les fils. */
-.rail-subthreads { position: relative; width: 100%; flex: none; display: flex; flex-direction: column;
-  align-items: center; }
-.rail-subthreads::before { content: ""; position: absolute; left: 13px; top: 0; bottom: 11px; width: 1px;
-  background: var(--border); pointer-events: none; }
-.rail-clean .rail-subthread { position: relative; width: 38px; height: 22px; min-width: 0; padding: 0; flex: none;
-  border-radius: var(--r-s); color: var(--text-muted); background: transparent !important;
-  transition: color var(--motion-fast) var(--ease-out); }
-.rail-clean .rail-subthread::before { content: ""; position: absolute; top: 1px; bottom: 1px; left: 13px; right: 1px;
-  border-radius: var(--r-s); transition: background-color var(--motion-fast) var(--ease-out); }
-.rail-clean .rail-subthread::after { content: ""; position: absolute; left: 9px; top: 11px; width: 4px; height: 1px;
-  background: var(--border); pointer-events: none; }
-.rail-clean .rail-subthread:hover::before { background: var(--surface-hover); }
-.rail-clean .rail-subthread.on::before { background: var(--bg-ctl); }
-.rail-clean .rail-subthread:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: calc(-1 * var(--focus-ring-width)); }
-.rail-sub-glyph { position: relative; flex: none; transform: translateX(6px); }
-/* l'anneau des signaux, posé dans la ligne au lieu du coin */
-.rail-clean .rail-subthread > .rail-signal.sig-run { position: relative; top: auto; right: auto; width: 10px; height: 10px;
-  margin-left: 12px; }
-.rail-sub-dot { width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--text-muted); }
-.rail-sub-dot.is-waiting { background: var(--status-warning); }
-.rail-sub-dot.is-review { background: var(--info); }
-.rail-sub-dot.is-fail { background: var(--status-error); }
-.rail-sub-dot.is-queued { width: 8px; height: 8px; background: transparent; border: 1px solid var(--text-muted); }
-.rail-sub-check { color: var(--text-disabled); transition: color var(--motion-fast) var(--ease-out); }
-.rail-clean .rail-subthread:hover .rail-sub-check, .rail-clean .rail-subthread.on .rail-sub-check { color: var(--text-muted); }
-.rail-sub-count { position: relative; transform: translateX(6px); font-size: var(--fs-xs); font-weight: 500;
-  line-height: 1; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.rail-clean .rail-sub-more:hover .rail-sub-count { color: var(--text-primary); }
-@media (prefers-reduced-motion: reduce) {
-  .rail-clean .rail-subthread, .rail-clean .rail-subthread::before, .rail-sub-check { transition: none; } }
-/* Jauge du quota au-dessus des Réglages : un trait qui se remplit par le bas
-   (translateY, jamais de géométrie animée). Piste = celle de l'anneau. */
-.rail-clean .rail-usage { width: 38px; height: 38px; flex: none; display: flex; align-items: center;
-  justify-content: center; border-radius: var(--r-m); background: transparent; cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-out); }
-.rail-clean .rail-usage:hover { background: var(--surface-hover); }
-.rail-clean .rail-usage:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: calc(-1 * var(--focus-ring-width)); }
-.rail-usage-track { position: relative; width: 4px; height: 28px; border-radius: var(--r-pill);
-  background: color-mix(in srgb, var(--text-primary) 14%, transparent); overflow: hidden; }
-.rail-usage-track > i { position: absolute; inset: 0; border-radius: var(--r-pill);
-  background: var(--text-muted); transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out); }
-.rail-clean .rail-usage:hover .rail-usage-track > i { background: var(--text-secondary); }
-.rail-clean .rail-usage.high .rail-usage-track > i { background: var(--status-warning); }
-/* menu du vide (clic droit sous les projets) : ancre invisible, rangées
-   icône 14 + libellé + raccourci */
-.rail-clean .rail-void-anchor { position: absolute; right: 0; width: 1px; height: 1px; padding: 0;
-  opacity: 0; pointer-events: none; }
-.rail-void-item { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-.rail-void-item > svg { flex: none; color: var(--text-muted); }
-.rail-void-kbd { margin-left: auto; padding-left: 12px; font: inherit; font-size: var(--fs-s);
-  color: var(--text-muted); font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: reduce) { .rail-clean .rail-thread, .rail-clean .rail-thread::before,
-  .rail-clean .rail-usage, .rail-usage-track > i { transition: none; } }
-/* Compact navigation: global chat favorites, then project identities. */
-.rail-clean .rail-favorites { display:flex; flex-direction:column; align-items:center; gap:4px; width:100%; flex:0 1 auto; max-height:28vh; overflow-y:auto; min-height:36px; margin-bottom:8px; scrollbar-width:none; }
-.rail-clean .rail-favorite { display:flex; flex-direction:column; gap:2px; width:34px; height:34px; flex:none; position:relative; border-radius:var(--r-m); color:var(--text-secondary); }
-.rail-clean .rail-favorite > .chat-seal { width:18px; height:18px; flex:none; }
-.rail-favorite-unread { position:absolute; top:4px; right:4px; width:5px; height:5px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--surface-panel); pointer-events:none; }
 .chat-seal-option { display:inline-flex; align-items:center; gap: 8px; }
-.rail-clean .rail-favorite:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: calc(-1 * var(--focus-ring-width)); }
-
-/* A quiet, direct pin survives the narrow navigator layout. */
-/* L'épingle n'apparaît qu'au survol ou au focus de la rangée (SHELL-10) ;
-   dans « Épinglés », le titre de section suffit : elle reste cachée au repos. */
-.pnav-row-end > .pnav-favorite { color:var(--text-muted);
-  transition: color var(--motion-fast) var(--ease-out); }
-.pnav-row-end > .pnav-favorite:hover, .pnav-row-end > .pnav-favorite:focus-visible { color:var(--text-primary); }
-@media (prefers-reduced-motion: reduce) { .pnav-row-end, .pnav-row-end > .pnav-favorite { transition: none; } }
-
-.pnav-row-end > .pnav-favorite svg { width:12px; height:12px; }
-.pnav-row-end > .pnav-favorite, .pnav-row-end > .pnav-favorite:hover { background:transparent; }
 
 /* Subagent reports share the chat typography, without message-card chrome. */
 .agent-detail-status { margin-left: auto; flex-shrink: 0; color: var(--text-muted); font-size: var(--fs-s); }
@@ -3993,107 +3479,13 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 .agent-detail-panel button:focus-visible { outline: none; box-shadow: none; background: var(--surface-hover); }
 .agent-detail-panel [data-slot="scroll-area-viewport"]:focus-visible { outline: none; box-shadow: none; background: var(--surface-hover); }
 
-/* ===== Colonne unifiée (variante A, 2026-11-08) =====
-   Le rail et le panneau des conversations ne font plus qu'une colonne posée
-   sur le sol (--surface-canvas), sans carte : seul le travail reste une
-   feuille soulevée. En haut le projet et ses conversations, des rangées
-   nommées au lieu d'icônes muettes ; en bas les autres projets, les
-   réglages et le quota. Replier la colonne ramène le rail d'icônes. */
-.scol { height: 100%; min-height: 0; display: flex; flex-direction: column; }
-.scol-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.scol-main > * { flex: 1; min-height: 0; }
-.app-row.unified > .side-fixed { background: transparent; box-shadow: none; border-radius: 0; }
-.app-row.unified .sidebar, .app-row.unified .pnav-header { background: transparent; }
-.app-row.unified .side-scroll { --shade-bg: var(--surface-canvas); }
-.app-row.unified .sidebar.pnav { padding: 4px 8px 0; }
-/* sélection posée sur le sol : elle se soulève (fond + filet), la pilule
-   d'accent du repère A13 reste le seul signe de couleur */
-.app-row.unified .sidebar li.active:not(.multi-sel), .app-row.unified .scol-row.on {
-  background: var(--ground-raised); box-shadow: var(--card-lift); }
-.app-row.unified .sidebar.pnav .pnav-header { padding-top: 4px; }
-/* l'icône du projet s'aligne sur celles des rangées (colonne des icônes à
-   20 px, textes à 44 px) : la cible reste de 24 px, sans tuile */
-.app-row.unified .pnav-id-ico { width: 24px; height: 24px; margin-inline: -4px; border-radius: var(--r-s);
-  color: var(--text-secondary); }
-.app-row.unified .pnav-home { padding: 0; transition: color 120ms ease, background-color 120ms ease; }
-.app-row.unified .pnav-home:hover { color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--ground-ctl)); }
-.pnav-collapse { margin-left: -4px; }
-/* « + » gris plein, sans contour : la colonne n'a qu'un relief, celui des
-   tuiles ; jamais de bouton clair (consigne de Thierry) */
-.app-row.unified .pnav-cta .pnav-new.ui-btn { background: var(--ground-ctl); border-color: transparent;
-  color: var(--text-secondary); box-shadow: var(--card-lift); }
-.app-row.unified .pnav-cta .pnav-new.ui-btn:hover { color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--ground-ctl)); }
-
-.scol-nav { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 0 0 8px; }
-.scol-nav-skel { height: 96px; }
-.scol-row.ui-rowbtn { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 28px;
-  padding: 0 8px; border-radius: var(--r-s); font-size: var(--fs-l); line-height: 1.3;
-  color: var(--text-secondary); text-align: left;
-  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.scol-row.ui-rowbtn:hover:not(.on) { background: var(--row-hover); color: var(--text-primary); }
-.scol-row.ui-rowbtn.on { color: var(--text-primary); }
-.scol-row-ico { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center;
-  justify-content: center; color: var(--text-muted); }
-.scol-row.on .scol-row-ico, .scol-row:hover .scol-row-ico { color: var(--text-secondary); }
-.scol-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scol-count { flex: none; min-width: 20px; height: 16px; padding: 0 4px; border-radius: var(--r-pill);
-  background: var(--ground-ctl); color: var(--text-secondary); font-size: var(--fs-s); line-height: 16px;
-  text-align: center; font-variant-numeric: tabular-nums; }
-.scol-count.wait { color: var(--accent-text); }
-
-.scol-bottom { flex: none; display: flex; flex-direction: column; margin: 0 8px;
-  border-top: 1px solid var(--border-subtle); }
-.scol-sec { display: flex; align-items: center; gap: 8px; height: 32px; padding: 4px 4px 0 8px;
-  font-size: var(--fs-s); font-weight: 500; line-height: 1.3; color: var(--text-muted); }
-.scol-sec > span { flex: 1; }
-/* « Projets › » ouvre l'accueil des projets (⇧⌘P) */
-.scol-sec-link.ui-rowbtn { display: inline-flex; align-items: center; gap: 4px; height: 20px; margin-left: -4px;
-  padding: 0 4px; border-radius: var(--r-s); font: inherit; color: inherit;
-  transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out); }
-.scol-sec-link.ui-rowbtn:hover { color: var(--text-secondary); background: var(--row-hover); }
-.scol-kbd { flex: none; font-size: var(--fs-caption); color: var(--text-muted); font-variant-numeric: tabular-nums;
-  opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
-.scol-all.ui-rowbtn:hover .scol-kbd, .scol-all.ui-rowbtn:focus-visible .scol-kbd { opacity: 1; }
-.scol-sec-btn.ui-iconbtn { width: 20px; min-width: 20px; height: 20px; padding: 0;
-  background: var(--ground-ctl); color: var(--text-secondary); box-shadow: var(--card-lift); }
-.scol-projects { display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto;
-  scrollbar-width: none; }
-.scol-proj-letter { font-size: var(--fs-s); font-weight: 500; color: inherit; }
-.scol-proj.drag-over { background: var(--drop-fill); box-shadow: var(--drop-ring); }
-.scol-sig { flex: none; position: relative; width: 12px; height: 12px; display: inline-flex;
-  align-items: center; justify-content: center; }
-.scol-sig .rail-signal { position: static; }
-.scol-sig .rail-signal.sig-dot { width: 6px; height: 6px; border: none; }
-.scol-sig .rail-signal.sig-unread { background: var(--accent); }
-/* Deux bords seulement dans toute la colonne (audit design, 2026-11-09) :
-   20 px pour les icônes, titres de section, champ et tuile ; 44 px pour tout
-   libellé — rangées nommées, fils, projets et quota. Les icônes sont centrées
-   dans une case de 16 px à 20 px. */
-.app-row.unified .pnav-row .prov-ico { width: 16px; justify-content: center; }
-.app-row.unified .pnav-meta { padding-left: 24px; }
-.scol-foot { display: flex; align-items: center; gap: 0; height: 40px; margin-top: 4px;
-  border-top: 1px solid var(--border-subtle); }
-.scol-foot .scol-foot-btn { width: 32px; }
-.scol-foot .rail-activity { flex-direction: row; width: auto; margin-left: auto; }
-.scol-usage.ui-rowbtn { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 0;
-  border-radius: var(--r-s); font-size: var(--fs-s); color: var(--text-muted); font-variant-numeric: tabular-nums;
-  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.scol-usage.ui-rowbtn:hover { color: var(--text-secondary); }
-.scol-usage-bar { display: block; width: 40px; height: 4px; border-radius: var(--r-pill);
-  background: var(--bg-ctl); overflow: hidden; }
-.scol-usage-bar i { display: block; height: 100%; border-radius: var(--r-pill); background: var(--text-muted); }
-@media (prefers-reduced-motion: reduce) { .scol-row.ui-rowbtn, .scol-usage.ui-rowbtn, .scol-sec-link.ui-rowbtn, .scol-kbd { transition: none; } }
-
 /* ===== Repère de sélection (A13) =====
    UN seul signal dans les listes verticales : fond --bg-ctl + pilule
    2×16 accent à gauche, centrée. Le survol reste plus léger
    (--surface-hover), jamais le même fond que la sélection. Les barres
    horizontales (onglets, surfaces de la barre du haut) n'ont que le fond.
    La sélection multiple (.multi-sel) garde sa surface teintée. */
-:is(.sidebar li.active:not(.multi-sel), .scol-row.on, .rail-view.on, .rail-proj.on, .rail-clean .rail-favorite.on,
-  .set-nav-item.on,
+:is(.set-nav-item.on,
   .set-consignes-wrap.consignes-studio .set-consignes-item.on,
   .biblio-row[aria-selected="true"], .surface-rail-item[aria-current="true"]:not(.drop), .docs-row[aria-current="true"],
   .git-file.selected, .git-commit-row.is-active, .git-commit-file.is-active,
@@ -4101,8 +3493,7 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
   .exp-row[data-open="true"]) {
   position: relative; background: var(--bg-ctl); color: var(--text-primary);
 }
-:is(.sidebar li.active:not(.multi-sel), .scol-row.on, .rail-view.on, .rail-proj.on, .rail-clean .rail-favorite.on,
-  .set-nav-item.on,
+:is(.set-nav-item.on,
   .set-consignes-wrap.consignes-studio .set-consignes-item.on,
   .biblio-row[aria-selected="true"], .surface-rail-item[aria-current="true"]:not(.drop), .docs-row[aria-current="true"],
   .git-file.selected, .git-commit-row.is-active, .git-commit-file.is-active,
@@ -4112,15 +3503,3 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
   width: var(--selection-marker-w); height: var(--selection-marker-h);
   border-radius: var(--radius-pill); background: var(--selection-line); pointer-events: none;
 }
-
-/* Colonne d'icônes posée sur le sol éclairci (Graphite, sombre seulement) :
-   --bg-ctl s'y confond avec le sol, survol et sélection montent donc d'un
-   voile de --text-primary, le survol restant plus léger que la sélection. */
-:root:not([data-theme="light"]) .rail :is(.rail-btn, .rail-view):hover:not(.on) {
-  background-color: color-mix(in srgb, var(--text-primary) 6%, transparent); }
-:root:not([data-theme="light"]) .rail :is(.rail-view.on, .rail-favorite.on, .rail-inbox-btn.on) {
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent); }
-:root:not([data-theme="light"]) .rail :is(.on > .rail-signal.sig-dot, .rail-proj:hover > .rail-signal.sig-dot) {
-  border-color: color-mix(in srgb, var(--text-primary) 10%, var(--surface-rail)); }
-:root:not([data-theme="light"]) .rail .rail-inbox-btn.on .rail-count {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-primary) 10%, var(--surface-rail)); }

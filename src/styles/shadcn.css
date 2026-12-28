@@ -4,7 +4,7 @@
  * Tailwind is intentionally isolated here:
  * - no Preflight, because App.css owns the existing desktop reset;
  * - `tw` prefix, because Atelier already has global classes such as .flex,
- *   .sidebar and .card;
+ *   .topbar and .menu;
  * - semantic variables point back to tokens.css/App.css, which remain the
  *   source of truth for Precision Native and both themes.
  */

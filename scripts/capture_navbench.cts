@@ -1,4 +1,4 @@
-// Captures déterministes du panneau Projets (banc #navbench) + contrôles QA.
+// Captures déterministes de la colonne de gauche (banc #navbench) + contrôles QA.
 // Usage: node scripts/capture_navbench.cts <baseUrl> <outDir> <prefix>
 const path = require("path");
 const { webkit } = require(path.join(process.env.GALLERY_NM, "@playwright/test"));
@@ -13,8 +13,7 @@ const [,, baseUrl, outDir, prefix] = process.argv;
     ["1512-light", 1512, 883, "#navbench-light"],
     ["800-unscoped", 800, 600, "#navbench-unscoped"],
     ["800-empty", 800, 600, "#navbench-empty"],
-    ["w220", 520, 760, "#navbench-w220"],
-    ["w180", 520, 760, "#navbench-w180"],
+    ["800-rail", 800, 600, "#navbench-rich-rail"],
   ];
   for (const [name, width, height, hash] of shots) {
     const page = await browser.newPage({ viewport: { width, height } });
@@ -29,26 +28,23 @@ const [,, baseUrl, outDir, prefix] = process.argv;
   await page.goto(baseUrl + "/#navbench", { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
 
-  const rowSel = ".pnav-row, .sidebar li:not(.thread-recency-label)";
+  const rowSel = ".side-thread";
   const row = page.locator(rowSel).nth(0);
-  const titleBefore = await page.locator(`${rowSel} .title`).nth(0).boundingBox();
+  const titleBefore = await page.locator(`${rowSel} .side-label`).nth(0).boundingBox();
   const rowBefore = await row.boundingBox();
   await row.hover();
   await page.waitForTimeout(250);
-  const titleAfter = await page.locator(`${rowSel} .title`).nth(0).boundingBox();
+  const titleAfter = await page.locator(`${rowSel} .side-label`).nth(0).boundingBox();
   const rowAfter = await row.boundingBox();
   const same = (a: { [x: string]: number; }, b: { [x: string]: number; }) => a && b && ["x","y","width","height"].every(k => Math.abs(a[k]-b[k]) < 0.5);
   console.log("QA hover: titre stable =", same(titleBefore, titleAfter), "| ligne stable =", same(rowBefore, rowAfter));
   await page.screenshot({ path: `${outDir}/${prefix}-hover-row.png` });
 
-  // menu overflow du header (si présent — nouveau panneau seulement)
-  const ov = page.locator('[aria-label="Actions du projet"]');
-  if (await ov.count()) {
-    await ov.click();
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: `${outDir}/${prefix}-overflow-menu.png` });
-    await page.keyboard.press("Escape");
-  }
+  // menu du projet
+  await page.locator(".side-project .side-row").first().click({ button: "right" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${outDir}/${prefix}-project-menu.png` });
+  await page.keyboard.press("Escape");
   await page.close();
 
   // reduced motion : plus aucune animation sur l'arc, tokens motion à 0

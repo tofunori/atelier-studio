@@ -3,7 +3,7 @@
 // des types réseau réels (lib/ws, Rail, App) et ne doivent pas être « adaptées »
 // pour faire passer un test : si une forme change, c'est le produit qui a changé.
 import type { AgentEvent, HarnessEventMeta, Thread } from "../../lib/ws";
-import type { HighlightEntry } from "../../components/Rail";
+import type { HighlightEntry } from "../../lib/highlightsStore";
 import type { Attachment } from "../../App";
 import type { ProviderCapabilities, ProviderInfo } from "../../lib/providers";
 

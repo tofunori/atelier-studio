@@ -85,11 +85,20 @@ async function pushThreads(sock: FakeWS, list = [THREAD_A, THREAD_B]) {
   await push(sock, { type: "threads", threads: list });
 }
 
+/** « Accueil du projet », dans le menu du projet. */
+async function openProjectHome() {
+  const settle = () => act(async () => { await vi.dynamicImportSettled(); await flushMicrotasks(4); });
+  fireEvent.contextMenu(screen.getByRole("button", { name: "albedo-pipeline" }));
+  await settle();
+  fireEvent.click(screen.getByRole("menuitem", { name: t("project.home") }));
+  await settle();
+}
+
 async function selectThread(sock: FakeWS, title: string) {
-  // scope au panneau des threads (.sidebar) : le titre existe aussi ailleurs
+  // scope à la colonne (.side-col) : le titre existe aussi ailleurs
   // (onglets atelier, flyouts) — on caractérise le clic de sélection réel
-  const sidebar = document.querySelector(".sidebar");
-  expect(sidebar, "panneau .sidebar attendu (vue chats, non compact)").toBeTruthy();
+  const sidebar = document.querySelector(".side-col");
+  expect(sidebar, "colonne attendue").toBeTruthy();
   const row = within(sidebar as HTMLElement).getAllByText(title)[0];
   await act(async () => {
     row.click();
@@ -380,9 +389,9 @@ describe("orchestration App — caractérisation", () => {
     await push(sock, { type: "threads", threads: [], threadsEpoch: "runtime-1", threadsRevision: 1 });
     expect(screen.getAllByText("Fil A — albédo").length).toBeGreaterThan(0);
     await push(sock, { type: "threads", threads: [], threadsEpoch: "runtime-1", threadsRevision: 3 });
-    expect(within(document.querySelector(".sidebar") as HTMLElement).queryByText("Fil A — albédo")).toBeNull();
+    expect(within(document.querySelector(".side-col") as HTMLElement).queryByText("Fil A — albédo")).toBeNull();
     await push(sock, { type: "threads", threads: [THREAD_A], threadsEpoch: "runtime-1", threadsRevision: 2 });
-    expect(within(document.querySelector(".sidebar") as HTMLElement).queryByText("Fil A — albédo")).toBeNull();
+    expect(within(document.querySelector(".side-col") as HTMLElement).queryByText("Fil A — albédo")).toBeNull();
     await push(sock, { type: "threads", threads: [THREAD_A], threadsEpoch: "runtime-2", threadsRevision: 1 });
     expect(screen.getAllByText("Fil A — albédo").length).toBeGreaterThan(0);
   });
@@ -490,7 +499,7 @@ describe("orchestration App — caractérisation", () => {
 
   it("choisit le provider avant de créer un chat et le conserve au premier envoi", async () => {
     const { sock } = await mountApp();
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     fireEvent.click(within(sidebar).getByRole("button", { name: /new chat/i }));
     expect(screen.getByRole("dialog", { name: /new chat/i })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Codex/i }));
@@ -507,8 +516,8 @@ describe("orchestration App — caractérisation", () => {
   it("garde le nouveau chat dans la barre après envoi jusqu’à son accusé serveur", async () => {
     const { sock } = await mountApp();
     await pushThreads(sock, []);
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
-    fireEvent.click(within(sidebar).getByRole("button", { name: /new chat/i }));
+    fireEvent.click(within(document.querySelector(".side-col") as HTMLElement).getByRole("button", { name: /new chat/i }));
+    const sidebar = document.querySelector(".side-list") as HTMLElement;
     fireEvent.click(screen.getByRole("button", { name: /Codex/i }));
     await act(async () => { await flushMicrotasks(4); });
     const created = sock.sent.map((raw) => JSON.parse(raw)).find((msg) => msg.type === "upsertThread").thread;
@@ -534,7 +543,7 @@ describe("orchestration App — caractérisation", () => {
 
   it("un chat vide est persisté dès sa création (il survit à la relance)", async () => {
     const { sock } = await mountApp();
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     fireEvent.click(within(sidebar).getByRole("button", { name: /new chat/i }));
     fireEvent.click(screen.getByRole("button", { name: /Codex/i }));
     await act(async () => { await flushMicrotasks(4); });
@@ -558,7 +567,7 @@ describe("orchestration App — caractérisation", () => {
     fireEvent.click(screen.getByLabelText(t("specialiste.menu-title")));
     fireEvent.click(screen.getByText("Concis"));
 
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     fireEvent.click(within(sidebar).getByRole("button", { name: /new chat/i }));
     fireEvent.click(screen.getByRole("button", { name: /Codex/i }));
     await act(async () => { await flushMicrotasks(4); });
@@ -598,7 +607,7 @@ describe("orchestration App — caractérisation", () => {
     fireEvent.click(screen.getByLabelText(t("kb.open")));
     fireEvent.click(screen.getByText("Note de test"));
 
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     fireEvent.click(within(sidebar).getByRole("button", { name: /new chat/i }));
     fireEvent.click(screen.getByRole("button", { name: /Codex/i }));
     await act(async () => { await flushMicrotasks(4); });
@@ -667,7 +676,7 @@ describe("orchestration App — caractérisation", () => {
 
     // la socket meurt AVANT la création : aucun upsertThread ne peut partir
     await act(async () => { sock.fireClose(); await flushMicrotasks(4); });
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     fireEvent.click(within(sidebar).getByRole("button", { name: /new chat/i }));
     fireEvent.click(screen.getByRole("button", { name: /Codex/i }));
     await act(async () => { await flushMicrotasks(4); });
@@ -709,7 +718,7 @@ describe("orchestration App — caractérisation", () => {
     const loose = makeThread({ id: "thread-U", title: "Fil sans projet", projectRoot: "" });
     await pushThreads(sock, [THREAD_A, THREAD_B, loose]);
     const inSidebar = () =>
-      within(document.querySelector(".sidebar") as HTMLElement).queryAllByText("Fil sans projet");
+      within(document.querySelector(".side-col") as HTMLElement).queryAllByText("Fil sans projet");
     expect(inSidebar()).toHaveLength(0);
 
     // ouverture inter-contexte (palette, lien d'agent, reprise de session)
@@ -720,8 +729,8 @@ describe("orchestration App — caractérisation", () => {
 
     // la conversation ouverte est listée…
     expect(inSidebar().length).toBeGreaterThan(0);
-    // Le contexte précédent reste accessible dans le rail, mais est désélectionné.
-    expect(document.querySelector(".rail-proj.on")).toBeNull();
+    // Le projet précédent reste dans la colonne, mais n'est plus le courant.
+    expect(document.querySelector('.side-project[data-current] [title*="albedo-pipeline"]')).toBeNull();
   });
 
   it("le picker de modèles reste verrouillé sur le provider du fil", async () => {
@@ -755,20 +764,14 @@ describe("orchestration App — caractérisation", () => {
     expect(transcript().getByText("Question source")).toBeTruthy();
     expect(transcript().getByText("Continue avec Claude")).toBeTruthy();
   });
-  it("squelette DOM du shell inchangé (TopBar → app-row → rail/panneau/poignée/main-card)", async () => {
+  it("squelette DOM du shell inchangé (TopBar → app-row → colonne → main-card)", async () => {
     await mountApp();
     const row = document.querySelector(".app-row");
     expect(row).toBeTruthy();
     const topLevel = [...row!.children].map((el) => el.className.split(" ")[0]);
-    // colonne unifiée (2026-11-08) : déplié, le rail se fond dans le panneau
-    // latéral, qui ouvre la rangée ; puis poignée et main-card
-    expect(row!.classList.contains("unified")).toBe(true);
-    expect(topLevel[0]).toBe("side-fixed");
-    expect(topLevel).not.toContain("rail");
-    expect(topLevel).toContain("handle");
-    expect(topLevel).toContain("main-card");
-    expect(topLevel.indexOf("side-fixed")).toBeLessThan(topLevel.indexOf("handle"));
-    expect(topLevel.indexOf("handle")).toBeLessThan(topLevel.indexOf("main-card"));
+    // une seule colonne (2026-12-28), ouverte ou repliée ; elle porte sa poignée
+    expect(topLevel.slice(0, 2)).toEqual(["side-slot", "main-card"]);
+    expect([...row!.firstElementChild!.children].map((el) => el.className.split(" ")[0])).toEqual(["side-fixed", "handle"]);
     // la TopBar précède app-row dans le document
     const topbar = document.querySelector(".topbar, [data-tauri-drag-region]");
     expect(topbar).toBeTruthy();
@@ -803,8 +806,8 @@ describe("orchestration App — caractérisation", () => {
     expect(screen.queryByText(automationText().empty)).toBeNull();
     await push(sock, { type: "automations", automations: [] });
     expect(screen.getByText(automationText().empty)).toBeTruthy();
-    // la colonne n'a pas bougé : le projet, la recherche et les rangées y sont
-    expect(document.querySelector(".side-fixed .pnav-search")).toBeTruthy();
+    // la colonne n'a pas bougé : ses rangées du haut y sont encore
+    expect(within(document.querySelector(".side-col") as HTMLElement).getByRole("button", { name: t("view.highlights") })).toBeTruthy();
     expect(document.querySelector(".main-card .app")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: automationText().create }));
@@ -814,29 +817,17 @@ describe("orchestration App — caractérisation", () => {
     expect(document.querySelector("#workspace-inspector-host")).toBeNull();
   });
 
-  it("déplie le panneau demandé depuis les icônes du rail compact", async () => {
+  it("ouvre une vue depuis la colonne repliée", async () => {
     localStorage.setItem("atelier-studio.compact", "1");
     await mountApp();
-    expect(document.querySelector(".side-fixed")).toBeNull();
-    // le rail compact est un chunk paresseux (fils du projet, jauge du quota
-    // depuis 2026-11-12) : attendre qu'il soit résolu avant de cliquer
+    expect(document.querySelector(".side-slot")).toHaveAttribute("data-side", "rail");
+
+    fireEvent.click(within(document.querySelector(".side-col") as HTMLElement).getByRole("button", { name: t("view.highlights") }));
     await act(async () => {
       await vi.dynamicImportSettled();
       await flushMicrotasks(4);
     });
 
-    fireEvent.click(within(document.querySelector(".rail") as HTMLElement).getByRole("button", { name: t("rail.more") }));
-    await act(async () => {
-      await vi.dynamicImportSettled();
-      await flushMicrotasks(4);
-    });
-    fireEvent.click(screen.getByRole("menuitem", { name: t("view.highlights") }));
-    await act(async () => {
-      await vi.dynamicImportSettled();
-      await flushMicrotasks(4);
-    });
-
-    expect(document.querySelector(".side-fixed")).toBeTruthy();
     expect(screen.getByText(t("highlights.empty"))).toBeTruthy();
   });
 
@@ -861,17 +852,15 @@ describe("orchestration App — caractérisation", () => {
     };
     await push(sock, { type: "automations", automations: [heartbeat] });
 
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
-    const row = within(sidebar).getByText("Fil A — albédo").closest(".pnav-row");
-    expect(row?.querySelector(".pnav-heartbeat")).toBeTruthy();
-    expect(row?.querySelector(".pnav-row-main")?.getAttribute("aria-label"))
-      .toContain(t("automations.heartbeat-active"));
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
+    const row = within(sidebar).getByText("Fil A — albédo").closest("button");
+    expect(row?.getAttribute("aria-label")).toContain(t("automations.heartbeat-active"));
 
     await push(sock, {
       type: "automations",
       automations: [{ ...heartbeat, status: "PAUSED" }],
     });
-    expect(row?.querySelector(".pnav-heartbeat")).toBeNull();
+    expect(row?.getAttribute("aria-label") ?? "").not.toContain(t("automations.heartbeat-active"));
   });
 
   it("sélectionne un thread et charge son historique (getHistory du bon id)", async () => {
@@ -884,13 +873,13 @@ describe("orchestration App — caractérisation", () => {
     expect(req.threadId).toBe("thread-A");
   });
 
-  it("un clic sur le projet actif revient à l'accueil après avoir ouvert un fil", async () => {
+  it("le menu du projet ramène à son accueil après avoir ouvert un chat", async () => {
     const { sock } = await mountApp();
     await pushThreads(sock, [THREAD_A]);
     await selectThread(sock, "Fil A — albédo");
     expect(screen.queryByText(t("home.start"))).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: t("project.home") }));
+    await openProjectHome();
     await act(async () => { await flushMicrotasks(4); });
 
     expect(screen.getByText(t("home.start"))).toBeTruthy();
@@ -1489,9 +1478,9 @@ describe("orchestration App — caractérisation", () => {
     const beforeHome = sock.sent.map((value) => JSON.parse(value)).filter((message) => message.type === "upsertThread");
     expect(beforeHome.some((message) => message.thread?.kbSourceIds?.includes("kb-home-source"))).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: t("project.home") }));
+    await openProjectHome();
     await act(async () => { await flushMicrotasks(4); });
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     fireEvent.click(within(sidebar).getByRole("button", { name: /new chat/i }));
     const dialog = screen.getByRole("dialog", { name: /new chat/i });
     fireEvent.click(within(dialog).getByRole("button", { name: /Claude/i }));
@@ -2489,7 +2478,7 @@ describe("orchestration App — caractérisation", () => {
     await pushThreads(sock, [THREAD_A]);
     await selectThread(sock, THREAD_A.title);
 
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     fireEvent.contextMenu(within(sidebar).getByText(THREAD_A.title));
     await act(async () => {
       await vi.dynamicImportSettled();

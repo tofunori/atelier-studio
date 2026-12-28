@@ -8,6 +8,8 @@ import TopBar from "./TopBar";
 function bar(over: Partial<React.ComponentProps<typeof TopBar>> = {}) {
   return (
     <TopBar
+      sideOpen
+      onToggleSide={vi.fn()}
       activeProject="/projet"
       layout="split"
       onSetLayout={vi.fn()}
@@ -35,6 +37,22 @@ beforeEach(() => {
   setLanguage("fr");
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it("la colonne de gauche et la recherche tiennent au même coin, colonne ouverte ou repliée", () => {
+  const onToggleSide = vi.fn();
+  const onOpenPalette = vi.fn();
+  const { rerender } = renderUi(bar({ onToggleSide, onOpenPalette }));
+  const lead = () => within(document.querySelector<HTMLElement>(".topbar-lead")!).getAllByRole("button");
+  const before = lead();
+  expect(before[0]).toHaveAccessibleName("Replier la colonne");
+  fireEvent.click(before[0]);
+  fireEvent.click(before[1]);
+  expect(onToggleSide).toHaveBeenCalledTimes(1);
+  expect(onOpenPalette).toHaveBeenCalledTimes(1);
+  rerender(bar({ sideOpen: false }));
+  expect(lead()).toEqual(before);
+  expect(before[0]).toHaveAccessibleName("Déplier la colonne");
+});
 
 describe("le panneau de droite, aux deux boutons du coin", () => {
   const corner = () => within(document.querySelector<HTMLElement>('[data-tour="layout"]')!).getAllByRole("button");

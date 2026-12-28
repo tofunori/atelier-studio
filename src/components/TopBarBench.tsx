@@ -5,7 +5,6 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import TopBar from "./TopBar";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useChatHeaderHost } from "./ChatHeaderSlot";
-import { Button } from "./ui";
 import type { Surface } from "./surfaces";
 
 export function TopBarBench() {
@@ -29,6 +28,7 @@ export function TopBarBench() {
     : [{id:"pdf",title:"main_ngeo.pdf",kind:"document" as const},{id:"tex",title:"discussion_en.tex",kind:"document" as const}];
   return <>
     <TopBar activeProject="/Chapitre1-Albedo"
+      sideOpen={sidebar} onToggleSide={() => setSidebar(!sidebar)}
       layout={layout} onSetLayout={setLayout}
       onOpenPalette={noop} onQuickAsk={noop} activeSurface={surface} showAtelier={layout !== "chat"}
       showExplorer={explorer} onToggleExplorer={() => setExplorer(!explorer)} onToggleAnnots={noop}
@@ -43,9 +43,7 @@ export function TopBarBench() {
       provider="codex" projectName="Chapitre1-Albedo" status={null} onTranscriptViewChange={noop}
       linkedAgents={[{ id: "kimi-1", provider: "Kimi", title: "Analyse initiale", paused: false, direction: "parent" }]} />, host)}
     <div className="app-row">
-      <div style={{width:sidebar ? 300 : 48,flexShrink:0}}>
-        <Button onClick={() => setSidebar(!sidebar)}>Sidebar</Button>
-      </div>
+      <div style={{width:sidebar ? 256 : 56,flexShrink:0}} />
       <div className="main-card">
         <PanelGroup direction="horizontal" className="app">
           <Panel id="chat" order={1} defaultSize={50} minSize={layout === "atelier" ? 0 : 30} style={{display:layout === "atelier" ? "none" : undefined}}>

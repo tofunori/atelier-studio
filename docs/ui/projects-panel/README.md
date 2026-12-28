@@ -1,5 +1,9 @@
 # Captures — panneau Projets / Research Navigator (plan 024)
 
+> Historique. La colonne de gauche a été refaite le 2026-12-28 (« Sommaire ») :
+> le banc a gardé son adresse, `#navbench[-état][-rail][-light]`, mais plus ses
+> largeurs `-w220`/`-w180`. Références à jour : `tests/visual/__screenshots__/nav-*`.
+
 Banc déterministe `#navbench` (chunk lazy monté par `main.tsx`, fixtures figées,
 aucun sidecar requis — même garanties que `#uibench`/`#homebench`). Moteur de
 capture : Playwright WebKit (même famille que la WKWebView Tauri), viewports

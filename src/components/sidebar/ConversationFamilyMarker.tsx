@@ -17,6 +17,7 @@ import {
   PopoverTrigger,
 } from "../shadcn/popover";
 import { Button, IconButton } from "../ui";
+import "./ConversationFamilyMarker.css";
 
 type FamilyRow = {
   node: ContinuityTreeNode;

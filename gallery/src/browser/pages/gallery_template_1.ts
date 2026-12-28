@@ -35,7 +35,7 @@ import type {GalleryRow, GalleryColumn, GalleryPresentation, FigureStroke, Annot
      Ne part que la touche dont la galerie ne s'est pas servie. */
   var onMac=!/Linux|Win/i.test(navigator.platform);
   window.addEventListener('keydown',function(e){
-    if(window.parent===window||!(e.metaKey||(!onMac&&e.ctrlKey))||!/^(Key[AKP]|Digit[012]|Backslash)$/.test(e.code)) return;
+    if(window.parent===window||!(e.metaKey||(!onMac&&e.ctrlKey))||!/^(Key[AKNP]|Digit[012]|Backslash)$/.test(e.code)) return;
     setTimeout(function(){ if(!e.defaultPrevented) window.__atelierPost({type:'atelier-shortcut',code:e.code,shift:e.shiftKey,alt:e.altKey}); },0);
   });
   /* réadoption : le sessionStorage des iframes peut être purgé par WKWebView →
