@@ -166,3 +166,18 @@ header.pdf-compact-toolbar button:focus-visible { outline:var(--focus-ring-width
 @media(max-width:462px) {
   .has-tex header.pdf-compact-toolbar .pdf-mark-tools :is([data-tool="note"],[data-tool="text"],[data-tool="stamp"],.pdf-mark-sep) { display:none; }
 }
+/* Trois boutons de la bibliothèque devant « ⋯ » (3 × 28, 3 × 4) : les mêmes
+   paliers, 96 px plus tôt, puis Souligner et Barrer. */
+header.pdf-compact-toolbar.has-acts #moreBtn { margin-left:96px; }
+@media(max-width:596px) {
+  header.has-acts .pdf-mark-tools :is(#areaBtn,[data-t="erase"],.pdf-mark-sep-end) { display:none; }
+}
+@media(max-width:526px) {
+  header.has-acts .pdf-mark-tools :is([data-tool="note"],[data-tool="text"],[data-tool="stamp"],.pdf-mark-sep) { display:none; }
+}
+@media(max-width:410px) {
+  header.has-acts .pdf-mark-tools :is([data-tool="ul"],[data-tool="st"]) { display:none; }
+}
+@media(max-width:368px) {
+  header.pdf-compact-toolbar.has-acts #moreBtn { margin-left:0; }
+}

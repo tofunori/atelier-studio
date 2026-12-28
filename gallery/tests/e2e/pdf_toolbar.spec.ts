@@ -203,6 +203,32 @@ test('barre PDF imbriquée : 44 px, palette, menu et contrôles fonctionnels', a
   expect(errors).toEqual([]);
 });
 
+test('dans la bibliothèque : la place des trois boutons de l’app, du plein au plus étroit', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 760 });
+  await page.setContent(`<style>html,body{margin:0;width:100%;height:100%}iframe{display:block;border:0;width:100%;height:100%}</style>
+    <iframe title="Lecteur PDF" src="http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=twocol.pdf&acts=1"></iframe>`);
+  const reader = page.frameLocator('iframe[title="Lecteur PDF"]'), header = reader.locator('header.pdf-compact-toolbar');
+  await expect(reader.locator('.pg canvas').first()).toBeVisible({ timeout: 15_000 });
+  /** Entre « Joindre au chat » et « ⋯ », puis de « ⋯ » au bord, et ce qui déborde. */
+  const room = () => header.evaluate(element => {
+    const chat = element.querySelector('#chatPdfBtn').getBoundingClientRect(), more = element.querySelector('#moreBtn').getBoundingClientRect();
+    return [more.left - chat.right, element.getBoundingClientRect().right - more.right, element.scrollWidth - element.clientWidth];
+  });
+  // l'app pose ses boutons à 40 px du bord (BiblioSurface.css) : 3 × 28, et 4 entre chacun
+  for (const width of [1000, 560, 500, 400, 372]) {
+    await page.setViewportSize({ width, height: 760 });
+    await expect.poll(room).toEqual([100, 12, 0]);
+  }
+  const more = reader.locator('#moreBtn'), menu = reader.locator('.pdf-menu');
+  await more.click();
+  for (const name of ['Souligner', 'Barrer', 'Note', 'Zone de texte', 'Capturer une zone', 'Effacer un marquage']) await expect(menu.getByText(name, { exact: true })).toBeVisible();
+  await menu.getByText('Souligner', { exact: true }).click();
+  await expect(reader.locator('.pdf-mark-tools [data-tool="ul"]')).toHaveAttribute('aria-pressed', 'true');
+  // plus étroit : ils sont montés au bout des onglets
+  await page.setViewportSize({ width: 360, height: 760 });
+  await expect.poll(room).toEqual([4, 12, 0]);
+});
+
 test('recherche PDF : loupe, navigation, réouverture et raccourcis', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 760 });
   await page.setContent(`<style>html,body{margin:0;width:100%;height:100%}iframe{display:block;border:0;width:100%;height:100%}</style>

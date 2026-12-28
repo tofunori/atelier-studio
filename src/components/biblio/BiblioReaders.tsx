@@ -1,8 +1,9 @@
 // Les onglets survivent à leurs lecteurs. Une lecture simple peut rendre sa
 // mémoire, un lecteur avec du travail en cours reste monté.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { resetFrameVisibility, syncFrameVisibility } from "../../lib/frameVisibility";
 import { EmptyState } from "../ui/EmptyState";
+import { SurfaceBar } from "../ui/SurfaceBar";
 import { strings } from "./biblioModel";
 import { plainText } from "./Inline";
 import type { BiblioTab } from "./useBiblioTabs";
@@ -60,7 +61,14 @@ function Reader({ tab: { item, target }, galleryUrl, active, track }: {
   );
 }
 
-export function BiblioReaders({ tabs, active, galleryUrl }: { tabs: readonly BiblioTab[]; active: string | null; galleryUrl: string }) {
+export function BiblioReaders({ tabs, active, galleryUrl, children }: {
+  tabs: readonly BiblioTab[];
+  active: string | null;
+  galleryUrl: string;
+  /** Ce que l'on fait de l'article ouvert : sur la barre du lecteur, ou sur la
+   *  sienne quand il n'y a rien à lire. */
+  children?: ReactNode;
+}) {
   const s = strings();
   const [track] = useState(createReaderPool);
   return tabs.map((tab) => {
@@ -75,6 +83,7 @@ export function BiblioReaders({ tabs, active, galleryUrl }: { tabs: readonly Bib
         aria-labelledby={`biblio-tab-${tab.key}`}
         hidden={active !== tab.key}
       >
+        {active === tab.key && <SurfaceBar className="biblio-reader-acts">{children}</SurfaceBar>}
         {readable ? <Reader tab={tab} galleryUrl={galleryUrl} active={active === tab.key} track={track} />
           : pdf ? <EmptyState title={s.noProject} /> : <EmptyState title={s.noPdfAttached} description={s.noPdfText} />}
       </section>

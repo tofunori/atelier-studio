@@ -5856,6 +5856,9 @@ if(window.self !== window.top){
 if (window.self !== window.top) {
   const header = document.querySelector             ("header");
   header.classList.add("pdf-compact-toolbar", "doc-bar");
+  // La bibliothèque pose ses trois boutons sur cette barre, devant « ⋯ » :
+  // la feuille leur garde la place (BiblioSurface.css, .biblio-reader-acts).
+  header.classList.toggle("has-acts", __passageParams.has("acts"));
   const nav = document.createElement("div"); nav.className = "pdf-toolbar-nav";
   // Dans la galerie autonome, la barre de la visionneuse disparaît sous le
   // PDF. Rendre sa commande de fermeture disponible dans la barre qui reste.
@@ -6024,6 +6027,7 @@ if (window.self !== window.top) {
     dot.innerHTML = AtelierPdfTools.stampIcon(stamp.id, 10); return dot;
   };
   barMenu(more, "Autres outils du PDF", 248, () => AtelierPdfView.more({
+    pens: [barTool("ul", "Souligner"), barTool("st", "Barrer")],
     place: [barTool("note", "Note"), barTool("text", "Zone de texte")],
     stamps: AtelierPdfTools.STAMPS.map((stamp, i) => ({label: stamp.label, icon: stampDot(stamp), disabled: areaBtn.matches(":disabled"),
       on: TOOL === "stamp" && STAMP_KIND === stamp.id || undefined, run: () => markTools.pickStamp(i)})),

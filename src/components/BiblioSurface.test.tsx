@@ -43,7 +43,7 @@ afterEach(() => {
   cleanup();
 });
 
-const surface = (props: { visible?: boolean; ws?: WebSocket | null } = {}) => <BiblioSurface ws={server.ws} projectRoot="/proj" galleryUrl="http://gallery" {...props} />;
+const surface = (props: { visible?: boolean; ws?: WebSocket | null; galleryUrl?: string } = {}) => <BiblioSurface ws={server.ws} projectRoot="/proj" galleryUrl="http://gallery" {...props} />;
 function open(items: LibraryItem[] | null = ITEMS, props = {}) {
   const view = renderUi(surface(props));
   if (items) act(() => server.serve(items, { collections: COLLECTIONS }));
@@ -518,8 +518,8 @@ describe("l'article ouvert : favori et classement", () => {
     { id: 7, key: "NEVES001", name: "Névés", library: 1 },
     ...COLLECTIONS,
   ];
-  const strip = () => within(document.querySelector<HTMLElement>(".doc-bar")!);
-  const folder = () => strip().getByRole("button", { name: /^Classer/ });
+  const acts = () => within(document.querySelector<HTMLElement>(".biblio-reader-acts")!);
+  const folder = () => acts().getByRole("button", { name: /^Classer/ });
   const option = (name: string) => screen.getAllByRole("option").find((one) => one.querySelector(".biblio-filing-name")!.textContent === name)!;
   const options = () => screen.getAllByRole("option").map((one) => one.querySelector(".biblio-filing-name")!.textContent);
   const answer = (reply: object) => act(async () => server.reply("zoteroFile", reply));
@@ -528,8 +528,8 @@ describe("l'article ouvert : favori et classement", () => {
   const parent = () => screen.getAllByRole("option", { selected: true }).map((one) => one.textContent);
   const finder = () => screen.getByRole("combobox", { name: s().findCollection });
 
-  function read(more: Partial<LibraryItem> = {}) {
-    open(null);
+  function read(more: Partial<LibraryItem> = {}, props = {}) {
+    open(null, props);
     act(() => server.serve([{ ...ITEMS[0], collections: [6], ...more }, ITEMS[3]], { collections: FOLDERS }));
     fireEvent.doubleClick(row(1));
   }
@@ -538,14 +538,20 @@ describe("l'article ouvert : favori et classement", () => {
     await screen.findByRole("listbox", { name: s().collections });
   }
 
-  it("l'étoile est à côté de l'onglet, et n'est plus dans la fiche", () => {
+  it("l'étoile est sur la barre du lecteur ; la fiche ne montre la sienne que si elle la couvre", () => {
     read();
-    const star = strip().getByRole("button", { name: s().star });
+    const star = acts().getByRole("button", { name: s().star });
     fireEvent.click(star);
     expect(server.last("zoteroMark")).toMatchObject({ keys: ["KEY1"], fav: true });
-    expect(strip().getByRole("button", { name: s().unstar })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(strip().getByRole("button", { name: s().info }));
-    expect(screen.getAllByRole("button", { name: s().unstar })).toHaveLength(1);
+    expect(acts().getByRole("button", { name: s().unstar })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(acts().getByRole("button", { name: s().info }));
+    expect(within(document.querySelector<HTMLElement>(".biblio-information")!).getByRole("button", { name: s().unstar }).closest(".biblio-back")).toBeTruthy();
+  });
+
+  it("rien à lire : les mêmes boutons, sur leur propre barre", () => {
+    read({}, { galleryUrl: "" });
+    expect(document.querySelector(".biblio-reader.is-empty > .biblio-reader-acts")).toBeTruthy();
+    expect(folder()).toHaveAccessibleName(s().filedTitle("Fonte"));
   });
 
   it("le menu montre où il est, range et retire, et reste ouvert", async () => {

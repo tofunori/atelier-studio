@@ -37,8 +37,13 @@
    cadre ; c'est donc le canevas du lecteur, jamais un blanc. */
 .biblio-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
 
-/* Rien à lire : pas de canevas, et un filet ferme la rangée d'onglets. */
-.biblio-reader.is-empty { border-top: 1px solid var(--chrome-line); background: transparent; }
+/* L'étoile, le dossier et la fiche : posés sur la barre du lecteur, devant son
+   « ⋯ » (12 + 28 + 4), à la place qu'il leur garde (pdf_page.css, .has-acts). */
+.biblio-reader:not(.is-empty) .biblio-reader-acts { position: absolute; z-index: 1; top: 0; right: 40px; gap: var(--sp-1); padding: 0 var(--sp-1); border: 0; background: transparent; }
+
+/* Rien à lire : pas de canevas, et la barre est à eux seuls. */
+.biblio-reader.is-empty { background: transparent; }
+.biblio-reader.is-empty .biblio-reader-acts { justify-content: flex-end; }
 
 /* ---- la barre ------------------------------------------------------------- */
 .biblio-library .doc-bar { padding: 0 var(--sp-3); }
@@ -450,11 +455,18 @@
 /* La fiche couvre la liste ou le lecteur ; sa flèche et Échap y ramènent. */
 @container pane (max-width: 720px) {
   .biblio-information { --covers: 1; grid-area: 1 / 1; width: auto; z-index: 1; border-left: 0; background: var(--surface-panel); }
-  .biblio-surface[data-info] .biblio-library { visibility: hidden; }
+  .biblio-surface[data-info] :is(.biblio-library, .biblio-reader-acts) { visibility: hidden; }
   .biblio-information .doc-bar { padding-left: var(--sp-3); }
   .biblio-information .biblio-back { display: inline-flex; }
   .biblio-information .biblio-wide { display: none; }
   .biblio-info-body { --section: var(--sp-6); }
+}
+
+/* Trop étroit pour une seule barre : ils montent au bout des onglets, et le
+   lecteur ne leur garde plus de place (pdf_page.css, même seuil). */
+@container pane (max-width: 368px) {
+  .biblio-surface[data-reading] .surface-strip { padding-right: 108px; }
+  .biblio-reader:not(.is-empty) .biblio-reader-acts { top: -36px; right: var(--sp-2); height: 36px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
