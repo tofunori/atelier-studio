@@ -397,6 +397,7 @@
 .biblio-depth-1 { --depth: 1; }
 .biblio-depth-2 { --depth: 2; }
 .biblio-depth-3 { --depth: 3; }
+.biblio-depth-4 { --depth: 4; }
 
 .biblio-auto-tags { width: 264px; gap: var(--sp-1); padding: var(--sp-1); }
 .biblio-auto-list { max-height: 264px; overflow-y: auto; font-size: var(--fs-m); }
@@ -412,14 +413,32 @@
 .biblio-filing .ui-search-icon { left: var(--sp-2); }
 .biblio-filing-list { max-height: 350px; overflow-y: auto; font-size: var(--fs-m); }
 .biblio-filing-title { margin: 0; padding: var(--sp-2) var(--sp-2) var(--sp-1); color: var(--eyebrow-color); font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight); line-height: 16px; }
-.biblio-filing-list button { display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 28px; padding: 0 var(--sp-2); border-radius: var(--r-s); color: var(--text-secondary); font-size: inherit; text-align: left; }
-.biblio-filing-list button:is(:hover, [data-cursor]) { background: var(--surface-hover); color: var(--text-primary); }
+:is(.biblio-filing-list button, .biblio-filing-new) { display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 28px; padding: 0 var(--sp-2); border-radius: var(--r-s); color: var(--text-secondary); font-size: inherit; text-align: left; }
+:is(.biblio-filing-list button, .biblio-filing-new):is(:hover, [data-cursor]) { background: var(--surface-hover); color: var(--text-primary); }
 .biblio-filing-list button[aria-selected="true"] { color: var(--text-primary); }
 .biblio-filing-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .biblio-filing-where { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--text-muted); font-size: var(--fs-s); text-overflow: ellipsis; white-space: nowrap; }
+/* À zéro au repos : un long nom garde toute la rangée. */
+.biblio-filing-acts { flex: none; display: flex; width: 0; margin-left: auto; overflow: hidden; color: var(--text-muted); }
+.biblio-filing-acts > span { flex: none; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--r-s); }
+.biblio-filing-acts svg { width: 14px; height: 14px; }
+.biblio-filing-list button:hover .biblio-filing-acts { width: 40px; }
+.biblio-filing-acts > span:hover { background: var(--surface-hover); color: var(--text-primary); }
 .biblio-filing-check { flex: none; display: flex; justify-content: flex-end; width: 14px; margin-left: auto; }
+.biblio-filing-acts + .biblio-filing-check { margin-left: 0; }
 .biblio-filing-check svg { width: 14px; height: 14px; }
 .biblio-filing-note { margin: 0; }
+.biblio-filing-list:focus-visible { outline: none; }
+.biblio-filing-new { font-size: var(--fs-m); }
+.biblio-filing-line { height: 1px; background: var(--border-subtle); }
+.biblio-filing-list + .biblio-filing-line { margin: var(--sp-1) 0; }
+/* Même hauteur que le menu d'où l'on vient : le pied ne bouge pas. */
+.biblio-filing > .biblio-filing-title { margin-bottom: calc(-1 * var(--sp-1)); }
+.biblio-create-list { max-height: 322px; }
+.biblio-create-list + .biblio-filing-line { margin: 0; }
+.biblio-create-list [aria-selected="true"] { background: var(--surface-hover); }
+.biblio-filing-foot { display: flex; align-items: center; gap: var(--sp-1); }
+.biblio-filing-hint { flex: 1; min-width: 0; padding-left: var(--sp-2); overflow: hidden; color: var(--text-muted); font-size: var(--fs-s); text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- volet étroit ----------------------------------------------------------------------- */
 @container pane (max-width: 760px) {

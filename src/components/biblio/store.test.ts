@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { librarySocket, LIBRARIES, reference } from "../../test/library";
-import { connectLibrary, createCollection, fileItem, findText, followCollection, keepIdentity, libraryState, loadArticle, loadedLibrary, markItems, refreshLibrary, resetLibrary, same } from "./store";
+import { connectLibrary, createCollection, fileItem, findText, followCollection, keepIdentity, libraryState, loadArticle, loadedLibrary, markItems, refreshLibrary, resetLibrary, same, trashCollections } from "./store";
 
 let server: ReturnType<typeof librarySocket>;
 let leave: () => void;
@@ -183,6 +183,46 @@ it("une collection créée est là avant que la liste revienne", async () => {
   expect(await done).toEqual({ collection: 12 });
   expect(libraryState().collections).toEqual([{ id: 12, key: "ALBEDO01", name: "Albédo", library: 1 }]);
   expect(filed()).toEqual([12]);
+
+  const inside = createCollection(items()[0], "Fonte", libraryState().collections[0]);
+  expect(server.last("zoteroFile")).toMatchObject({ create: "Fonte", parent: "ALBEDO01" });
+  server.reply("zoteroFile", { ok: true, collection: { id: 13, key: "FONTE001" } });
+  await inside;
+  expect(libraryState().collections[1]).toEqual({ id: 13, key: "FONTE001", name: "Fonte", library: 1, parent: 12 });
+});
+
+it("une collection jetée disparaît tout de suite, et revient avec ce que Zotero y a mis", async () => {
+  const [bilan, fonte, autre] = [{ ...FIRN, id: 5, key: "BILAN001" }, { ...FIRN, id: 6, key: "FONTE001", parent: 5 }, FIRN];
+  const all = { collections: [bilan, fonte, autre] };
+  const ids = () => libraryState().collections.map(({ id }) => id).sort();
+  server.serve([reference(1)], all);
+  const thrown = trashCollections([bilan, fonte]);
+  expect(ids()).toEqual([7]);
+  expect(server.last("zoteroFile")).toMatchObject({ library: 1, trash: "BILAN001" });
+  // Une liste lue avant que Zotero l'ait écrit ne la fait pas réapparaître.
+  refreshLibrary();
+  server.serve([reference(1)], all);
+  expect(ids()).toEqual([7]);
+  server.reply("zoteroFile", { ok: true, keys: ["BILAN001", "FONTE001", "INCONNU1"] });
+  const { restore } = await thrown;
+  refreshLibrary();
+  server.serve([reference(1)], { collections: [autre] });
+
+  const back = restore!();
+  expect(ids()).toEqual([5, 6, 7]);
+  expect(server.last("zoteroFile")).toMatchObject({ library: 1, restore: ["BILAN001", "FONTE001", "INCONNU1"] });
+  server.reply("zoteroFile", { ok: false, error: "zotero-off" });
+  expect((await back).error).toBe("zotero-off");
+  expect(ids()).toEqual([7]);
+});
+
+it("Zotero refuse de jeter une collection : elle est encore là", async () => {
+  server.serve([reference(1)], { collections: [FIRN] });
+  const thrown = trashCollections([FIRN]);
+  expect(libraryState().collections).toEqual([]);
+  server.reply("zoteroFile", { ok: false, error: "read-only" });
+  expect(await thrown).toEqual({ error: "read-only" });
+  expect(libraryState().collections).toEqual([FIRN]);
 });
 
 it("une fiche se lit une fois par révision, et se relit après un échec", async () => {

@@ -26,7 +26,7 @@ import { connectLibrary, followCollection, markItems, useLibrary } from "./bibli
 import type { Hit, LibraryItem, PassageTarget } from "./biblio/types";
 import { useAddPdfs } from "./biblio/useAddPdfs";
 import { useBiblioTabs } from "./biblio/useBiblioTabs";
-import { useFiling } from "./biblio/useFiling";
+import { refusalOf, useFiling } from "./biblio/useFiling";
 import { useFocus } from "./biblio/useFocus";
 import { useKeyboard } from "./biblio/useKeyboard";
 import { useLiveArticle } from "./biblio/useLiveArticle";
@@ -114,6 +114,10 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const follow = (folder: Folder) => void followCollection(folder.collection!, !folder.collection!.followed).then((ok) => {
     if (!ok) void showError(s.followFailed);
   });
+  const trash = (folder: Folder) => void filing.trash(folder).then((filed) => {
+    const refusal = refusalOf(filed, "trash");
+    if (refusal) void showError(refusal);
+  });
   usePassages(library, (one, target) => {
     if (!view.itemRows.some((row) => row.item.id === one.id)) view.showEverything();
     picked.choose(one);
@@ -163,7 +167,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
             <BiblioTools view={view} adding={adding} onAdd={add} info={{ open: info, disabled: !item && !view.itemRows.length, onToggle: toggleInfo }} />
           </SurfaceBar>
           <div className="biblio-main">
-            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onFind={seekIn} />
+            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onTrash={trash} onFind={seekIn} />
             <div className="biblio-left">
               <BiblioPdfs view={view} items={library.items} search={search} onFind={seek} />
               {view.rows.length > 0 ? (

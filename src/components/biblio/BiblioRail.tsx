@@ -3,10 +3,11 @@
 import { useState, type ReactNode } from "react";
 import { BookOpenIcon, CheckIcon, LibraryIcon } from "lucide-react";
 import { ChevronIcon, HighlighterIcon, StarIcon } from "../icons";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../shadcn/context-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "../shadcn/context-menu";
 import type { LazyDropdownMenuItem } from "../ui/LazyDropdownMenu";
 import { RailChoice, RailItem, RailMenu, RailTitle, SurfaceRail } from "../ui/SurfaceRail";
 import { strings } from "./biblioModel";
+import { TrashFolder } from "./menu";
 import { VIEWS, type Folder, type Place, type Places, type View } from "./places";
 
 const RAIL_KEY = "atelier-studio.biblio.rail";
@@ -48,6 +49,7 @@ type Props = {
   place: Place;
   onPlace: (place: Place) => void;
   onFollow: (folder: Folder) => void;
+  onTrash: (folder: Folder) => void;
   /** On regarde ce qui n'a pas de PDF : les comptes le disent aussi. */
   bare: boolean;
   /** Chercher les PDF qui manquent à cette collection. Absent : une recherche court. */
@@ -60,7 +62,7 @@ const countOf = ({ ids, read, bare, plan }: Folder, bareOnly: boolean): ReactNod
   bareOnly ? bare : !plan || !ids.size ? ids.size : read === ids.size ? <CheckIcon /> : `${read}/${ids.size}`
 );
 
-export function BiblioRail({ places, place, onPlace, onFollow, bare, onFind, unfolded: { open, toggle } }: Props) {
+export function BiblioRail({ places, place, onPlace, onFollow, onTrash, bare, onFind, unfolded: { open, toggle } }: Props) {
   const s = strings();
   const [menu, setMenu] = useState<Folder | null>(null);
   const what = bare && <span className="biblio-rail-what">{s.noPdf}</span>;
@@ -94,7 +96,7 @@ export function BiblioRail({ places, place, onPlace, onFollow, bare, onFind, unf
         onContextMenuCapture={(event) => {
           const id = (event.target as HTMLElement).closest<HTMLElement>("[data-place]")?.dataset.place as Place | undefined;
           const folder = id && places.byPlace.get(id);
-          if (folder && ((onFind && folder.bare) || (folder.collection && folder.children.length))) setMenu(folder);
+          if (folder && (folder.collection || (onFind && folder.bare))) setMenu(folder);
           else event.stopPropagation();
         }}
       >
@@ -112,13 +114,15 @@ export function BiblioRail({ places, place, onPlace, onFollow, bare, onFind, unf
           {menu.collection && menu.children.length > 0 && (
             <ContextMenuItem onClick={() => onFollow(menu)}>{menu.collection.followed ? s.unfollow : s.follow}</ContextMenuItem>
           )}
+          {menu.collection && ((menu.bare > 0 && onFind) || menu.children.length > 0) && <ContextMenuSeparator />}
+          {menu.collection && <TrashFolder folder={menu} onTrash={onTrash} />}
         </ContextMenuContent>
       )}
     </ContextMenu>
   );
 }
 
-export function BiblioPlaceMenu({ places, place, onPlace, name, bare, unfolded: { open, toggle } }: Omit<Props, "onFollow" | "onFind"> & { name: string }) {
+export function BiblioPlaceMenu({ places, place, onPlace, name, bare, unfolded: { open, toggle } }: Omit<Props, "onFollow" | "onTrash" | "onFind"> & { name: string }) {
   const s = strings();
   const [shown, setShown] = useState(false);
   const branch = (folder: Folder, depth: number): LazyDropdownMenuItem[] => {
