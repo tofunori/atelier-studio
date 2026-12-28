@@ -160,6 +160,14 @@ import UIKit
             event["meta"] = ["eventId": "e\(sequence)", "turnId": turn, "threadId": "t1", "sequence": sequence, "itemId": fields["id"] ?? "i\(sequence)", "messageId": "m\(sequence)", "ts": start + sequence * 9_000]
             events.append(event)
         }
+        guard scene != "chat-notes" else {
+            let word = "/Users/t/Chapitre1/Chapitre1_v7.docx"
+            add("user", "u1", ["text": "Revois ces passages.\n\n\(word) (p12) : « La neige fraîche réfléchit la plus grande part du rayonnement solaire, et cette part diminue quand ses grains grossissent. »\nCommentaire : Ajoute une référence.\n\n\(word) (p14-p15, bulle de Marie) : « 0,0021 par été »\nCommentaire : Par été ou par an ?\n\nanalyses/albedo.ipynb [5] (L2-3) : « pente = modele.params[\"annee\"]\nprint(pente) »\nCommentaire : (voir passage)"])
+            add("text", "u1", ["text": "C’est fait. La référence est au paragraphe 12, et la pente est maintenant donnée **par an** au paragraphe 14, comme la calcule le cahier."])
+            add("done", "u1")
+            workspace.chat.applyHistoryBatch(events[...])
+            return workspace.surface = .chat
+        }
         add("user", "u1", ["text": "La pente tient-elle si on retire l’été 2021 ?"])
         add("started", "u1")
         add("thinking", "u1", ["text": "Il faut d’abord voir comment trace_albedo.py choisit les années, puis ajouter une option qui en retire une sans toucher aux données."])

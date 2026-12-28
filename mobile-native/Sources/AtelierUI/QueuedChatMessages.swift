@@ -13,7 +13,7 @@ extension RemoteChatModel {
 extension PreparedChatMessage {
     /// What it says, in a line.
     var line: String {
-        let words = (AnnotationMessageParts(text)?.note ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = AskedText(text).line
         return words.isEmpty ? files.map(\.name).joined(separator: ", ") : words
     }
 }
@@ -78,11 +78,11 @@ private struct WaitingBubble: View {
     @State private var expanded = false
     private var reachable: Bool { workspace.chat.connection == .live }
     var body: some View {
-        let chat = workspace.chat, parts = AnnotationMessageParts(item.text)
+        let chat = workspace.chat
         VStack(alignment: .trailing, spacing: 6) {
             if !item.files.isEmpty { ChatHistoryFiles(items: item.files, workspace: workspace) }
             if !item.text.isEmpty {
-                MessageBubble(text: parts?.note ?? item.text, parts: parts, expanded: $expanded)
+                MessageBubble(asked: AskedText(item.text), expanded: $expanded)
                     .opacity(0.72)
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .contextMenu {
@@ -119,16 +119,18 @@ struct PillButtonStyle: ButtonStyle {
 struct QueuedMessageEditor: View {
     let workspace: WorkspaceModel
     let item: PreparedChatMessage
+    private let asked: AskedText
     @State private var text: String
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
     init(workspace: WorkspaceModel, item: PreparedChatMessage) {
-        self.workspace = workspace; self.item = item
-        _text = State(initialValue: item.text)
+        self.workspace = workspace; self.item = item; asked = AskedText(item.text)
+        _text = State(initialValue: asked.editable)
     }
     var body: some View {
         SheetFrame("Message en attente") {
             VStack(alignment: .leading, spacing: 12) {
+                KeptPassages(passages: asked.passages)
                 TextField("Message", text: $text, axis: .vertical).lineLimit(4...16).focused($focused)
                     .accessibilityLabel("Message en attente")
                 if !item.files.isEmpty {
@@ -138,9 +140,9 @@ struct QueuedMessageEditor: View {
             }
             .padding(.horizontal, AtelierTheme.margin).padding(.top, 6)
         } trailing: {
-            Button("Garder") { if workspace.chat.updatePrepared(item.id, text: text) { dismiss() } }
+            Button("Garder") { if workspace.chat.updatePrepared(item.id, text: asked.composed(text)) { dismiss() } }
                 .buttonStyle(.atelierPrimary)
-                .disabled(workspace.chat.sending || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && item.files.isEmpty))
+                .disabled(workspace.chat.sending || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && item.files.isEmpty && asked.passages.isEmpty))
         }
         .presentationDetents([.medium, .large])
         .task { focused = true }

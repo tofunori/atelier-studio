@@ -75,7 +75,7 @@ private struct AskedMessage: View {
     @State private var editing: MessageEditDraft?
     @State private var selecting = false
     @State private var expanded = false
-    @State private var passage: AnnotationMessageParts?
+    @State private var passage: AskedText.Passage?
     var body: some View {
         let chat = workspace.chat
         let text = chat.editablePrompt(for: row), files = chat.files(for: row)
@@ -94,13 +94,12 @@ private struct AskedMessage: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, editing == nil ? 48 : 0)
         .sheet(isPresented: $selecting) { PassageSheet(text: text) { chat.quotePassage($0, from: row.id) } }
-        .sheet(item: Binding(get: { passage.map(ShownPassage.init) }, set: { if $0 == nil { passage = nil } })) { shown in
-            PassageSheet(title: "Passage cité", note: shown.parts.citation, text: shown.parts.passage) { chat.quotePassage($0, from: row.id) }
+        .sheet(item: $passage) { shown in
+            PassageSheet(title: "Passage cité", note: shown.source, text: shown.text) { chat.quotePassage($0, from: row.id) }
         }
     }
     private func bubble(_ text: String) -> some View {
-        let parts = AnnotationMessageParts(text)
-        return MessageBubble(text: parts?.note ?? text, parts: parts, expanded: $expanded) { passage = $0 }
+        MessageBubble(asked: AskedText(text), expanded: $expanded) { passage = $0 }
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
             .contextMenu { menu(text) }
             .accessibilityIdentifier("chat.asked")
@@ -118,42 +117,28 @@ private struct AskedMessage: View {
         Button("Sélectionner un passage", systemImage: "text.cursor") { selecting = true }
         Button(chat.isPinned(row) ? "Désépingler" : "Épingler", systemImage: chat.isPinned(row) ? "pin.slash" : "pin") { chat.togglePin(row) }
     }
-    private struct ShownPassage: Identifiable {
-        let parts: AnnotationMessageParts
-        var id: String { parts.citation + parts.passage }
-    }
 }
 
 /// The bubble alone, shared with the messages that still wait to leave.
 struct MessageBubble: View {
-    let text: String
-    var parts: AnnotationMessageParts? = nil
+    let asked: AskedText
     @Binding var expanded: Bool
-    var showPassage: (AnnotationMessageParts) -> Void = { _ in }
+    var showPassage: ((AskedText.Passage) -> Void)? = nil
     @AppStorage("atelier.textSize") private var textSize = "standard"
     @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 17
     private static let folded = 14
-    private var long: Bool { text.count > 700 || text.count(where: { $0 == "\n" }) >= Self.folded }
+    /// A round of notes shows its first ones, like a long text its first lines.
+    private static let foldedPassages = 4
+    private var long: Bool {
+        asked.passages.count > Self.foldedPassages || Self.isLong(asked.words) || asked.passages.contains { Self.isLong($0.note) }
+    }
+    private static func isLong(_ text: String) -> Bool { text.count > 700 || text.count(where: { $0 == "\n" }) >= folded }
+    private var shown: [AskedText.Passage] { expanded ? asked.passages : Array(asked.passages.prefix(Self.foldedPassages)) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let parts {
-                Button { showPassage(parts) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(parts.citation).lineLimit(1).truncationMode(.middle).foregroundStyle(AtelierTheme.secondaryText)
-                        Text(parts.passage).lineLimit(2).foregroundStyle(AtelierTheme.text2)
-                    }
-                    .font(.footnote).multilineTextAlignment(.leading)
-                    .padding(.leading, 10)
-                    .overlay(alignment: .leading) { Capsule().fill(AtelierTheme.controlStrong).frame(width: 3) }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).accessibilityHint("Affiche le passage en entier")
-            }
-            if !text.isEmpty {
-                Text(text).font(.system(size: fontSize * AtelierTheme.textScale(textSize))).lineSpacing(2)
-                    .lineLimit(expanded ? nil : Self.folded)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if asked.quoteFirst { passages }
+            said(asked.words)
+            if !asked.quoteFirst { passages }
             if long {
                 Button(expanded ? "Replier" : "Afficher en entier") { expanded.toggle() }
                     .font(.footnote.weight(.medium)).foregroundStyle(AtelierTheme.secondaryText).frame(minHeight: 28)
@@ -162,6 +147,26 @@ struct MessageBubble: View {
         .foregroundStyle(AtelierTheme.text)
         .padding(.horizontal, 15).padding(.vertical, 10)
         .background(AtelierTheme.control, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+    @ViewBuilder private var passages: some View {
+        if !asked.passages.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(shown) { passage in
+                    VStack(alignment: .leading, spacing: 6) {
+                        AskedPassage(passage: passage, open: showPassage.map { show in { show(passage) } })
+                        said(passage.note)
+                    }
+                }
+            }
+            .padding(.top, !asked.quoteFirst && !asked.words.isEmpty ? 4 : 0)
+        }
+    }
+    @ViewBuilder private func said(_ text: String) -> some View {
+        if !text.isEmpty {
+            Text(text).font(.system(size: fontSize * AtelierTheme.textScale(textSize))).lineSpacing(2)
+                .lineLimit(expanded ? nil : Self.folded)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

@@ -883,6 +883,56 @@ final class AnnotationMessagePresentationTests: XCTestCase {
             XCTAssertNil(AnnotationMessageParts(text))
         }
     }
+
+    // MARK: Notes sent from the Mac (src/lib/annotationCards.ts)
+
+    private func read(_ text: String) -> [[String]] { AskedText(text).passages.map { [$0.label, $0.text, $0.note] } }
+
+    func testNotesOfAWordDocumentFollowTheWords() {
+        let doc = "/Documents/Thèse/Chapitre1 revCK.docx"
+        let text = "Revoir ces deux points.\n\n\(doc) (p12) : « 0.0021/summer »\nCommentaire : Par été ou par an ?\n\n\(doc) (p14-p15) : « seven summers »\nCommentaire : (voir passage)"
+        let asked = AskedText(text)
+        XCTAssertEqual(asked.words, "Revoir ces deux points.")
+        XCTAssertFalse(asked.quoteFirst)
+        XCTAssertEqual(read(text), [["Chapitre1 revCK.docx · ¶ 12", "0.0021/summer", "Par été ou par an ?"], ["¶ 14–15", "seven summers", ""]])
+        XCTAssertEqual(asked.passages[1].source, "Chapitre1 revCK.docx · ¶ 14–15", "alone in its sheet, a passage says its document")
+        XCTAssertEqual(asked.line, "Revoir ces deux points.")
+        XCTAssertEqual(asked.composed(asked.editable), text)
+        XCTAssertEqual(asked.composed("Laisse."), text.replacingOccurrences(of: "Revoir ces deux points.", with: "Laisse."))
+        XCTAssertEqual(AskedText(asked.composed("")).passages, asked.passages, "without a word, the notes still travel")
+    }
+    func testNotesNameTheirReviewerTheirCellAndTheirLines() {
+        XCTAssertEqual(read("/d/TP6.docx (p12, bulle de Thierry) : « le schéma »\nCommentaire : Compare\n\n/d/TP6.docx (bulle de Christophe) : « 0,6 »\nCommentaire : (voir passage)\n\n/d/TP6.docx (p13, brouillon de réponse à Christophe) : « à nuancer »\nCommentaire : Plus court"),
+                       [["TP6.docx · ¶ 12 · commentaire de Thierry", "le schéma", "Compare"], ["commentaire de Christophe", "0,6", ""], ["¶ 13 · réponse à Christophe", "à nuancer", "Plus court"]])
+        XCTAssertEqual(read("analyses/albedo.ipynb [5] (L2-3) : « x = 1\ny = 2 »\nCommentaire : Pourquoi 2 ?\n\nalbedo.ipynb Out[7] (L1) : « 0.42 »\nCommentaire : (voir passage)"),
+                       [["albedo.ipynb [5] · L2–3", "x = 1\ny = 2", "Pourquoi 2 ?"], ["albedo.ipynb Out[7] · L1", "0.42", ""]])
+        XCTAssertEqual(read("/p/scripts/tendance.R (L120-134) : « fit <- lmer(albedo ~ year) »\nCommentaire : Pourquoi REML ici ?"),
+                       [["tendance.R · L120–134", "fit <- lmer(albedo ~ year)", "Pourquoi REML ici ?"]])
+        XCTAssertEqual(read("main.pdf (p.7) : « Passage »\nCommentaire : Pourquoi ce seuil ?"), [["main.pdf · p. 7", "Passage", "Pourquoi ce seuil ?"]])
+        XCTAssertEqual(read("/p/TP 2.pdf (p. 3) : «  »\nCommentaire : Attention aux unités"), [["TP 2.pdf · p. 3", "", "Attention aux unités"]])
+    }
+    func testAMessageThatOnlyLooksLikeNotesStaysAsWritten() {
+        for text in ["Explique ceci", "notes.md (p.1) : « Citation sans enveloppe complète »", "Regarde run.sh : « ok »\nCommentaire : rien",
+                     "Voir a.pdf [1] : « x »\nCommentaire : y", "a.pdf (p.1) : « x »\nCommentaire : y\n\nb.pdf (p.2) : « z »"] {
+            let asked = AskedText(text)
+            XCTAssertEqual(asked.passages, [], text)
+            XCTAssertEqual([asked.words, asked.editable, asked.composed(asked.editable)], [text, text, text])
+        }
+    }
+    @MainActor func testChangingAMessageKeepsItsPassages() {
+        let alone = "main.pdf (p.7) : « Pourquoi »\nCommentaire : Pourquoi"
+        XCTAssertEqual(AskedText(alone).editable, "Pourquoi", "a note alone is what gets changed")
+        XCTAssertEqual(AskedText(alone).line, "Pourquoi")
+        XCTAssertEqual(AskedText(alone).composed("Quel seuil ?"), "main.pdf (p.7) : « Pourquoi »\nCommentaire : Quel seuil ?")
+        let bare = "main.pdf (p.7) : « Passage »\nCommentaire : (voir passage)"
+        XCTAssertEqual([AskedText(bare).editable, AskedText(bare).composed(""), AskedText(bare).line], ["", bare, "main.pdf · p. 7"])
+        XCTAssertEqual(AskedText(bare).composed("Explique."), "Explique.\n\n" + bare)
+        let quoted = RemoteChatModel.promptWithQuote("Reformule.", quote: .init(text: "Une phrase.", sourceRowID: "row", sourceLabel: "results.tex · lignes 3–4"))
+        let asked = AskedText(quoted)
+        XCTAssertTrue(asked.quoteFirst)
+        XCTAssertEqual([asked.words, asked.editable, asked.passages.first?.label, asked.passages.first?.text], ["Reformule.", "Reformule.", "results.tex · lignes 3–4", "Une phrase."])
+        XCTAssertEqual(asked.composed("Raccourcis."), quoted.replacingOccurrences(of: "Reformule.", with: "Raccourcis."))
+    }
 }
 
 final class UnifiedActivityTests: XCTestCase {

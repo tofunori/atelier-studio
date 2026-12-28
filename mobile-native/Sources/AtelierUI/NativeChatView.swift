@@ -157,7 +157,7 @@ struct NativeChatView: View {
         guard let index = rows.firstIndex(where: { $0.id == anchor }) else { return nil }
         if anchor == id && rows[index].kind == "user" { return nil }
         guard let asked = rows[...index].last(where: { $0.kind == "user" }) else { return nil }
-        let words = (AnnotationMessageParts(asked.text)?.note ?? asked.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = AskedText(asked.text).line
         return words.isEmpty ? nil : words.components(separatedBy: "\n")[0]
     }
 }

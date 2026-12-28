@@ -187,7 +187,7 @@ struct ThisChatSheet: View {
     static func questions(of chat: RemoteChatModel) -> [Question] {
         chat.rows.filter { $0.kind == "user" }.reversed().map { row in
             let prompt = chat.editablePrompt(for: row)
-            let words = (AnnotationMessageParts(prompt)?.note ?? prompt).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let words = AskedText(prompt).line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return Question(id: row.id, text: words.isEmpty ? chat.files(for: row).map(\.name).joined(separator: ", ") : words,
                             date: row.at.map { Date(timeIntervalSince1970: Double($0) / 1000) }, pinned: chat.isPinned(row))
         }

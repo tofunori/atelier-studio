@@ -83,6 +83,8 @@ struct InlineMessageEditor: View {
     let draft: MessageEditDraft
     let workspace: WorkspaceModel
     let onClose: () -> Void
+    /// The passages stay in place, in sight: only the words change.
+    private let asked: AskedText
     @State private var text: String
     @State private var submitting = false
     @State private var error: String?
@@ -92,10 +94,12 @@ struct InlineMessageEditor: View {
 
     init(draft: MessageEditDraft, workspace: WorkspaceModel, onClose: @escaping () -> Void) {
         self.draft = draft; self.workspace = workspace; self.onClose = onClose
-        _text = State(initialValue: draft.prompt)
+        asked = AskedText(draft.prompt)
+        _text = State(initialValue: asked.editable)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            KeptPassages(passages: asked.passages)
             TextField("Message", text: $text, axis: .vertical)
                 .lineLimit(3...12).focused($focused)
                 .accessibilityLabel("Message à modifier").accessibilityIdentifier("messageEditText")
@@ -109,20 +113,21 @@ struct InlineMessageEditor: View {
                 Spacer()
                 Button("Annuler") { focused = false; onClose() }.buttonStyle(.atelierSecondary).disabled(submitting)
                 Button {
-                    let payload = [text, workspace.chat.model, workspace.chat.effort, workspace.chat.permissionMode.rawValue].joined(separator: "\u{1f}")
+                    let message = asked.composed(text)
+                    let payload = [message, workspace.chat.model, workspace.chat.effort, workspace.chat.permissionMode.rawValue].joined(separator: "\u{1f}")
                     if let attemptedPayload, attemptedPayload != payload { requestID = UUID().uuidString }
                     attemptedPayload = payload; submitting = true; error = nil
                     Task {
                         defer { submitting = false }
                         do {
-                            try await workspace.chat.commitRevision(draft, text: text, requestID: requestID, workspace: workspace)
+                            try await workspace.chat.commitRevision(draft, text: message, requestID: requestID, workspace: workspace)
                             focused = false; onClose()
                         } catch { self.error = error.localizedDescription }
                     }
                 } label: {
                     if submitting { WorkRing() } else { Text("Envoyer") }
                 }.buttonStyle(.atelierPrimary)
-                    .disabled(submitting || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == draft.prompt)
+                    .disabled(submitting || text == asked.editable || (asked.passages.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     .accessibilityLabel("Envoyer la modification")
             }
         }
