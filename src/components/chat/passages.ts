@@ -27,10 +27,16 @@ export type ZoteroPassageRef = {
   annot?: string;
 };
 
+const ZOTERO_PASSAGE = "#atelier-zotero-passage?";
+
+/** Un article entier, par sa seule clé. */
+export const articleHref = (key: string) => `${ZOTERO_PASSAGE}key=${key}`;
+export const articleRef = (key: string): ZoteroPassageRef =>
+  ({ kind: "zotero", key, pdfKey: "", pdfFile: "", page: null, quote: "", section: "" });
+
 export function parseZoteroPassageRef(href: string): ZoteroPassageRef | null {
-  const prefix = "#atelier-zotero-passage?";
-  if (!href.startsWith(prefix)) return null;
-  const params = new URLSearchParams(href.slice(prefix.length));
+  if (!href.startsWith(ZOTERO_PASSAGE)) return null;
+  const params = new URLSearchParams(href.slice(ZOTERO_PASSAGE.length));
   const key = params.get("key") ?? "";
   const pdfKey = params.get("pdfKey") ?? "";
   const pdfFile = params.get("file") ?? "";

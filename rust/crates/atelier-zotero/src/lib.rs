@@ -8,6 +8,7 @@ pub mod biblio;
 pub mod catalogue;
 pub mod champs;
 pub mod cherche;
+pub mod citees;
 pub mod copie;
 #[cfg(any(test, feature = "essai"))]
 pub mod essai;

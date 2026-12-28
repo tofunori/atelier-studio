@@ -179,6 +179,7 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "zoteroLibrary",
     "zoteroArticle",
     "zoteroFind",
+    "zoteroCites",
     "zoteroMark",
     "zoteroFollow",
     "zoteroPdfs",
@@ -1537,8 +1538,8 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 }))],
             }
         }
-        "zoteroLibrary" | "zoteroArticle" | "zoteroFind" | "zoteroMark" | "zoteroFollow" | "zoteroSearch"
-        | "zoteroCollections" | "zoteroFav" | "zoteroDigest" => handle_zotero(state, msg.clone()).await,
+        "zoteroLibrary" | "zoteroArticle" | "zoteroFind" | "zoteroCites" | "zoteroMark" | "zoteroFollow"
+        | "zoteroSearch" | "zoteroCollections" | "zoteroFav" | "zoteroDigest" => handle_zotero(state, msg.clone()).await,
         "zoteroPdfs" | "zoteroFile" => handle_zotero_extension(state, &msg).await,
         "fileCards" => {
             // Cartes « article » des pièces jointes du chat : taille, pages,

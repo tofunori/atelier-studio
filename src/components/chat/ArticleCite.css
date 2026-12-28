@@ -1,0 +1,15 @@
+/* Un article nommé dans une phrase : la couleur du texte, un soulignement qui
+   se voit. */
+a.zotero-passage-ref, .chat-md a.zotero-passage-ref {
+  color: inherit; text-decoration: underline 1px color-mix(in srgb, currentColor 34%, transparent);
+  text-underline-offset: 4px; transition: text-decoration-color var(--motion-fast) var(--ease-out);
+}
+a.zotero-passage-ref:hover, .chat-md a.zotero-passage-ref:hover { color: inherit; text-decoration-color: currentColor; }
+
+/* Sa fiche, au survol. */
+.ui-tooltip.article-note {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  width: max-content; max-width: min(360px, calc(100vw - 24px)); padding: 12px;
+  border-radius: var(--radius-surface); color: var(--text-muted); font-size: var(--fs-m); line-height: 16px;
+}
+.article-note b { color: var(--text-primary); font-size: var(--fs-l); font-weight: 500; line-height: 18px; }

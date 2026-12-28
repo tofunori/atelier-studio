@@ -102,6 +102,7 @@ const RELAYS: Record<string, Relay> = {
   zoteroFollow: zotero,
   zoteroPdfs: zotero,
   zoteroFile: zotero,
+  zoteroCites: forward("zotero-cites"),
   zoteroPdfsState: (msg) => ({ event: "zotero-pdfs", detail: msg.search }),
   zoteroAddResult: forward("zotero-add-result"),
   gitChanged: forward("git-changed"),

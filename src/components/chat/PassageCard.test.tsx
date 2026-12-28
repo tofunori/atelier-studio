@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReactMarkdown from "react-markdown";
 import { PassageCard } from "./PassageCard";
 import { MD_COMPONENTS, type GbrainPassageRef, type ZoteroPassageRef } from "./md";
 import { pushEvidencePins, resetEvidencePinsForTests, type EvidencePin } from "../../lib/evidencePins";
+import { setShownPassage } from "../../lib/shownPassage";
 
 const send = vi.fn((_message: unknown) => true);
 vi.mock("../../lib/wsBus", () => ({ wsSend: (message: unknown) => send(message) }));
@@ -58,6 +59,9 @@ const GBRAIN_PIN1: EvidencePin = {
   threadId: null,
   provider: null,
 };
+
+/** Le pied de la carte, seul bouton qui mène à la source. */
+const READ = /lire (dans|la page)|read (in|the page)/i;
 
 describe("PassageCard", () => {
   afterEach(cleanup);
@@ -118,7 +122,7 @@ describe("PassageCard", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("épinglée : icône accent, et le clic envoie unpinPassage", () => {
+  it("épinglée : icône pleine, et le clic envoie unpinPassage", () => {
     pushEvidencePins({ type: "evidencePins", projectRoot: "/proj/a", pins: [PIN1] });
     render(<PassageCard refData={REF} />);
     const pinButton = screen.getByRole("button", { name: /retirer l'épingle|unpin/i });
@@ -173,7 +177,7 @@ describe("PassageCard", () => {
     const handler = vi.fn();
     window.addEventListener("kb-open-gbrain-passage", handler);
     render(<PassageCard refData={GBRAIN_REF} />);
-    fireEvent.click(screen.getByRole("button", { name: /ouvrir dans la source|open in source/i }));
+    fireEvent.click(screen.getByRole("button", { name: READ }));
     expect(handler).toHaveBeenCalledOnce();
     const detail = (handler.mock.calls[0][0] as CustomEvent).detail;
     expect(detail).toEqual({ slug: GBRAIN_REF.slug, quote: GBRAIN_REF.quote });
@@ -213,20 +217,6 @@ describe("PassageCard", () => {
     expect(screen.getByRole("button", { name: /épingler|pin/i })).toBeTruthy();
   });
 
-  // ---- filet éditorial (redesign 2026-08-22) ------------------------------
-
-  it("passage épinglé : la carte porte has-pin (le filet accent PORTE l'état, pas l'icône seule)", () => {
-    pushEvidencePins({ type: "evidencePins", projectRoot: "/proj/a", pins: [PIN1] });
-    const { container } = render(<PassageCard refData={REF} />);
-    expect(container.querySelector(".passage-card")?.classList.contains("has-pin")).toBe(true);
-  });
-
-  it("passage non épinglé : pas de has-pin", () => {
-    pushEvidencePins({ type: "evidencePins", projectRoot: "/proj/a", pins: [] });
-    const { container } = render(<PassageCard refData={REF} />);
-    expect(container.querySelector(".passage-card")?.classList.contains("has-pin")).toBe(false);
-  });
-
   // ---- fiche deux lignes (plan 066) ---------------------------------------
 
   it("citation vide ne casse pas la carte repliée", () => {
@@ -242,7 +232,7 @@ describe("PassageCard", () => {
     const handler = vi.fn();
     window.addEventListener("chat-open-zotero-passage", handler);
     render(<PassageCard refData={REF} />);
-    fireEvent.click(screen.getByRole("button", { name: /ouvrir dans la source|open in source/i }));
+    fireEvent.click(screen.getByRole("button", { name: READ }));
     expect(handler).toHaveBeenCalledOnce();
     expect((handler.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
       pdfKey: REF.pdfKey, page: REF.page, quote: REF.quote,
@@ -257,7 +247,7 @@ describe("PassageCard", () => {
     const { container } = render(<PassageCard refData={{ ...GBRAIN_REF, quote }} />);
     await waitFor(() => expect(container.querySelectorAll(".katex")).toHaveLength(2), { timeout: 3000 });
     expect(container.querySelector(".katex-error")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /ouvrir dans la source|open in source/i }));
+    fireEvent.click(screen.getByRole("button", { name: READ }));
     expect((handler.mock.calls[0][0] as CustomEvent).detail.quote).toBe(quote);
     window.removeEventListener("kb-open-gbrain-passage", handler);
   });
@@ -270,4 +260,48 @@ describe("PassageCard", () => {
     expect(container.querySelector(".passage-card-quote")?.textContent).toBe("texte");
   });
 
+  // ---- « Le passage entier » (2026-12-28) -----------------------------------
+
+  it("un clic n'importe où sur la phrase ouvre le passage ; sélectionner ne l'ouvre pas", () => {
+    const opened = vi.fn();
+    window.addEventListener("chat-open-zotero-passage", opened);
+    const { container } = render(<PassageCard refData={REF} />);
+    const sentence = container.querySelector(".passage-card-quote p")!;
+    getSelection()!.selectAllChildren(sentence);
+    fireEvent.click(sentence);
+    expect(opened).not.toHaveBeenCalled();
+    getSelection()!.removeAllRanges();
+    fireEvent.click(sentence);
+    expect(opened).toHaveBeenCalledOnce();
+    // les outils font leur travail sans ouvrir l'article
+    fireEvent.click(screen.getByRole("button", { name: /épingler|pin/i }));
+    window.removeEventListener("chat-open-zotero-passage", opened);
+    expect(opened).toHaveBeenCalledOnce();
+  });
+
+  it("copie la phrase avec sa référence", () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    render(<PassageCard refData={{ ...REF, quote: "L’albédo baisse." }} />);
+    fireEvent.click(screen.getByRole("button", { name: /copier la phrase|copy the sentence/i }));
+    vi.unstubAllGlobals();
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^[«“]\s?L’albédo baisse\.\s?[»”] \(Williamson et al\. 2021, p\. 42\)$/));
+  });
+
+  it("dit lequel des passages est ouvert dans le lecteur", () => {
+    const { container } = render(<><PassageCard refData={REF} /><PassageCard refData={{ ...REF, page: 7 }} /></>);
+    const lit = () => [...container.querySelectorAll(".passage-card")].map((card) => card.classList.contains("is-shown"));
+    expect(lit()).toEqual([false, false]);
+    act(() => setShownPassage({ key: REF.key, page: 7, quote: REF.quote }));
+    expect(lit()).toEqual([false, true]);
+    expect(screen.getByRole("button", { name: /p\. 7.*(ouvert|showing)/i })).toBeTruthy();
+    act(() => setShownPassage(null));
+    expect(lit()).toEqual([false, false]);
+  });
+
+  it("un article cité sans extrait reste un lien dans la phrase", () => {
+    render(<ReactMarkdown components={MD_COMPONENTS as any}>{"[Solberg 2022](#atelier-zotero-passage?key=REGEL022)"}</ReactMarkdown>);
+    expect(document.querySelector(".passage-card")).toBeNull();
+    expect(screen.getByRole("link", { name: "Solberg 2022" })).toBeTruthy();
+  });
 });

@@ -46,13 +46,15 @@ import { MermaidBlock } from "../MermaidBlock";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CopyButton, RowButton } from "../ui";
 import { PassageCard } from "./PassageCard";
+import { ArticleCite, ArticleLink } from "./ArticleCite";
+import rehypeCitations, { mayCite } from "./citations";
 import { fileRefFromLink } from "./fileRefLink";
-import { parseZoteroPassageRef, zoteroPassageTitle, openZoteroPassage, type PassageRef, parseRagdocPassageRef, openRagdocPassage, parseGbrainPassageRef, openGbrainPassage } from "./passages";
+import { parseZoteroPassageRef, type PassageRef, parseRagdocPassageRef, openRagdocPassage, parseGbrainPassageRef, openGbrainPassage } from "./passages";
 export * from "./passages";
 import { BASE_PLUGINS, MarkdownTable, streamingMath, useMdPlugins, usesDefaultMarkdown } from "./mdPlugins";
 export { useMdPlugins } from "./mdPlugins";
 
-import { ArrowUpIcon, BookIcon, FileIcon, FileTextIcon, WaypointsIcon } from "lucide-react";
+import { ArrowUpIcon, BookIcon, FileIcon, WaypointsIcon } from "lucide-react";
 for (const [nom, def] of [
   ["bash", bash], ["css", css], ["diff", diff], ["ini", ini],
   ["javascript", javascript], ["json", json], ["julia", julia], ["latex", latex],
@@ -438,12 +440,14 @@ const linkKernelCells = (text: string) => (text.includes("](atelier-cell:") ? te
 
 // composants markdown : liens externes stylés + réfs fichier:ligne cliquables
 export const MD_COMPONENTS = {
+  "article-cite": ArticleCite,
   img: MarkdownImage,
   pre: PreBlock,
   table: MarkdownTable,
   p: (props: any) => {
     const ref = lonePassageRef(props.children);
-    return ref ? <PassageCard refData={ref} /> : <p>{props.children}</p>;
+    // Un article nommé sans extrait reste une phrase.
+    return ref?.quote.trim() ? <PassageCard refData={ref} /> : <p>{props.children}</p>;
   },
   a: (props: any) => {
     const label = mdText(props.children);
@@ -472,13 +476,7 @@ export const MD_COMPONENTS = {
       </Suspense>
     );
     const passage = parseZoteroPassageRef(href);
-    if (passage)
-      return (
-        <RowButton className="file-ref zotero-passage-ref" onClick={() => openZoteroPassage(passage)} title={zoteroPassageTitle(passage)}>
-          <FileTextIcon size={12} />
-          {label}
-        </RowButton>
-      );
+    if (passage) return <ArticleLink passage={passage}>{props.children}</ArticleLink>;
     const ragdocPassage = parseRagdocPassageRef(href);
     if (ragdocPassage) return <RowButton className="file-ref" onClick={() => openRagdocPassage(ragdocPassage)} title={t("passage.open-ragdoc")}>{label}</RowButton>;
     const gbrainPassage = parseGbrainPassageRef(href);
@@ -685,6 +683,11 @@ function selectedRows(rows: WeakSet<Element>) {
  */
 function MarkdownBlocks({ text, streaming, animateWords = true, components, remarkPlugins, rehypePlugins }: MdBodyProps) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
+  // « Solberg (2022) » devient un lien dans une réponse finie : le texte qui
+  // s'écrit encore n'a pas toute sa citation.
+  const inChat = useContext(MdThreadContext) !== null;
+  const citedRehypePlugins = useMemo(() => [rehypeCitations, ...rehypePlugins], [rehypePlugins]);
+  const cited = (block: string) => inChat && !streaming && mayCite(block);
   // En mouvement réduit la réponse reste en cours (Markdown à compléter)
   // mais les nœuds de fondu ne seront jamais animés.
   const fade = streaming && animateWords && !prefersReducedMotion();
@@ -720,7 +723,7 @@ function MarkdownBlocks({ text, streaming, animateWords = true, components, rema
             components={components}
             formulas={formulas}
             remarkPlugins={plain && isLast ? tailRemarkPlugins : remarkPlugins}
-            rehypePlugins={fade && isLast ? tailRehypePlugins : rehypePlugins}
+            rehypePlugins={fade && isLast ? tailRehypePlugins : cited(block) ? citedRehypePlugins : rehypePlugins}
           />
         );
       })}

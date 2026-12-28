@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../lib/i18n";
 import { resetPendingPassageOpenForTests, setPendingPassageOpen } from "../lib/pendingPassageOpen";
+import { useIsShown } from "../lib/shownPassage";
 import { librarySocket, reference } from "../test/library";
 import { renderUi } from "../test/render";
 import BiblioSurface from "./BiblioSurface";
@@ -276,6 +277,20 @@ describe("lire un article", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Névés du Québec" }));
     expect(frame()).toBe(reader);
     expect(reader.closest(".biblio-reader")).not.toHaveAttribute("hidden");
+  });
+
+  it("dit au chat quel passage est à l'écran, et quand il n'y est plus", () => {
+    const { result } = renderHook(() => useIsShown(PASSAGE));
+    open();
+    cite(PASSAGE);
+    expect(result.current).toBe(true);
+    fireEvent.click(screen.getByRole("tab", { name: s().title }));
+    expect(result.current).toBe(false);
+    cite(PASSAGE);
+    expect(result.current).toBe(true);
+    cleanup();
+    cite({ ...PASSAGE, page: 7 });
+    expect(renderHook(() => useIsShown(PASSAGE)).result.current).toBe(false);
   });
 
   it("une fiche qui couvre tout s'efface devant l'article qu'elle ouvre ; à côté de lui, elle reste", () => {

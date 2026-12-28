@@ -141,7 +141,6 @@ export function themeContractVars(preset: Pick<ThemePreset, "dark" | "vars">): R
     "--status-error": status.hot,
     "--info": status.info,
     "--hl-line": status.hl,
-    "--quote-rule": `color-mix(in srgb, ${status.info} 55%, ${bg})`,
     // Rôles facultatifs d'un preset (liens et code en ligne du chat) : toujours
     // émis, sinon la valeur d'un thème précédent resterait posée sur :root.
     "--link": link ?? "currentColor",
