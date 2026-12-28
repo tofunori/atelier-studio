@@ -263,6 +263,11 @@
   // dernière décision l'agrandissait. `laneHere` dit si elle a sa place ; cela
   // se décide à l'ouverture, au changement de vue (null) et au bouton.
   let laneHere: boolean | null = null;
+  // D'elle-même, elle ne vient que pour un commentaire à régler (Thierry,
+  // 2026-12-28) : pour des modifications seules, souvent loin de la page
+  // ouverte, elle laissait un grand vide à droite ; un trait au bord de la
+  // feuille les signale, et le bouton l'ouvre. `laneAsked` : il l'a ouverte.
+  let laneAsked = false;
   let holdPt = 0;
   let widened = false;
   /** Panneau Versions ouvert ; `verWide` : c'est pour lui que l'app a élargi. */
@@ -8994,6 +8999,8 @@
   const cardHTML = new WeakMap<HTMLElement, string>();
   /** Défilement des listes ouvertes dont la fiche est loin. */
   const listTops = new Map<string, number>();
+  /** De quoi ouvrir la marge d'office : le compte de commentaires du pied. */
+  const laneCalls = () => lane.some((it) => it.kind === "comment" && !it.done);
   /** Sans lui, aucune fiche : une modification ne se montre qu'en Révision. */
   const laneShown = (it: LaneItem) => it.kind !== "chip" || view === "revue";
 
@@ -9167,11 +9174,11 @@
     const narrow = !holdPt && (innerWidth < 760 || (!!pg && room < paperWide() * PT * 0.75));
     if (autoLane && pg && scroller.clientWidth) {
       autoLane = false;
-      if (narrow && !laneOff && !verOn && parent !== window && lane.some(laneShown) && !paneWait) window.setTimeout(() => openLane(true));
+      if (narrow && !laneOff && !verOn && parent !== window && laneCalls() && !paneWait) window.setTimeout(() => openLane(true));
     }
     if (!narrow) laneOver = false;
     const any = lane.some(laneShown);
-    if (model) laneHere ??= any;
+    if (model) laneHere ??= laneAsked ? any : laneCalls();
     // Le panneau Versions prend la colonne de la marge, avec la même règle de
     // place (faute de place, il passe sous la page) ; la marge, qui n'a rien
     // oublié, la retrouve quand il se ferme.
@@ -9439,7 +9446,7 @@
     const fresh = unreadCount();
     laneBtn.classList.toggle("unread", any && fresh > 0);
     laneBtn.dataset.tooltip = !any && !on ? "Aucun commentaire ni modification"
-      : `${on ? "Masquer" : "Afficher"} les commentaires (⇧⌘M)${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
+      : `${on ? "Masquer" : "Afficher"} les ${lane.some((it) => it.kind !== "chip") ? "commentaires" : "modifications"} (⇧⌘M)${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
     $("ftOpen").dataset.tooltip = laneBtn.dataset.tooltip;
   }
   /** Fils non lus encore présents dans le document. */
@@ -9572,8 +9579,10 @@
       const beside = !b.contains("lane-over");
       b.remove("lane-out");
       laneOver = false;
-      // Vide, elle rend sa place ; ce n'est pas un choix à retenir pour ce document.
-      if (!lane.some(laneShown)) laneHere = false;
+      laneAsked = false;
+      // Sans commentaire à régler, elle ne serait pas venue seule : la fermer
+      // n'est pas un choix à retenir, et ceux qui arriveront l'ouvriront.
+      if (!laneCalls()) laneHere = false;
       else {
         laneOff = true;
         try { localStorage.setItem(LANE_KEY, "1"); } catch { /* choix gardé pour la session */ }
@@ -9601,6 +9610,7 @@
     const b = document.body.classList;
     laneOff = false;
     laneHere = true;
+    if (!auto) laneAsked = true;
     try { localStorage.removeItem(LANE_KEY); } catch { /* choix gardé pour la session */ }
     // À l'ouverture, la page vise 85 % ; au bouton, elle garde sa taille
     // (au moins les 75 % sous lesquels la marge ne tient pas). Un zoom choisi

@@ -34,6 +34,9 @@ export async function open(page: Page, project: Project, tracked = true) {
   await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}`);
   await expect(page.locator('.d-p[data-idx="23"]')).toBeVisible();
   await expect(page.locator('#sheets .sheet')).toHaveCount(1);
+  // Des modifications seules n'ouvrent pas la marge, et ces essais y lisent leurs fiches.
+  const margin = page.locator('#btnLane');
+  if (await margin.isEnabled()) await margin.click();
   if (!tracked) await page.click('#btnTrack');
   await expect(page.locator('#btnTrack')).toHaveAttribute('aria-pressed', String(tracked));
 }

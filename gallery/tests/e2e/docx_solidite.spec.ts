@@ -5,6 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {BAR, barDocx} from './bar_docx.ts';
+import {del, ins, roundDocx, text, under, type Hand} from './round_docx.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 // Panneau .docx, solidité : la page ne bouge jamais toute seule. Chaque essai
@@ -970,6 +971,121 @@ test('docx: faute de place, la marge ne s\'écrit pas sur le texte, et ne s\'ouv
   await expect(frame.locator('body')).not.toHaveClass(/lane-over|lane-in/);
   await frame.locator('#btnLane').click();
   await expect(frame.locator('body')).toHaveClass(/lane-over/);
+});
+
+/** Un document de quelques pages retouché à la fin, loin de la page qui s'ouvre ;
+ *  `said` : le relecteur y laisse aussi un commentaire. */
+const CAMILLE: Hand = ['Camille Roy', '2026-12-18T14:20:00Z'];
+function revised(said: boolean): Buffer {
+  const plain = Array.from({length: 40}, (_, n) => text(`Paragraphe ${n + 1}. ${'La glace fond plus vite quand la suie la noircit. '.repeat(6)}`));
+  const end = [text('Albedo fell by ') + del(11, CAMILLE, 'a lot') + ins(12, CAMILLE, '0.04') + text(' in 2021.'), said ? under(1, 'Clouds hide the glacier.') : text('Clouds hide the glacier.')];
+  return roundDocx(CAMILLE, [...plain, ...end], said ? [[1, CAMILLE, 'How often?']] : []);
+}
+
+test('docx: la marge ne s\'ouvre d\'elle-même que pour un commentaire, jamais pour des modifications seules', async ({page, project}) => {
+  const NAME = 'Sans commentaire.docx', file = path.join(project.root, NAME);
+  await writeFile(file, revised(false));
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project, NAME);
+  const body = page.locator('body'), btn = page.locator('#btnLane');
+  /** Le vide entre la page et le bord droit de la vue. */
+  const gap = () => page.evaluate(() => {
+    const s = document.getElementById('scroll')!;
+    return s.getBoundingClientRect().left + s.clientWidth - document.getElementById('paper')!.getBoundingClientRect().right;
+  });
+  const view = async (name: string) => {
+    await page.locator('#ddView').click();
+    await page.locator('.menu.show .mi', {hasText: name}).click();
+    await settled(page);
+  };
+  // La page est au milieu de la vue : autant de blanc à droite qu'à gauche.
+  const centred = async (name: string) => {
+    const left = await page.evaluate(() => document.getElementById('paper')!.getBoundingClientRect().left - document.getElementById('scroll')!.getBoundingClientRect().left);
+    expect(Math.abs(await gap() - left), name).toBeLessThan(2);
+  };
+  await expect(page.locator('#ftOpen')).toContainText('0 commentaire · 2 modifications');
+  await expect(btn).toBeEnabled();
+  await expect(btn).toHaveAttribute('aria-pressed', 'false');
+  await expect(btn).toHaveAttribute('data-tooltip', /^Afficher les modifications/);
+  await expect(page.locator('#cards')).toBeHidden();
+  await centred('à l\'ouverture');
+  // Un trait au bord de la feuille dit où sont les modifications.
+  await page.locator('#navNext').click();
+  await settled(page);
+  await expect(page.locator('#lnums i').first()).toBeVisible();
+
+  // Au bouton, elle s'ouvre, et la Lecture, où elle n'a rien à montrer, ne la perd pas.
+  await btn.click();
+  await expect(page.locator('#cards .it').first()).toBeVisible();
+  await settled(page);
+  expect(await gap()).toBeGreaterThan(300);
+  await view('Lecture');
+  await expect(page.locator('#cards')).toBeHidden();
+  await centred('en Lecture');
+  await view('Révision');
+  await expect(page.locator('#cards .it').first()).toBeVisible();
+
+  // Refermée, elle le reste en changeant de vue ; ce n'est pas un choix gardé.
+  await btn.click();
+  await expect(body).toHaveClass(/no-lane/);
+  await settled(page);
+  await view('Lecture');
+  await view('Révision');
+  await expect(page.locator('#cards')).toBeHidden();
+  await centred('refermée');
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('docxLaneOff:')))).toEqual([]);
+
+  // Le même document revient commenté : la marge s'ouvre.
+  await page.goto('about:blank');
+  await writeFile(file, revised(true));
+  await open(page, project, NAME);
+  await expect(btn).toHaveAttribute('aria-pressed', 'true');
+  await expect(btn).toHaveAttribute('data-tooltip', /^Masquer les commentaires/);
+  await expect(page.locator('#ftOpen')).toContainText('1 commentaire · 2 modifications');
+  expect(await gap()).toBeGreaterThan(300);
+});
+
+test('docx: dans l\'app, un volet étroit ne s\'élargit pas pour des modifications seules', async ({page, project}) => {
+  await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
+  await page.setViewportSize({width: 1600, height: 900});
+  type Host = {asks: string[]};
+  for (const said of [false, true]) {
+    const file = path.join(project.root, `Volet ${said}.docx`);
+    await writeFile(file, revised(said));
+    // L'hôte joue le rôle de l'app : il élargit le volet de ce que la page demande.
+    await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:800px;height:880px"></iframe><script>
+      window.asks = [];
+      onmessage = (e) => {
+        if (e.data?.type !== 'atelier-docx-pane') return;
+        const f = document.getElementById('f');
+        window.asks.push(e.data.action);
+        f.style.width = e.data.action === 'widen' ? (f.offsetWidth + e.data.px) + 'px' : '800px';
+        setTimeout(() => e.source.postMessage({type: 'atelier-docx-pane-done', action: e.data.action, ok: true}, '*'), 50);
+      };
+    </script></body>`);
+    await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(file)}`);
+    const frame = page.frameLocator('#f'), btn = frame.locator('#btnLane');
+    const asks = () => page.evaluate(() => (window as unknown as Host).asks.join());
+    await expect(frame.locator('#sheets .sheet').nth(1)).toBeAttached();
+    await expect(btn).toBeEnabled();
+    if (said) {
+      await expect.poll(asks).toBe('widen');
+      await expect(btn).toHaveAttribute('aria-pressed', 'true');
+      continue;
+    }
+    await page.waitForTimeout(300);
+    expect(await asks()).toBe('');
+    await expect(btn).toHaveAttribute('aria-pressed', 'false');
+    // Le bouton, lui, demande toujours sa place, et la rend.
+    await btn.click();
+    await expect.poll(asks).toBe('widen');
+    await expect(frame.locator('#cards .it').first()).toBeAttached();
+    await expect(btn).toHaveAttribute('aria-pressed', 'true');
+    await expect(frame.locator('body')).not.toHaveClass(/lane-in/);
+    await btn.click();
+    await expect.poll(asks).toBe('widen,restore');
+    await expect(btn).toHaveAttribute('aria-pressed', 'false');
+  }
 });
 
 test('docx: le trait d\'un passage suivi s\'arrête au bord du texte', async ({page, project}) => {

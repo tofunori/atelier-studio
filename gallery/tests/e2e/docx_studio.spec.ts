@@ -410,10 +410,13 @@ test("docx: un fil résolu ne se rouvre pas d'un clic de trop, et reste résolu 
   expect((await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
   await expect(thread.locator('[data-act="reopen"]')).toBeVisible();
 
-  // Fermer et rouvrir le document : le fil est toujours résolu.
+  // Fermer et rouvrir le document : le fil est toujours résolu. Il n'en reste
+  // aucun à régler : la marge ne s'ouvre pas d'elle-même, le bouton la montre.
   await page.goto('about:blank');
   await open(page, project);
   expect((await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
+  await expect(thread).toBeHidden();
+  await page.locator('#btnLane').click();
   await expect(thread.locator('.cc.dn')).toBeVisible();
 
   // Dès la fin du délai, un « Rouvrir » voulu rouvre, et le dit.
@@ -2403,6 +2406,9 @@ async function openTri(page: Page, tri: {url: string; doc: string}) {
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(`${tri.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(tri.doc)}`);
   await expect(page.locator('.d-p[data-idx="0"]')).toContainText('4 Results');
+  // Aucun commentaire ici : la marge attend le bouton.
+  await page.locator('#btnLane').click();
+  await expect(page.locator('#cards')).toBeVisible();
   // Le tri s'ouvre depuis le menu du compteur de révision.
   await page.locator('#revMenu').click();
   await page.locator('.menu.show .mi', {hasText: 'Trier les suivis'}).click();
