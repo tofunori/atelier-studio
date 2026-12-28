@@ -212,14 +212,22 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   qui réclame ce port à chaque passage : 40 échecs sur 40 avant, la même erreur,
   0 sur 40 après ; puis 40 passages réussis sur 40.
 
-### Vitest — `EnvironmentTeardownError` dans `src/components/chat/turnAnatomy.test.tsx`
+### Vitest — `EnvironmentTeardownError`, dans tout fichier qui monte le chat
 
-- **Vu** : run 39092563007 (job 117572201867, `verify`).
-- **Symptôme** : « Closing rpc while onUserConsoleLog was pending » ; les 2444
-  tests passent mais le processus sort en 1.
-- **Statut** : ouvert. Un `console.*` émis après la fin du test (minuterie ou
-  promesse non attendue) ; à chercher dans ce fichier.
-- **Propriétaire** : Thierry (proposé). **Échéance** : 2026-11-15.
+- **Vu** : `turnAnatomy.test.tsx`, run 39092563007 (job 117572201867, `verify`) ;
+  `ComposerFastMode.test.tsx`, sur main 3f6fc0ed ; `ChatTimeline.review.test.tsx`,
+  run 52355414288 (PR #343), le 2026-12-28.
+- **Symptôme** : « Closing rpc while onUserConsoleLog was pending » ; tous les
+  essais passent mais le processus sort en 1.
+- **Cause** : `LegendList`, la liste du chat, redemande des images pendant 8
+  images, même démontée, puis écrit un avertissement. Quand il tombe pendant la
+  fermeture du fichier, vitest le compte comme une erreur.
+- **Statut** : corrigé le 2026-12-28 dans `src/test/setup.ts` : un fichier attend
+  ses dernières images avant de se fermer, 200 ms au plus. Les annuler ne va pas :
+  Base UI en partage une seule pour toute l'app et reste bloqué. Preuve, avec 80
+  fichiers qui se ferment autour de ce moment : avant, 13 à 15 avertissements par
+  passage reçus après l'essai et une trentaine perdus ; après, 80 sur 80 reçus à
+  temps, aucun en retard. L'erreur elle-même n'est pas sortie sous Linux.
 
 ### `gallery/tests/e2e/docx_studio.spec.ts` — « dans l'app, le bouton Commentaires élargit le panneau… » (projet `webkit-docx`)
 

@@ -85,10 +85,37 @@ HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
   return jsdomRect.call(this);
 };
 
+// Un fichier d'essais ne se ferme pas avec des images en attente. LegendList en
+// redemande pendant 8 images, même démontée, puis écrit un avertissement : reçu
+// pendant la fermeture, vitest en faisait une erreur, tous les essais verts
+// (docs/TESTS_INSTABLES.md, « EnvironmentTeardownError »). On les laisse finir
+// plutôt que de les annuler : Base UI partage une seule image pour toute l'app.
+const FRAMES_MAX = 12;
+const wait = window.setTimeout.bind(window);
+const requestFrame = window.requestAnimationFrame.bind(window);
+const cancelFrame = window.cancelAnimationFrame.bind(window);
+const frames = new Set<number>();
+window.requestAnimationFrame = (run) => {
+  const id = requestFrame((time) => {
+    frames.delete(id);
+    run(time);
+  });
+  frames.add(id);
+  return id;
+};
+window.cancelAnimationFrame = (id) => {
+  frames.delete(id);
+  cancelFrame(id);
+};
+afterAll(async () => {
+  // Par une minuterie : après de fausses horloges, les images de jsdom ne viennent plus.
+  for (let i = 0; frames.size && i < FRAMES_MAX; i++) await new Promise((done) => wait(done, 16));
+});
+
 // Écran d'ouverture des projets : affiché une fois par lancement de l'app.
 // Les tests d'App démarrent « déjà lancés » ; ceux de l'écran le montent
 // directement (components/ProjectsHome.test.tsx).
-import { beforeEach as projectsHomeBeforeEach, vi } from "vitest";
+import { afterAll, beforeEach as projectsHomeBeforeEach, vi } from "vitest";
 projectsHomeBeforeEach(() => {
   try { sessionStorage.setItem("atelier-studio.projectsHomeShown", "1"); } catch { /* jsdom absent */ }
 });
