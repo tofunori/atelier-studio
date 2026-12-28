@@ -1820,5 +1820,21 @@ async fn mobile_replay_validates_epoch_identity_rewind_and_late_writes() {
         let snapshot = fetch(thread, "").await;
         assert_eq!(snapshot["events"], json!(journal.materialize(thread)));
     }
+    // Une ligne abîmée : le téléphone reçoit le reste, et ce qui manque.
+    let folder = h.state.inner.lock().await.config.atelier_dir.join("harness-history");
+    let files = || std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let before = files();
+    (1..=3).for_each(|seq| append("damaged", seq));
+    let path = files().into_iter().find(|path| !before.contains(path)).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("\"text\":\"2\"", "\"text\":\"")).unwrap();
+    let snapshot = fetch("damaged", "").await;
+    assert_eq!(snapshot["events"], json!(journal.materialize("damaged")));
+    assert_eq!(snapshot["events"].as_array().unwrap().len(), 3);
+    assert_eq!(snapshot["events"][1]["storageFault"]["code"], "ligne_illisible");
+    assert_eq!(snapshot["historyCursor"]["eventId"], "ev3");
+    let epoch = snapshot["historyCursor"]["epoch"].as_str().unwrap();
+    let late = fetch("damaged", &format!("afterSequence=1&epoch={epoch}&eventId=ev1")).await;
+    assert_eq!(late["snapshotRequired"], true);
     h.shutdown().await;
 }

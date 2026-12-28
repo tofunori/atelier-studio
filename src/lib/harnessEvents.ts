@@ -1157,6 +1157,12 @@ const REGLE_IGNORE = new Set<AgentEvent["kind"]>([
   "thinking_progress",
 ]);
 
+/** La marque d'une ligne illisible du journal (`journal.rs`) dit ce qui manque
+ * à cet endroit, pas que l'agent a repris. */
+function neRouvrePas(event: AgentEvent): boolean {
+  return REGLE_IGNORE.has(event.kind) || (event.kind === "activity" && event.id.startsWith("journal-line-"));
+}
+
 /** Le dernier tour du fil est-il terminé ?
  *
  * `workingSince` est tenu à la main et n'est éteint que par un done/error reçu
@@ -1168,7 +1174,7 @@ const REGLE_IGNORE = new Set<AgentEvent["kind"]>([
 export function threadIsSettled(events: AgentEvent[]): boolean {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const kind = events[index].kind;
-    if (REGLE_IGNORE.has(kind)) continue;
+    if (neRouvrePas(events[index])) continue;
     return kind === "done" || kind === "error";
   }
   return false;
@@ -1179,7 +1185,7 @@ export function threadIsSettled(events: AgentEvent[]): boolean {
 export function reconcileWorkingSince(events: AgentEvent[], since: number | null): number | null {
   if (since == null || !threadIsSettled(events)) return since;
   let terminalIndex = events.length - 1;
-  while (REGLE_IGNORE.has(events[terminalIndex].kind)) terminalIndex -= 1;
+  while (neRouvrePas(events[terminalIndex])) terminalIndex -= 1;
   const terminal = events[terminalIndex];
   const timestamp = harnessMeta(terminal)?.ts ?? tsOf(terminal);
   // Older journals can omit the terminal timestamp. Only preceding events

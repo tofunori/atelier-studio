@@ -698,6 +698,15 @@ describe("threadIsSettled", () => {
     expect(threadIsSettled(events)).toBe(true);
   });
 
+  it("la marque d'une ligne illisible après le terminal ne le fait pas oublier", () => {
+    const marque: AgentEvent = { kind: "activity", id: "journal-line-9", title: "Historique Atelier incomplet", status: "failed" };
+    const fini: AgentEvent[] = [user, texte, { kind: "done", ok: true, result: "", ts: 3 } as AgentEvent, marque];
+    expect(threadIsSettled(fini)).toBe(true);
+    expect(reconcileWorkingSince(fini, 2)).toBeNull();
+    expect(reconcileWorkingSince(fini, 4)).toBe(4);
+    expect(threadIsSettled([user, texte, marque])).toBe(false);
+  });
+
   it("un fil vide n'est pas réglé — rien ne prouve qu'un tour s'est terminé", () => {
     expect(threadIsSettled([])).toBe(false);
   });

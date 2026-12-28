@@ -4280,6 +4280,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_damaged_line_does_not_hide_the_rest_of_the_history() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        for (sequence, text) in [(1, "avant"), (2, "perdu"), (3, "après")] {
+            assert!(s.journal().append(&json!({"kind":"text", "text":text, "meta":{
+                "eventId":format!("e{sequence}"), "sequence":sequence, "threadId":"t", "turnId":"turn", "durable":true
+            }})));
+        }
+        let journal = std::fs::read_dir(dir.path().join("harness-history")).unwrap()
+            .map(|entry| entry.unwrap().path()).find(|path| path.is_file()).unwrap();
+        let text = std::fs::read_to_string(&journal).unwrap();
+        std::fs::write(&journal, text.replace("\"perdu\"", "\"per")).unwrap();
+        let reply = route_ws(&s, r#"{"type":"getHistory","threadId":"t"}"#).await;
+        let reply: Value = serde_json::from_str(&reply[0]).unwrap();
+        assert_eq!(reply["type"], "history", "{reply}");
+        let events = reply["events"].as_array().unwrap();
+        assert_eq!(events.iter().filter_map(|event| event["text"].as_str()).collect::<Vec<_>>(), ["avant", "après"]);
+        assert!(events[1]["title"].as_str().unwrap().starts_with("Historique Atelier incomplet"));
+        assert_eq!(reply["historyCursor"]["eventId"], "e3");
+        assert!(serde_json::from_value::<atelier_protocol::remote::HistoryMessage>(reply).is_ok());
+    }
+
+    #[tokio::test]
     async fn history_replay_uses_durable_cursor_with_ephemeral_sequence_gaps() {
         let dir = tempdir().unwrap();
         let s = state(dir.path());

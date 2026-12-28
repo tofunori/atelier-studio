@@ -25,6 +25,7 @@ const SINGLETON: &[&str] = &["todos", "goal"];
 const MAX_INLINE_BYTES: usize = 512 * 1024;
 const MAX_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
 const PAYLOAD_REF_KIND: &str = "__atelier_payload_ref";
+const UNREADABLE_LINE: &str = "ligne_illisible";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalError {
@@ -134,6 +135,38 @@ fn drain_from(events: &mut Vec<Value>, limit: i64) -> Vec<Value> {
     removed
 }
 
+/// Tient la place des lignes que la lecture n'a pas comprises. Elle se montre,
+/// elle ne s'écrit jamais dans un journal.
+fn unreadable_mark(line: usize, count: usize, detail: &serde_json::Error, before: Option<&Value>) -> Value {
+    let id = format!("journal-line-{line}");
+    // Même tour et même rang que ce qui précède : elle reste à cet endroit, et
+    // un retour en arrière l'emporte avec le reste.
+    let mut meta = before.and_then(|event| event.get("meta")).cloned().unwrap_or_else(|| json!({"sequence": 0}));
+    if let Some(meta) = meta.as_object_mut() {
+        meta.remove("itemId");
+        meta.remove("messageId");
+        meta.insert("eventId".into(), json!(id));
+    }
+    let what = if count == 1 {
+        "une ligne du journal est illisible".to_string()
+    } else {
+        format!("{count} lignes du journal sont illisibles")
+    };
+    json!({
+        "kind": "activity",
+        "id": id,
+        "name": "journal",
+        "status": "failed",
+        "title": format!("Historique Atelier incomplet : {what}"),
+        "storageFault": {"code": UNREADABLE_LINE, "lines": count, "detail": format!("ligne {line} : {detail}")},
+        "meta": meta,
+    })
+}
+
+fn is_unreadable_mark(event: &Value) -> bool {
+    event.pointer("/storageFault/code").and_then(Value::as_str) == Some(UNREADABLE_LINE)
+}
+
 /// One captured journal read. Cursor validation and snapshot fallback share
 /// these events and this epoch, even if an append or deletion races the reply.
 /// Materialization is deferred until the caller actually needs a full snapshot.
@@ -156,13 +189,12 @@ impl JournalHistory {
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
         });
-        let head = durable
-            .iter()
+        let written = || durable.iter().filter(|event| !is_unreadable_mark(event));
+        let head = written()
             .filter_map(|event| event.pointer("/meta/sequence").and_then(Value::as_u64))
             .max()
             .unwrap_or(0);
-        let head_event_id = durable
-            .iter()
+        let head_event_id = written()
             .rev()
             .find(|event| {
                 event.pointer("/meta/sequence").and_then(Value::as_u64) == Some(head)
@@ -193,6 +225,10 @@ impl JournalHistory {
             return None;
         }
         let events = &self.events;
+        if events.iter().any(is_unreadable_mark) {
+            // La suite seule ne dirait pas qu'il manque quelque chose.
+            return None;
+        }
         if events.windows(2).any(|pair| {
             let left = pair[0].pointer("/meta/sequence").and_then(Value::as_u64).unwrap_or(0);
             let right = pair[1].pointer("/meta/sequence").and_then(Value::as_u64).unwrap_or(0);
@@ -320,31 +356,37 @@ impl HarnessJournal {
 
     /// Parse journal text: header, events, apply tombstones (Node parseJournalText).
     pub fn parse(text: &str) -> (Option<Value>, Vec<Value>) {
-        Self::parse_lines(text, false).expect("lenient parsing skips malformed records")
+        Self::parse_lines(text.as_bytes(), false)
     }
 
-    fn parse_lines(text: &str, strict: bool) -> std::io::Result<(Option<Value>, Vec<Value>)> {
+    /// Lit chaque ligne pour elle-même : une ligne abîmée ne cache pas les
+    /// autres. `marks` montre où il en manque.
+    fn parse_lines(bytes: &[u8], marks: bool) -> (Option<Value>, Vec<Value>) {
         let mut header = None;
-        let mut events = Vec::new();
-        if text.is_empty() {
-            return Ok((header, events));
-        }
-        let complete = text.ends_with('\n');
-        let mut lines: Vec<&str> = text.split('\n').collect();
-        if lines.last() == Some(&"") {
-            lines.pop();
-        }
-        for (i, raw) in lines.iter().enumerate() {
-            if raw.trim().is_empty() {
+        let mut events: Vec<Value> = Vec::new();
+        let mut unreadable = 0;
+        let mut lines = bytes.split(|&byte| byte == b'\n').enumerate().peekable();
+        while let Some((i, raw)) = lines.next() {
+            if raw.trim_ascii().is_empty() {
                 continue;
             }
-            let obj: Value = match serde_json::from_str(raw) {
+            let obj: Value = match serde_json::from_slice(raw) {
                 Ok(v) => v,
-                Err(error) if strict && (complete || i + 1 < lines.len() || !error.is_eof()) => {
-                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+                // Une dernière écriture coupée n'a jamais été confirmée.
+                Err(error) if lines.peek().is_none() && error.is_eof() => continue,
+                Err(error) => {
+                    unreadable += 1;
+                    if marks {
+                        if unreadable > 1 {
+                            events.pop();
+                        }
+                        let mark = unreadable_mark(i + 1, unreadable, &error, events.last());
+                        events.push(mark);
+                    }
+                    continue;
                 }
-                Err(_) => continue, // unconfirmed final write, or permissive legacy read
             };
+            unreadable = 0;
             if i == 0
                 && obj.get("kind").is_none()
                 && obj.get("tombstone") != Some(&Value::Bool(true))
@@ -374,35 +416,16 @@ impl HarnessJournal {
             }
             events.push(obj);
         }
-        Ok((header, events))
+        (header, events)
     }
 
-    // A partial append can end halfway through a UTF-8 character. Every
-    // reader must recover the same prefix, including the sequence allocator.
-    fn read_text(path: &Path) -> std::io::Result<String> {
-        let bytes = std::fs::read(path)?;
-        match String::from_utf8(bytes) {
-            Ok(text) => Ok(text),
-            Err(error) if error.utf8_error().error_len().is_none() => {
-                let mut bytes = error.into_bytes();
-                let end = bytes.iter().rposition(|&byte| byte == b'\n').map_or(0, |i| i + 1);
-                bytes.truncate(end);
-                Ok(String::from_utf8(bytes).expect("the prefix was validated"))
-            }
-            Err(error) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())),
-        }
-    }
-
-    fn read_thread(&self, thread_id: &str) -> (Option<Value>, Vec<Value>) {
-        let Ok(text) = Self::read_text(&self.path_of(thread_id)) else {
-            return (None, Vec::new());
-        };
-        let (header, events) = Self::parse(&text);
+    fn read_thread(&self, thread_id: &str, marks: bool) -> std::io::Result<(Option<Value>, Vec<Value>)> {
+        let (header, events) = Self::parse_lines(&std::fs::read(self.path_of(thread_id))?, marks);
         let events = events
             .into_iter()
             .map(|event| self.resolve_payload(event))
             .collect();
-        (header, events)
+        Ok((header, events))
     }
 
     fn payload_fault(reference: &Value, code: &str, detail: impl fmt::Display) -> Value {
@@ -601,7 +624,7 @@ impl HarnessJournal {
         // Sequence metadata also lives on externalized payload references. Do
         // not hydrate potentially large attachments just to build the sidebar.
         // Keep parse()'s tombstone and out-of-order append semantics intact.
-        let sequence = Self::read_text(&path).ok().map(|text| Self::parse(&text).1)
+        let sequence = std::fs::read(&path).ok().map(|bytes| Self::parse_lines(&bytes, false).1)
             .unwrap_or_default().iter()
             .filter(|event| !EPHEMERAL.contains(&event.get("kind").and_then(Value::as_str).unwrap_or("")))
             .filter_map(|event| event.pointer("/meta/sequence").and_then(Value::as_u64)).max().unwrap_or(0);
@@ -619,23 +642,20 @@ impl HarnessJournal {
     /// we could not read. A failed read is never an instruction to replace
     /// the transcript with an empty or incomplete snapshot.
     pub fn try_read_history(&self, thread_id: &str) -> std::io::Result<JournalHistory> {
-        let text = match Self::read_text(&self.path_of(thread_id)) {
-            Ok(text) => text,
+        match self.read_thread(thread_id, true) {
+            Ok((header, events)) => Ok(Self::captured(header, events, true)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(JournalHistory { events: Vec::new(), epoch: None, exists: false });
+                Ok(JournalHistory { events: Vec::new(), epoch: None, exists: false })
             }
-            Err(error) => return Err(error),
-        };
-        let (header, events) = Self::parse_lines(&text, true)?;
-        let events = events.into_iter().map(|event| self.resolve_payload(event)).collect();
-        Ok(Self::captured(header, events, true))
+            Err(error) => Err(error),
+        }
     }
 
     /// Capture the durable events once, preserving physical order for cursor
     /// validation. Full snapshot compaction remains lazy.
     pub fn read_history(&self, thread_id: &str) -> JournalHistory {
         let exists = self.has_journal(thread_id);
-        let (header, events) = self.read_thread(thread_id);
+        let (header, events) = self.read_thread(thread_id, true).unwrap_or_default();
         Self::captured(header, events, exists)
     }
 
@@ -663,7 +683,7 @@ impl HarnessJournal {
     /// history, so the epoch lives in the journal header rather than in a
     /// process-only counter.
     pub fn journal_epoch(&self, thread_id: &str) -> Option<String> {
-        self.read_thread(thread_id).0.and_then(|header| {
+        self.read_thread(thread_id, false).ok()?.0.and_then(|header| {
             header
                 .get("journalEpoch")
                 .and_then(Value::as_str)
@@ -737,7 +757,7 @@ impl HarnessJournal {
 
     /// Semantic replay — Node `materialize`.
     pub fn materialize(&self, thread_id: &str) -> Vec<Value> {
-        let (_, events) = self.read_thread(thread_id);
+        let (_, events) = self.read_thread(thread_id, true).unwrap_or_default();
         Self::materialize_events(events)
     }
 
@@ -836,6 +856,7 @@ impl HarnessJournal {
     /// dans l'ordre, chaque état d'un outil compris. Rien n'est écrit.
     pub fn split(&self, thread_id: &str, at: CutAt<'_>) -> Option<(Vec<Value>, Vec<Value>)> {
         let mut kept = self.read_history(thread_id).events;
+        kept.retain(|event| !is_unreadable_mark(event));
         kept.sort_by_key(|event| event.pointer("/meta/sequence").and_then(Value::as_i64));
         let limit = at.sequence(&kept)?;
         let removed = drain_from(&mut kept, limit);
@@ -849,7 +870,7 @@ impl HarnessJournal {
         if event_id.is_empty() || !self.has_journal(thread_id) {
             return false;
         }
-        let (_, events) = self.read_thread(thread_id);
+        let (_, events) = self.read_thread(thread_id, false).unwrap_or_default();
         if CutAt::Before(event_id).sequence(&events).is_none() {
             return false;
         }
@@ -904,7 +925,7 @@ impl HarnessJournal {
         if !self.has_journal(src_thread_id) || self.has_journal(dst_thread_id) {
             return false;
         }
-        let (header, mut slice) = self.read_thread(src_thread_id);
+        let (header, mut slice) = self.read_thread(src_thread_id, false).unwrap_or_default();
         if let Some(upto) = upto_event_id {
             let Some(limit) = CutAt::After(upto).sequence(&slice) else { return false };
             drain_from(&mut slice, limit);
@@ -1072,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn authoritative_history_preserves_the_prefix_but_rejects_interior_corruption() {
+    fn authoritative_history_survives_a_cut_tail_but_not_an_unreadable_file() {
         let dir = tempdir().unwrap();
         let journal = HarnessJournal::new(dir.path());
         assert!(journal.try_read_history("t1").unwrap().into_snapshot().0.is_empty());
@@ -1085,11 +1106,82 @@ mod tests {
         assert_eq!(journal.materialize("t1").len(), 1);
         assert_eq!(HarnessJournal::new(dir.path()).next_sequence("t1"), 2);
         assert_eq!(std::fs::read(&path).unwrap(), partial);
-        std::fs::write(&path, [prefix.as_slice(), b"{oops}\n", prefix.as_slice()].concat()).unwrap();
-        assert!(journal.try_read_history("t1").is_err());
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(journal.try_read_history("t1").is_err());
+    }
+
+    fn event_ids(events: &[Value]) -> Vec<&str> {
+        events.iter().map(|event| event["meta"]["eventId"].as_str().unwrap_or("")).collect()
+    }
+
+    #[test]
+    fn a_damaged_line_is_marked_and_the_rest_of_the_history_stays() {
+        let dir = tempdir().unwrap();
+        let journal = HarnessJournal::new(dir.path());
+        for sequence in 1..=4 {
+            assert!(journal.append(&ev("text", sequence, &format!("e{sequence}"))));
+        }
+        let path = journal.path_of("t1");
+        let intact = std::fs::read(&path).unwrap();
+        for damage in [&b"{oops}\n"[..], b"{\"text\":\"caf\xe9\"}\n", b"\0\0\0\0\n"] {
+            // La ligne de e2 (après l'en-tête et e1), puis celle de e4.
+            for (line, kept, head) in [(2, ["e1", "", "e3", "e4"], (4, "e4")), (4, ["e1", "e2", "e3", ""], (3, "e3"))] {
+                let mut lines: Vec<&[u8]> = intact.split_inclusive(|&byte| byte == b'\n').collect();
+                lines[line] = damage;
+                let bytes = lines.concat();
+                std::fs::write(&path, &bytes).unwrap();
+                let journal = HarnessJournal::new(dir.path());
+                let epoch = journal.journal_epoch("t1");
+                assert!(epoch.is_some());
+                // Une app qui avait tout lu reprend l'historique entier.
+                assert!(journal.try_read_history("t1").unwrap().replay_after(1, Some("e1"), 32).is_none());
+                let (events, sequence, read_epoch, event_id) = journal.try_read_history("t1").unwrap().into_snapshot();
+                assert_eq!((sequence, event_id.as_deref()), (head.0, Some(head.1)));
+                assert_eq!(read_epoch, epoch);
+                let shown: Vec<&str> = event_ids(&events).iter().zip(&events)
+                    .map(|(id, event)| if event["storageFault"].is_null() { *id } else { "" }).collect();
+                assert_eq!(shown, kept, "la marque est à la place de la ligne perdue");
+                let mark = events.iter().find(|event| !event["storageFault"].is_null()).unwrap();
+                assert_eq!((&mark["kind"], &mark["status"]), (&json!("activity"), &json!("failed")));
+                assert_eq!(mark["storageFault"]["code"], "ligne_illisible");
+                assert_eq!(journal.materialize("t1"), events);
+                assert_eq!(journal.next_sequence("t1"), head.0 + 1);
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "lire ne répare ni n'efface rien");
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_lines_in_a_row_share_a_mark_that_is_never_written() {
+        let dir = tempdir().unwrap();
+        let journal = HarnessJournal::new(dir.path());
+        for sequence in 1..=3 {
+            assert!(journal.append(&ev("text", sequence, &format!("e{sequence}"))));
+        }
+        let path = journal.path_of("t1");
+        let intact = std::fs::read(&path).unwrap();
+        let mut lines: Vec<&[u8]> = intact.split_inclusive(|&byte| byte == b'\n').collect();
+        lines.insert(2, b"{\n\xff\n");
+        // L'en-tête aussi : sans époque, la lecture suivante reprend tout.
+        lines[0] = b"{\"schema\n";
+        std::fs::write(&path, lines.concat()).unwrap();
+        let (events, head, epoch, _) = journal.try_read_history("t1").unwrap().into_snapshot();
+        assert_eq!((head, epoch), (3, None));
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0]["storageFault"]["lines"], 1);
+        assert_eq!(events[2]["storageFault"]["lines"], 2);
+        assert!(events[0]["id"] != events[2]["id"]);
+        // Ni une copie ni un retour en arrière n'écrit la marque.
+        assert!(journal.copy_thread("t1", "copie", None));
+        assert_eq!(event_ids(&journal.materialize("copie")), ["e1", "e2", "e3"]);
+        let (kept, removed) = journal.split("t1", CutAt::Before("e2")).unwrap();
+        assert_eq!((event_ids(&kept), event_ids(&removed)), (vec!["e1"], vec!["e2", "e3"]));
+        assert!(journal.truncate_from("t1", "e2"));
+        let shown = journal.materialize("t1");
+        assert_eq!(shown.iter().filter(|event| event["storageFault"].is_null()).count(), 1);
+        assert!(journal.append(&ev("text", 4, "e4")));
+        assert_eq!(event_ids(&journal.materialize("t1")).last(), Some(&"e4"));
     }
 
     #[test]
