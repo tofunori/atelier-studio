@@ -29,7 +29,7 @@ struct WorkspacePath: Equatable {
     var tab: WorkspaceTab
     var routes: [WorkspaceRoute]
 
-    func showing(_ route: WorkspaceRoute) -> WorkspacePath {
+    func opening(_ route: WorkspaceRoute) -> WorkspacePath {
         var next = self
         if let index = routes.firstIndex(of: route) { next.routes = Array(routes[...index]) }
         else { next.routes.append(route) }
@@ -37,9 +37,9 @@ struct WorkspacePath: Equatable {
     }
     func showing(_ surface: WorkspaceModel.Surface) -> WorkspacePath {
         switch surface {
-        case .chat: showing(.chat)
-        case .document: showing(.document)
-        case .calculations: showing(.calculations)
+        case .chat: opening(.chat)
+        case .document: opening(.document)
+        case .calculations: opening(.calculations)
         case .home: WorkspacePath(tab: .home, routes: [])
         case .gallery: list(.files)
         case .articles: list(.articles)
@@ -67,7 +67,7 @@ extension WorkspaceModel {
     func select(_ target: WorkspaceTab) {
         path = WorkspacePath(tab: target, routes: [])
     }
-    func open(_ route: WorkspaceRoute) { path = path.showing(route) }
+    func open(_ route: WorkspaceRoute) { path = path.opening(route) }
 
     func project(named id: String?) -> String? {
         guard let id, !id.isEmpty else { return nil }

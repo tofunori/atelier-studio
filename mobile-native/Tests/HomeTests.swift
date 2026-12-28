@@ -85,12 +85,12 @@ import XCTest
     // MARK: Where the app is
 
     func testAScreenAlreadyOpenIsReturnedToNeverStackedTwice() {
-        var path = WorkspacePath(tab: .home, routes: []).showing(.chat).showing(.document).showing(.chat)
+        var path = WorkspacePath(tab: .home, routes: []).opening(.chat).opening(.document).opening(.chat)
         XCTAssertEqual(path.routes, [.chat])
-        path = WorkspacePath(tab: .files, routes: [.folder("figures"), .document]).showing(.gallery as WorkspaceModel.Surface)
+        path = WorkspacePath(tab: .files, routes: [.folder("figures"), .document]).showing(.gallery)
         XCTAssertEqual(path, WorkspacePath(tab: .files, routes: [.folder("figures")]))
         XCTAssertEqual(path.surface, .gallery)
-        XCTAssertEqual(path.showing(.home as WorkspaceModel.Surface), WorkspacePath(tab: .home, routes: []))
+        XCTAssertEqual(path.showing(.home), WorkspacePath(tab: .home, routes: []))
     }
     func testSurfaceAndPathStayTogether() {
         let workspace = WorkspaceModel()

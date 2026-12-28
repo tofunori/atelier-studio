@@ -14,9 +14,17 @@ enum ChatPermissionMode: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .ask: "L’assistant demande votre accord pour les actions qui nécessitent une autorisation."
-        case .edits: "Les fichiers du projet peuvent être modifiés. Certaines commandes et certains accès demandent encore votre accord."
-        case .full: "Les outils et leurs autorisations MCP s’exécutent automatiquement, avec accès complet au Mac."
+        case .ask: "Avant chaque commande et chaque fichier"
+        case .edits: "Les fichiers du projet, pas les commandes"
+        case .full: "Tout, sans demander"
+        }
+    }
+    /// At the end of a settings row.
+    var short: String {
+        switch self {
+        case .ask: "Demander"
+        case .edits: "Fichiers seulement"
+        case .full: "Accès complet"
         }
     }
 }
