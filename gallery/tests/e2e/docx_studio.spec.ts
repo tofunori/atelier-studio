@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
+import {nameLateSizes, replyMidLayout} from './late_sizes.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 // Panneau .docx : la copie corrigée de Christophe (fixture d'atelier-docx,
@@ -42,32 +43,6 @@ const test = base.extend<{project: {root: string; url: string; doc: string}}>({
 
 type Para = {text: string; align?: string; heading?: number; segments: {text: string; media?: string; rev?: string; highlight?: string; u?: boolean}[]};
 type Model = {revision: string; paragraphs: Para[]; notes: {paragraphs: Para[]}[]; headers: {paragraphs: Para[]}[]; changes: {id: number; kind: string; author: string; text: string; date: string}[]; comments: {id: number; author: string; date: string; text: string; parent?: number; done: boolean; quote: string}[]; unreadComments?: number[]; bookmark?: {marks?: {id: number; color: string}[]; last?: number}};
-
-/** « ResizeObserver loop… » ne dit pas quel élément a changé de taille. La
- *  notification en retard part à l'image suivante : elle le nomme. Voir
- *  docs/TESTS_INSTABLES.md. */
-const nameLateSizes = (page: Page) => page.addInitScript(() => {
-  const Native = window.ResizeObserver, seen = new WeakMap<Element, string>();
-  let late = false;
-  window.ResizeObserver = class extends Native {
-    constructor(tell: ResizeObserverCallback) {
-      super((entries, watcher) => {
-        const sizes = entries.map(({target: t, contentRect: r}) => {
-          const was = seen.get(t) || 'neuf', now = `${r.width} × ${r.height}`;
-          seen.set(t, now);
-          return `${t.id || t.className || t.tagName} ${was} → ${now}`;
-        });
-        if (late) setTimeout(() => { throw new Error(`Taille en retard : ${sizes.join(' ; ')}`); });
-        tell(entries, watcher);
-      });
-    }
-  };
-  window.addEventListener('error', (e) => {
-    if (!e.message.startsWith('ResizeObserver loop')) return;
-    late = true;
-    setTimeout(() => { late = false; }, 100);
-  });
-});
 
 async function open(page: Page, project: {url: string; doc: string}) {
   await nameLateSizes(page);
@@ -2734,22 +2709,7 @@ test("docx: une réponse du serveur ne change rien au milieu d'une mise en page"
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await open(page, project);
-  await page.evaluate(() => {
-    // Plus profond que le pied : une taille du pied changée ensuite est en retard.
-    const probe = document.body.appendChild(document.createElement('div'));
-    probe.innerHTML = '<div>'.repeat(12);
-    probe.style.cssText = 'position:fixed;visibility:hidden';
-    const deep = Array.from(probe.querySelectorAll('div')).pop()!;
-    const waiting: (() => void)[] = [];
-    let width = 0;
-    new ResizeObserver(() => waiting.splice(0).forEach((go) => go())).observe(deep);
-    const json = Response.prototype.json;
-    Response.prototype.json = async function () {
-      const data = await json.call(this);
-      await new Promise<void>((go) => { waiting.push(go); deep.style.width = `${++width}px`; });
-      return data;
-    };
-  });
+  await replyMidLayout(page);
   await caretAfter(page, 3, 'Ces valeurs');
   await page.keyboard.type(' ');
   for (const text of ['Ces valeurs d', 'Ces valeurs du', 'Ces valeurs du b', 'Ces valeurs du ba', 'Ces valeurs du bas']) {

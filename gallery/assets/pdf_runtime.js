@@ -165,7 +165,29 @@ function createAtelierPdfRuntimeApi(){
       signal.addEventListener("abort", () => port.close(), {once: true});
       return port;
     }
-    return {signal, after, watch, channel};
+    /** Lit une réponse JSON, puis rend la main dans une tâche neuve. WebKit peut
+     * la livrer pendant que la page annonce ses tailles : la fiche ou le volet
+     * qu'elle changerait alors le dirait en retard (docs/PIEGES_CONNUS.md, §24).
+     * Pas de minuterie : elle attend une seconde quand le panneau est caché. */
+    let relay                            ;
+    const relayed                 = [];
+    function freshTask(){
+      if (signal.aborted) return Promise.resolve();
+      if (!relay) {
+        relay = new MessageChannel();
+        relay.port1.onmessage = () => relayed.shift()?.();
+        // au départ du lecteur, ce qui attendait encore finit sans délai
+        signal.addEventListener("abort", () => {
+          relay.port1.close();
+          for (const go of relayed.splice(0)) go();
+        }, {once: true});
+      }
+      return new Promise      (go => { relayed.push(go); relay.port2.postMessage(0); });
+    }
+    async function json(response          )               {
+      try { return await response.json(); } finally { await freshTask(); }
+    }
+    return {signal, after, watch, channel, json};
   }
 
   /** Shared by page and reading-mode canvases. Cancellation retains its lane

@@ -659,11 +659,17 @@ passe de « Enregistrement… » à « Enregistré ».
 - Une réponse qui change la page se traite dans une tâche neuve : `freshTask()`,
   dans `api()` de `docx_studio.ts`. Pas `setTimeout`, qui attend une seconde quand
   le panneau est caché, ni `requestAnimationFrame`, qui n'y tourne pas.
-- Le message ne nomme personne. Les essais du Word disent quel élément a changé,
-  et ses deux tailles (`nameLateSizes`).
+- Le lecteur PDF fait de même : toute réponse s'y lit par `pdfLife.json()`, jamais
+  par `r.json()`. Une fiche s'y ferme quand sa note est enregistrée.
+- Un `ResizeObserver` qui change la taille de ce qu'il regarde, ou de ce qu'il y a
+  dedans, lance le même message à coup sûr. La boîte de note recalculait à
+  l'ouverture une hauteur déjà juste ; elle ne la refait que si la largeur change.
+- Le message ne nomme personne. Les essais disent quel élément a changé, et ses
+  deux tailles (`nameLateSizes`, dans `gallery/tests/e2e/late_sizes.ts`).
 
-Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts`, qui rend chaque réponse à
-ce moment précis, dans les deux moteurs.
+Verrouillé par `docx_studio.spec.ts` et `pdf_coding.spec.ts` (`gallery/tests/e2e`),
+qui rendent chaque réponse à ce moment précis (`replyMidLayout`), dans les deux
+moteurs, et par `gallery/tests/unit/pdf_runtime.test.mts`.
 
 ## 25. Le clavier, la sélection et les accents ne suivent pas les mêmes règles dans WebKit
 

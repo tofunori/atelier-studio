@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 await import('../../assets/pdf_runtime.js');
 await import('../../assets/pdf_passage.js');
 const {createReaderLifetime, createScheduler, createDocumentCache, createDocumentLoader, reason} = globalThis.AtelierPdfRuntime;
@@ -29,6 +30,30 @@ test("une panne du serveur ne laisse pas de rappels de lecture après fermeture"
   life.after(retry, 2000);
   assert.equal(timers.size, 0);
   assert.equal(reads, 35);
+});
+
+test("une réponse se lit, puis rend la main dans une tâche neuve ; au départ, sans attendre", async () => {
+  const win = new EventTarget(), life = createReaderLifetime(win as unknown as Window);
+  const answer = (body: () => unknown) => ({json: async () => body()}) as unknown as Response;
+  const seen: string[] = [];
+  const read = life.json(answer(() => ({ok: true}))).then(value => { seen.push("réponse"); return value; });
+  for (let i = 0; i < 20; i++) await null;   // tout ce qui suit la lecture dans la même tâche
+  seen.push("fin de la tâche");
+  assert.deepEqual(await read, {ok: true});
+  assert.deepEqual(seen, ["fin de la tâche", "réponse"]);
+  await assert.rejects(life.json(answer(() => { throw new SyntaxError("corps vide"); })), SyntaxError);
+  // une écriture partie avant la fermeture doit pouvoir finir
+  const waiting = life.json(answer(() => 1));
+  for (let i = 0; i < 20; i++) await null;
+  win.dispatchEvent(Object.assign(new Event("pagehide"), {persisted: false}));
+  assert.equal(await waiting, 1);
+  assert.equal(await life.json(answer(() => 2)), 2);
+});
+
+test("le lecteur ne lit aucune réponse du serveur sans passer par sa tâche neuve", () => {
+  const page = readFileSync(new URL("../../src/browser/pages/pdf_viewer_6.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(page, /\.json\(\)/);
+  assert.match(page, /pdfLife\.json\(/);
 });
 
 test("les veilles PDF ne se superposent pas, dorment hors champ et s'arrêtent à la fermeture", async () => {

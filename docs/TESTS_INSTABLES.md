@@ -361,6 +361,21 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   Chromium : 6 échecs sur 6 avant, le même élément et les mêmes tailles, 0 sur 40
   après avec 8 workers. Pas rejoué sur macOS avant la CI.
 
+### `gallery/tests/e2e/pdf_coding.spec.ts` — « ResizeObserver loop completed with undelivered notifications. » (projet `webkit-reading`)
+
+- **Vu** : run 52344136005 (PR #344, qui ne touche que le Word), le 2026-12-28.
+- **Symptôme** : tous les gestes réussissent ; seul ce message reste dans la liste
+  des erreurs.
+- **Cause** (la page, dans WebKit) : celle du Word, ci-dessus. Une fiche se ferme
+  quand la réponse à son enregistrement arrive, et cette réponse est parfois
+  traitée au milieu d'une mise en page. L'essai neuf a montré au passage une
+  seconde source, certaine celle-là : ouvrir une note de plusieurs lignes.
+- **Statut** : corrigé le 2026-12-28. Le lecteur traite chaque réponse dans une
+  tâche neuve (`pdfLife.json`), et la boîte de note ne refait plus une hauteur déjà
+  juste. Preuve, avec l'essai neuf qui rend chaque réponse au mauvais moment :
+  dans WebKitGTK, le même message avant, aucun après ; dans Chromium, 6 échecs sur
+  6 sans l'un ou l'autre correctif, 0 sur 20 avec les deux.
+
 ### `rust/crates/atelier-runtime/src/zotero_watch.rs` — `burst_of_wal_writes_publishes_one_zotero_changed`
 
 - **Vu** : run 51381180829 (PR #307, commit 64be3bd, job `linux`, 2026-12-23).
