@@ -1159,7 +1159,8 @@ test('replying to the agent saves the message in the thread before sending it to
   assert.equal(saved.note || '', '');
   assert.equal(m.payloads.length, 1);
   assert.match(String(m.payloads[0].text), /Réponse sur ta note \[a1p3\] dans doc\.pdf \(p\. 3\) : Et pour 2023 \?/);
-  assert.match(String(m.payloads[0].text), /atelier_annotate, action reply/);
+  // L'app relit ces mots pour montrer la réponse dans le chat (src/lib/agentRequest.ts).
+  assert.match(String(m.payloads[0].text), /\n\nPassage : « [^»]+ »\nTa note : [\s\S]+atelier_annotate, action reply \(path « [^»]+ »/);
   assert.equal(m.sends.length, 0);
   assert.match(m.root.querySelector('.atelier-agent-wait').textContent, /Claude lit ta réponse/);
   m.close();

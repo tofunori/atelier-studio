@@ -2,13 +2,13 @@
 // utilisateur optimiste, événement archivable et entrées structurées. Partagé
 // par l'envoi direct du composer et par le vidage de la file d'attente, pour
 // que les deux chemins produisent le même tour.
-import { annotationCards } from "./annotationCards";
 import { isPicture, localImagePathsForAttachments, resolveFromProject } from "./chatAttachments";
 import type { DraftAttachment, QueuedTurn } from "./chatDraftStore";
 import { pictureName } from "./pictures";
 import type { ProviderCapabilities } from "./providers";
 import type { PluginSkill } from "./plugins";
 import { annotationDisplayText } from "./annotationDisplayText";
+import { draftPassage } from "./draftTiles";
 import { parseAnnotationBlock } from "./annotations";
 import { liveContextTrace } from "./liveContext";
 import { catalogSkillForPrompt, skillAttachInstruction, type CatalogSkill } from "./skills";
@@ -31,8 +31,8 @@ function attachmentSubject(a: Attachment): string {
   if (a.kind === "paste") return a.text.trim().split("\n", 1)[0];
   if (a.kind === "zotero") return a.preview?.title || a.name;
   if (a.notes?.length) return a.notes[0].text;
-  const passage = a.pdfAnnotation ? annotationCards(a.text).cards[0] : undefined;
-  return passage?.comment || passage?.quote || (isPicture(a) ? pictureName(a.name) : a.name);
+  const passage = draftPassage(a);
+  return passage?.comment || (a.pdfAnnotation && passage?.quote) || (isPicture(a) ? pictureName(a.name) : a.name);
 }
 
 /** Ce dont parle un message sans un mot : le titre provisoire de son chat. */
@@ -40,7 +40,8 @@ export function messageSubject(attachments: Attachment[]): string {
   return [...new Set(attachments.map((a) => attachmentSubject(a).trim()).filter(Boolean))].join(", ");
 }
 
-const subjectOf = (typed: string, attachments: Attachment[]) => typed.trim() ? "" : messageSubject(attachments);
+/** Les mots de la personne : tapés, sinon ceux de ce qu'elle joint. */
+const subjectOf = (typed: string, attachments: Attachment[]) => typed.trim() || messageSubject(attachments);
 
 /** Libellé d'une pièce jointe dans `label` (« nom (lines X) ») : la carte
  *  d'un message envoyé se filtre sur ce même texte. */
@@ -198,6 +199,7 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
 }) {
   const { attachments, liveContext } = turn;
   const shown = turn.display ?? turn.prompt;
+  const text = annotationDisplayText(shown, attachments);
   const subject = subjectOf(shown, attachments);
   const goal = turn.provider === "codex" ? goalInPrompt(turn.prompt) : null;
   const fullPrompt = promptWithAttachments(goal?.prompt ?? turn.prompt, attachments);
@@ -211,7 +213,7 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
   const trace = liveContext ? { liveContext: liveContextTrace(liveContext) } : {};
   const bubble = {
     kind: "user" as const,
-    text: annotationDisplayText(shown, attachments),
+    text,
     ts: Date.now(),
     meta: { provisional: true as const, messageId: turn.id },
     ...userBubbleAttachmentFields(attachments, target.projectRoot),
@@ -230,7 +232,8 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
     clientMessageId: turn.id,
     writtenAt: turn.createdAt,
     displayEvent: { ...archivedUserEvent(bubble, imagePaths), ...trace },
-    ...(subject ? { subject } : {}),
+    // Le texte montré le dit déjà, sauf quand des passages le suivent.
+    ...(subject && subject !== text.trim() ? { subject } : {}),
     ...(inputs ? { inputs } : {}),
     ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
     ...providerTurnOptions(turn),
@@ -247,7 +250,6 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
 export function provisionalTitle(turn: Pick<QueuedTurn, "prompt" | "display" | "attachments">): string {
   const shown = turn.display ?? turn.prompt;
   const title = subjectOf(shown, turn.attachments)
-    || annotationDisplayText(shown, turn.attachments).trim()
     || promptWithAttachments(turn.prompt, turn.attachments).trim();
   return [...title].slice(0, 40).join("");
 }

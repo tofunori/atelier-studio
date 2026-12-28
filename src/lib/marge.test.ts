@@ -23,6 +23,11 @@ describe("deriveMargeEntries", () => {
     ]);
   });
 
+  it("une question faite d'une seule note porte ses mots, pas le chemin du document", () => {
+    const text = "/p/these.docx (p307) : « La neige réfléchit »\nCommentaire : Ajoute une référence";
+    expect(deriveMargeEntries([{ kind: "user", text }], [])).toEqual([{ index: 0, kind: "prompt", label: "Ajoute une référence" }]);
+  });
+
   it("ne compte qu'une fois une question épinglée", () => {
     const entries = deriveMargeEntries(FIL, [{ index: 0, label: "Ma question" }]);
     expect(entries).toHaveLength(1);

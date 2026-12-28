@@ -17,7 +17,9 @@ import { choisirSpecialiste, type Specialiste } from "../lib/specialistes";
 import type { AgentEvent } from "../lib/ws";
 import type { ProviderInfo } from "../lib/providers";
 import type { DraftAttachment, QueuedTurn } from "../lib/chatDraftStore";
-import { fileAttachment, pastedTextAttachment } from "../lib/composerAttachments";
+import { fileAttachment, parseAttachment, pastedTextAttachment } from "../lib/composerAttachments";
+import { annotationDisplayText } from "../lib/annotationDisplayText";
+import { userBubbleAttachmentFields } from "../lib/turnPayload";
 import { retouched } from "../lib/draftTiles";
 import { arrivalAttachments } from "../lib/inbox";
 import type { LiveContext } from "../lib/liveContext";
@@ -579,24 +581,41 @@ const SEPT_NOTES = [
   passage(NOTES_DOC, "p320", "Les sept autres régions restent sous 0,65 W m⁻².", "Donne l'incertitude."),
   passage(NOTES_DOC, "p322, bulle de Christophe", "à nuancer", "Je réponds quoi?"),
 ];
+const noteAttachments = (texts: string[]) => texts.map((text): DraftAttachment => {
+  const path = text.split(" (")[0];
+  return { name: path.split("/").pop()!, path, lines: null, kind: "file", text };
+});
+/** Le message que l'app écrit vraiment quand on envoie ces notes. */
+const sentNotes = (typed: string, texts: string[]) => {
+  const attachments = noteAttachments(texts);
+  return { kind: "user", text: annotationDisplayText(typed, attachments), ...userBubbleAttachmentFields(attachments, "/Users/bench/Doctorat") };
+};
 const NOTES_EVENTS = [
-  { kind: "user", text: ["Traite mes notes une par une.", ...NOTES].join("\n\n"), label: "Projet_de_these_ENV9301_2026-12-23.docx", ts: ts(300) },
+  { ...sentNotes("Traite mes notes une par une.", NOTES), ts: ts(300) },
   { kind: "text", text: "La référence est ajoutée au paragraphe 307 et la phrase du 308 nuance la poussière et le carbone.", ts: ts(280) },
-  { kind: "user", text: SEPT_NOTES.join("\n\n"), ts: ts(240) },
+  { ...sentNotes("", SEPT_NOTES), ts: ts(240) },
   { kind: "text", text: "Les sept notes sont traitées.", ts: ts(220) },
   { kind: "user", text: "Est-ce que la figure 3 dit la même chose que le texte?", ts: ts(180),
     files: [NOTES_DOC, NOTES_PDF, "/Users/bench/Doctorat/fig3_albedo.png"].map((path) => ({ name: path.split("/").pop()!, path, kind: "file" })),
     liveContext: { path: NOTES_DOC, name: "Projet_de_these_ENV9301_2026-12-23.docx", paragraph: 308 } },
   { kind: "text", text: "Oui, à une nuance près : le texte arrondit la pente.", ts: ts(160) },
-  { kind: "user", text: `${passage("/Users/bench/Doctorat/scripts/tendance.R", "p.L120-134", "fit <- lmer(albedo ~ year + (1 | glacier), data = panel, REML = TRUE)", "Pourquoi REML ici?")}`, ts: ts(120),
+  { ...sentNotes("", [passage("/Users/bench/Doctorat/scripts/tendance.R", "p.L120-134", "fit <- lmer(albedo ~ year + (1 | glacier), data = panel, REML = TRUE)", "Pourquoi REML ici?")]), ts: ts(120),
     liveContext: { path: NOTES_PDF, name: NOTES_PDF.split("/").pop()!, page: 12 } },
   { kind: "text", text: "Pour estimer la variance entre glaciers sans biais.", ts: ts(100) },
   { kind: "user", text: "", files: [{ name: "notes.md", path: "/Users/bench/Doctorat/notes.md", kind: "file" }], ts: ts(60) },
 ] as AgentEvent[];
-const noteAttachments = (texts: string[]) => texts.map((text): DraftAttachment => {
-  const path = text.split(" (")[0];
-  return { name: path.split("/").pop()!, path, lines: null, kind: "file", text };
-});
+/** Envoyées sans un mot tapé : une note du Word, celle d'un cahier, une ronde sur un .tex. */
+const UNE_NOTE_EVENTS = [
+  { ...sentNotes("", NOTES.slice(0, 1)), ts: ts(300) },
+  { kind: "text", text: "La référence est ajoutée au paragraphe 307.", ts: ts(280) },
+  ...["/Users/bench/Doctorat/albedo.ipynb [5] (L2-3) : « pente = modele.params['annee']\nprint(pente) »\nCommentaire : Donne aussi l'intervalle.",
+    "Ronde d'annotations 2 sur main.tex : 2 notes.\n\n[c1] ligne 41 · 2 · Données\nPassage : « Les étés de 2017 et de 2023 en sont les exemples les plus nets. »\nNote : Cite la source.\n\n[c2] lignes 58-60 · 3 · Méthode\nPassage : « La pente vaut 0,0021 par été. »\nNote : (voir le passage)\n\nRéponds avec l'outil atelier_revision (path « /Users/bench/Doctorat/main.tex », round « r1 »)",
+  ].flatMap((text, index) => {
+    const attachments = [parseAttachment(text)];
+    return [{ kind: "user", text: annotationDisplayText("", attachments), ...userBubbleAttachmentFields(attachments, "/Users/bench/Doctorat"), ts: ts(240 - index * 60) },
+      { kind: "text", text: "C'est fait.", ts: ts(220 - index * 60) }];
+  }),
+] as AgentEvent[];
 const FIGURE_JOINTE: DraftAttachment = { name: "fig3_albedo.png", lines: null, text: "/Users/bench/Doctorat/fig3_albedo.png", imageUrl: FIGURE_THUMB };
 const FIGURE_ANNOTEE: DraftAttachment = { ...FIGURE_JOINTE, name: "fig2_capteurs.png", notes: [{ n: 1, text: "Agrandis la légende." }] };
 const NOTES_ATTACHMENTS = [...noteAttachments(NOTES), FIGURE_JOINTE, pastedTextAttachment("Collage 1", "a\nb\nc"), fileAttachment(NOTES_PDF)];
@@ -1303,6 +1322,7 @@ const STATES: Record<string, BenchState> = {
   contexts: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: CONTEXTS_ATTACHMENTS, usage: null },
   word: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: WORD_ATTACHMENTS, usage: null },
   notes: { events: NOTES_EVENTS, workingSince: null, attachments: NOTES_ATTACHMENTS, usage: null },
+  unenote: { events: UNE_NOTE_EVENTS, workingSince: null, attachments: [], usage: null },
   septnotes: { events: NOTES_EVENTS, workingSince: null, attachments: noteAttachments(SEPT_NOTES), usage: null },
   fichiers: { events: NOTES_EVENTS, workingSince: null, usage: null,
     attachments: [...noteAttachments(NOTES.slice(0, 1)), fileAttachment(NOTES_PDF), pastedTextAttachment("Collage 1", "a\nb\nc"), FIGURE_ANNOTEE, FIGURE_JOINTE] },

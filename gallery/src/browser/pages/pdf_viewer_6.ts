@@ -6435,11 +6435,10 @@ if (window.self !== window.top) {
     return attachPdfChatPayload({type: "atelier-add-to-chat", text, ...(direct ? {direct: true} : {})})
       .then(() => true).catch((error: Error) => { notify(error?.message || "Le chat n'est pas joignable.", "error"); return false; });
   }
-  const where = (a) => rel + " (p. " + a.page + ")";
-  const passage = (a) => a.text ? " sur « " + String(a.text).replace(/\s+/g, " ").trim() + " »" : "";
-  const saying = (a) => where(a) + " — mon commentaire" + passage(a) + " : " + noteBody(a).trim();
+  /** La forme de tous les documents (`annotationCards`, dans l'app) : le chat montre le passage et le commentaire. */
+  const saying = (a) => rel + " (p. " + a.page + ") : « " + String(a.text || "").replace(/\s+/g, " ").trim() + " »\nCommentaire : " + (noteBody(a).trim() || "(voir passage)");
   /** Joint sans partir : par le message du lecteur, l'app retirerait le commentaire du PDF. */
-  function ask(a){ void toChat(where(a) + passage(a) + (noteBody(a).trim() ? "\nCommentaire : " + noteBody(a).trim() : ""), false); }
+  function ask(a){ void toChat(saying(a), false); }
   // ---- le projecteur (2026-11-16) ----
   // Un commentaire ouvert reste plein, dans la liste comme sur la copie ; le
   // reste recule. Une règle par id : elle survit aux pages redessinées.

@@ -116,7 +116,7 @@ function NoteBody({ view, onDone, autoFocus, sameDocument }: { view: NoteView; o
   return (
     <div className="note-body">
       {view.card && <NoteWhere card={view.card} sameDocument={sameDocument} />}
-      <div className={cx("note-passage", view.code && "is-code")}>{view.whole}</div>
+      {view.whole && <div className={cx("note-passage", view.code && "is-code")}>{view.whole}</div>}
       {view.onEdit
         ? <NoteField note={view.note} label={t("context.note-placeholder")} onEdit={view.onEdit} onDone={onDone} autoFocus={autoFocus} />
         : <div className={cx("note-words", !view.note && "is-empty")}>{view.note || t("chat.annotation-mute")}</div>}

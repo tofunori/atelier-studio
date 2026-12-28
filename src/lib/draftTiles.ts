@@ -1,6 +1,7 @@
 // Ce qui attend dans la boîte d'écriture, en tuiles (Thierry, 2026-12-25) :
 // une note, une image, un fichier ou une autre pièce, dans l'ordre où on les a
 // jointes. Le rendu est dans components/chat/ContextShelf.tsx.
+import { shownRequest } from "./agentRequest";
 import { annotationCards, NO_COMMENT, type AnnotationCard } from "./annotationCards";
 import { isPicture, isPictureFile } from "./chatAttachments";
 import type { DraftAttachment } from "./chatDraftStore";
@@ -17,15 +18,18 @@ export type DraftTile =
 const ENVELOPE = /^[^\n]+ : « [\s\S]+ »\s*$/;
 const COMMENT = " »\nCommentaire : ";
 
-/** Le passage que porte une pièce jointe, avec ou sans note. */
-function draftPassage(attachment: DraftAttachment): AnnotationCard | null {
-  const { prompt, cards } = annotationCards(attachment.text);
-  if (!prompt && cards.length === 1) return cards[0];
-  // Joint sans un mot : la même enveloppe, sans sa ligne « Commentaire ».
-  if (ENVELOPE.test(attachment.text)) {
-    const bare = annotationCards(withComment(attachment.text, ""));
-    if (!bare.prompt && bare.cards.length === 1) return bare.cards[0];
-  }
+/** Le passage que porte une pièce jointe et sa note, comme `annotationCards` les
+ *  relit. Joint sans un mot, il n'a pas sa ligne « Commentaire » : elle s'ajoute. */
+export function passageEnvelope({ text }: DraftAttachment): string | null {
+  const envelope = shownRequest(text)
+    ?? (!text.includes(COMMENT) && ENVELOPE.test(text) ? withComment(text, "") : text);
+  const { prompt, cards } = annotationCards(envelope);
+  return !prompt && cards.length === 1 ? envelope : null;
+}
+
+export function draftPassage(attachment: DraftAttachment): AnnotationCard | null {
+  const envelope = passageEnvelope(attachment);
+  if (envelope) return annotationCards(envelope).cards[0];
   if (!/\.tex$/i.test(attachment.name) || attachment.kind === "file") return null;
   return {
     path: attachment.path ?? attachment.name, name: attachment.name, quote: attachment.text, comment: "", page: null,

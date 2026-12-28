@@ -41,3 +41,14 @@ it("un fichier de code se lit quand il porte ses lignes", () => {
   const loose = "Regarde run.sh : « ok »\nCommentaire : rien";
   expect(annotationCards(loose)).toEqual({ prompt: loose, cards: [] });
 });
+
+it("cahier : la cellule est dans le nom, et ses lignes n'ouvrent pas le fichier à une ligne", () => {
+  const [code, output] = annotationCards([
+    "analyses/albedo.ipynb [5] (L2-3) : « x = 1\ny = 2 »\nCommentaire : Pourquoi 2 ?",
+    "albedo.ipynb Out[7] (L1) : « 0.42 »\nCommentaire : (voir passage)",
+  ].join("\n\n")).cards;
+  expect(code).toMatchObject({ path: "analyses/albedo.ipynb", name: "albedo.ipynb [5]", location: "L2–3", line: null, comment: "Pourquoi 2 ?" });
+  expect(output).toMatchObject({ path: "albedo.ipynb", name: "albedo.ipynb Out[7]", location: "L1" });
+  // Un crochet après un autre fichier n'est pas une cellule.
+  expect(annotationCards("Voir a.pdf [1] : « x »\nCommentaire : y").cards).toEqual([]);
+});

@@ -1190,6 +1190,10 @@ describe("orchestration App — caractérisation", () => {
     const sent = sock.sent.map((value) => JSON.parse(value)).find((message) => message.type === "send");
     expect(sent.prompt).toContain("Commentaire : Par été ou par an ?");
     expect(sent.prompt).not.toContain("Commentaire : Par été ?");
+    // Le message envoyé la montre, avec son passage et son document (2026-12-28).
+    expect(document.querySelector(".user-bubble .margin-comment")).toHaveTextContent("Par été ou par an ?");
+    expect(document.querySelector(".user-bubble .margin-passage")).toHaveTextContent("0,0021 par été");
+    expect(document.querySelectorAll(".user-bubble .margin-document")).toHaveLength(1);
     expect(pending()).toEqual([]);
   });
 

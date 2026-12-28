@@ -9,6 +9,8 @@
 // Fonction pure, sans DOM ni React — la marge n'est qu'un consommateur de plus
 // des événements déjà projetés, jamais une source de vérité.
 
+import { sentMessage, sentMessageName } from "./sentMessage";
+
 export type MargeEntry = {
   index: number;
   kind: "prompt" | "pin" | "hl";
@@ -117,7 +119,8 @@ export function deriveMargeEntries(
     if (pin) {
       out.push({ index, kind: "pin", label: margeLabel(pin.label) });
     } else if (mode === "all" && event.kind === "user" && (event.text ?? "").trim()) {
-      out.push({ index, kind: "prompt", label: margeLabel(event.text ?? "") });
+      // Ses mots : sans rien de tapé, la note jointe, pas le chemin du document.
+      out.push({ index, kind: "prompt", label: margeLabel(sentMessageName(sentMessage({ kind: "user", text: event.text ?? "" }))) });
     }
     // l'encoche du passage vit SOUS l'épingle du message : deux granularités,
     // le message et le passage, jamais l'une à la place de l'autre

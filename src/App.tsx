@@ -83,6 +83,7 @@ import { indexHostThreads } from "./lib/hostThreads";
 import { loadUnpublishedThreads, saveUnpublishedThreads } from "./lib/unpublishedThreads";
 import { useRecoverableReads, type HistoryCursor, type RecoverableReadType } from "./hooks/useRecoverableReads";
 import type { AppBanner } from "./lib/appBanner";
+import { annotationDisplayText } from "./lib/annotationDisplayText";
 import { useAtelierServer } from "./hooks/useAtelierServer";
 import { deriveResearchHomeModel } from "./lib/researchHome";
 import { focusComposer, type ResearchHomeBundle } from "./components/ResearchHome";
@@ -3548,11 +3549,12 @@ export default function App() {
     const sock = ws.current;
     if (sock?.readyState !== 1) return refuseOffline();
     const requestId = crypto.randomUUID();
+    const displayText = annotationDisplayText(prompt, attachments);
     sock.send(JSON.stringify({
       type: "mentionAgent",
       sourceThreadId: activeId,
       text: promptWithAttachments(mention.task, attachments),
-      displayText: prompt,
+      displayText,
       requestId,
       ...target,
     }));
@@ -3562,7 +3564,7 @@ export default function App() {
       ...current,
       [activeId]: [
         ...(current[activeId] ?? []),
-        { kind: "user", text: prompt, ts: Date.now(), meta: { provisional: true, messageId: requestId } },
+        { kind: "user", text: displayText, ts: Date.now(), meta: { provisional: true, messageId: requestId } },
       ],
     }));
     return true;
