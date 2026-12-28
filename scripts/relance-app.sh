@@ -353,12 +353,13 @@ swap_with_previous() {
   return 0
 }
 
-# Bundle que macOS ouvrirait pour l'identifiant d'Atelier. Le cherche sans
-# rien lancer ; rien si macOS ne répond pas.
+# Bundle que macOS ouvrirait pour l'identifiant d'Atelier ; rien s'il ne répond
+# pas. NSWorkspace le cherche sans rien lancer, au contraire de l'AppleScript
+# « path to application », qui peut démarrer l'app trouvée.
 default_bundle() {
-  local bundle
-  bundle="$(osascript -e "POSIX path of (path to application id \"$APP_ID\")" 2>/dev/null)"
-  printf '%s\n' "${bundle%/}"
+  osascript -l JavaScript -e "ObjC.import('AppKit');
+    const url = \$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('$APP_ID');
+    url.isNil() ? '' : url.path.js" 2>/dev/null
 }
 
 # Les builds de target/ et une précédente encore nommée Atelier.app portent le
