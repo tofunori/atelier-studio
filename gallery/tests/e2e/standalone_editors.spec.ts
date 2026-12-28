@@ -262,9 +262,25 @@ test('Notes: an oversized save stops resending the same bytes and a smaller edit
   expect(attempts).toBe(2);
 });
 
-test('Notes: a non UTF-8 document stays intact and is not opened as a blank note', async ({page, project}) => {
+test('Notes: a Windows-1252 document opens with its accents and an edit keeps its encoding', async ({page, project}) => {
   const notes = path.join(project.root, 'notes.md');
   const original = Buffer.from('été', 'latin1');
+  await writeFile(notes, original);
+  await page.goto(project.url + '/.fig_thumbs/notes/index.html');
+  await expect(page.locator('.milkdown .ProseMirror')).toContainText('été');
+  await hideOnce(page);
+  await expect(page.locator('#save-indicator')).toBeHidden();
+  expect(await readFile(notes)).toEqual(original);
+  await page.locator('[data-mode="source"]').click();
+  await page.locator('#source').fill('été à Peyto');
+  await hideOnce(page);
+  await expect.poll(async () => (await readFile(notes)).toString('latin1')).toBe('été à Peyto');
+  await expect(page.locator('#save-indicator')).toBeHidden();
+});
+
+test('Notes: a document that is not text stays intact and is not opened as a blank note', async ({page, project}) => {
+  const notes = path.join(project.root, 'notes.md');
+  const original = Buffer.from([0xe9, 0, 0xe9]);
   await writeFile(notes, original);
   await page.goto(project.url + '/.fig_thumbs/notes/index.html');
   await expect(page.locator('#save-indicator')).toContainText('UTF-8');
