@@ -47,6 +47,17 @@ pub fn list(doc: &Path, model: &DocModel) -> Result<BTreeMap<u32, String>> {
     Ok(model.changes.iter().filter_map(|c| owner(&stamps, &c.author, &c.date).map(|s| (c.id, s.agent.clone()))).collect())
 }
 
+/// Documents qu'un agent a retouchés et dont Atelier se souvient encore.
+pub fn documents() -> Vec<PathBuf> {
+    crate::history::documents().into_iter().filter(|doc| store_for(doc).is_ok_and(|store| !read(&store).is_empty())).collect()
+}
+
+/// État d'un document et de ses retouches d'agent : ne bouge pas, rien n'a changé.
+pub fn revision(doc: &Path) -> Option<[(u64, std::time::SystemTime); 2]> {
+    let of = |path: &Path| { let meta = std::fs::metadata(path).ok()?; Some((meta.len(), meta.modified().ok()?)) };
+    Some([of(doc)?, of(&store_for(doc).ok()?)?])
+}
+
 /// Commentaire (ou réponse) → agent qui l'a écrit, pour ceux encore présents.
 /// Seuls ceux-là, l'agent peut les corriger ou les retirer.
 pub fn comments(doc: &Path, model: &DocModel) -> Result<BTreeMap<u32, String>> {

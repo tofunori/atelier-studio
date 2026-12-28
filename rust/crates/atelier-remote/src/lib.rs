@@ -3,6 +3,7 @@
 //! Separate process from the desktop loopback sidecar. Authenticates **per device**,
 //! enforces scopes, path policy, and never exposes terminal/git/shell routes.
 
+mod attention;
 pub mod auth;
 pub mod error;
 pub mod hostcheck;

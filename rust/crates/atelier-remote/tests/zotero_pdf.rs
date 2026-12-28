@@ -11,6 +11,9 @@ use serde_json::Value;
 /// Three articles, each with a PDF that this test writes itself.
 fn library(zotero: &std::path::Path) {
     let base = atelier_zotero::essai::Base::vide(zotero);
+    let marked = base.notice("journalArticle", "ITEM0004", &[("title", "Dark ice")]);
+    let pdf = base.pdf(marked, "ATTACH04", "ice.pdf", None);
+    base.annotation(pdf, "MARK0001", 1, 3, "the surface darkens in July", "à citer");
     for (item, pdf, file) in [("ITEM0001", "ATTACH01", "paper.pdf"), ("ITEM0002", "ATTACH02", "escape.pdf"), ("ITEM0003", "ATTACH03", "notes.pdf")] {
         let id = base.notice("journalArticle", item, &[("title", "Invented snow"), ("date", "2024-00-00 2024")]);
         base.auteur(id, "author", "Ingrid", "Solberg");
@@ -35,9 +38,16 @@ async fn zotero_pdf_is_streamed_with_an_etag_and_revalidated() {
     let gw = boot(tmp.path()).await;
 
     let library: Value = gw.get("/remote/v1/zotero", &[]).await.json().await.unwrap();
-    assert_eq!(library["items"].as_array().unwrap().len(), 3);
+    assert_eq!(library["items"].as_array().unwrap().len(), 4);
     let first = library["items"].as_array().unwrap().iter().find(|i| i["key"] == "ITEM0001").unwrap();
     assert_eq!((&first["creators"], &first["pdfKey"]), (&"Solberg, Nakamura".into(), &"ATTACH01".into()));
+
+    let marks: Value = gw.get("/remote/v1/zotero/highlights", &[]).await.json().await.unwrap();
+    assert_eq!((&marks["total"], &marks["items"][0]["key"]), (&1.into(), &"ITEM0004".into()), "{marks}");
+    assert_eq!(marks["items"][0]["annotations"][0]["text"], "the surface darkens in July");
+    let found: Value = gw.get("/remote/v1/zotero/search?q=darkens", &[]).await.json().await.unwrap();
+    assert_eq!((&found["annotations"][0]["key"], &found["annotations"][0]["count"]), (&"ITEM0004".into(), &1.into()), "{found}");
+    assert!(found["annotations"][0]["hits"][0]["parts"].as_array().unwrap().iter().any(|part| part[1] == true));
 
     let response = gw.get("/remote/v1/zotero/pdf/ITEM0001", &[]).await;
     assert_eq!(response.status(), 200);

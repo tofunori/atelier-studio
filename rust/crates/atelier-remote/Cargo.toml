@@ -12,12 +12,14 @@ path = "src/main.rs"
 
 [dependencies]
 atelier-core = { path = "../atelier-core" }
+atelier-docx = { workspace = true }
 atelier-fdlimit = { workspace = true }
 atelier-logs = { workspace = true }
 atelier-pdf = { workspace = true }
 atelier-protocol = { workspace = true }
 atelier-store = { workspace = true }
 atelier-workspace = { workspace = true }
+atelier-zotero = { workspace = true }
 axum = { workspace = true }
 futures-util = { workspace = true }
 tokio-tungstenite = "0.28"

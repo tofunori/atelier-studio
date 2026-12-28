@@ -104,6 +104,8 @@ pub struct GatewayState {
     /// Concurrent `sips`/`qlmanage` thumbnail renders.
     pub(crate) thumb_jobs: Arc<tokio::sync::Semaphore>,
     pub(crate) gallery_flights: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
+    pub(crate) attention: Arc<crate::attention::AttentionCache>,
+    pub(crate) reviews: Arc<std::sync::Mutex<crate::routes::ReviewCache>>,
 }
 
 
@@ -183,6 +185,8 @@ impl GatewayState {
             file_calls:Arc::new(tokio::sync::Semaphore::new(16)),
             thumb_jobs:Arc::new(tokio::sync::Semaphore::new(2)),
             gallery_flights:Arc::new(Mutex::new(HashMap::new())),
+            attention:Arc::default(),
+            reviews:Arc::default(),
             inner: Arc::new(Mutex::new(GatewayInner {
                 config,
                 auth,

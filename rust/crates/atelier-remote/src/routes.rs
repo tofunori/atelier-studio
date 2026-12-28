@@ -34,6 +34,13 @@ mod image_routes;
 mod thumb_routes;
 #[path = "notify_routes.rs"]
 mod notify_routes;
+#[path = "word_routes.rs"]
+mod word_routes;
+#[path = "library_routes.rs"]
+mod library_routes;
+
+/// État d'un document retouché par un agent, et ce qui y attend.
+pub(crate) type ReviewCache = std::collections::HashMap<std::path::PathBuf, ([(u64, std::time::SystemTime); 2], Option<word_routes::Waiting>)>;
 
 pub fn router(state: GatewayState) -> Router {
     Router::new()
@@ -46,11 +53,14 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/compute", get(compute_routes::snapshot))
         .route("/remote/v1/compute/log", get(compute_routes::log))
         .route("/remote/v1/zotero", get(zotero_routes::library))
+        .route("/remote/v1/zotero/search", get(library_routes::search))
+        .route("/remote/v1/zotero/highlights", get(library_routes::highlights))
         .route("/remote/v1/zotero/note/{key}", post(zotero_routes::save_note))
         .route("/remote/v1/zotero/pdf/{key}", get(zotero_routes::pdf))
         .route("/remote/v1/zotero/annotations/{key}", get(zotero_routes::annotations).post(zotero_routes::save_annotations))
         .route("/remote/v1/threads/{thread_id}/live", get(live_events))
         .route("/remote/v1/threads", get(list_threads).post(create_thread))
+        .route("/remote/v1/threads/{thread_id}", axum::routing::patch(update_thread))
         .route("/remote/v1/threads/{thread_id}/history", get(get_history))
         .route(
             "/remote/v1/threads/{thread_id}/images/{event_id}",
@@ -62,6 +72,10 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/send", post(send_msg))
         .route("/remote/v1/attachments/{name}", post(upload_attachment).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/remote/v1/document/{file_id}", post(save_document))
+        .route("/remote/v1/word/{file_id}", get(word_routes::read).post(word_routes::edit))
+        .route("/remote/v1/word/{file_id}/undo", post(word_routes::undo))
+        .route("/remote/v1/word/{file_id}/media", get(word_routes::media))
+        .route("/remote/v1/reviews", get(word_routes::reviews))
         .route("/remote/v1/interrupt", post(interrupt_msg))
         .route("/remote/v1/interaction", post(interaction_msg))
         .route("/remote/v1/gallery/{project_id}", get(gallery_index))
@@ -488,12 +502,22 @@ async fn list_threads(
     let fixtures = g.fixture_history.clone();
     let started_at = g.started_at.clone();
     drop(g);
-    let mut threads:Vec<Value> = tokio::task::spawn_blocking(move || catalog.iter().map(|t| {
-        let last = journal.last_sequence(&t.id);
-        let project_id = if t.project_root.is_empty() { Value::Null } else { json!(crate::path_policy::project_id_for(std::path::Path::new(&t.project_root))) };
-        json!({"id":t.id,"title":t.title,"provider":t.provider,"status":t.status,"updatedAt":t.updated_at,
-            "projectId":project_id,"lastSequence":last,"model":t.extra.get("model").and_then(Value::as_str),"messageRevision":t.extra.get("messageRevision")})
-    }).collect()).await.map_err(|_| ApiError::not_found("catalogue indisponible"))?;
+    let attention = state.attention.clone();
+    let mut threads:Vec<Value> = tokio::task::spawn_blocking(move || {
+        attention.keep(&catalog.iter().map(|t| t.id.clone()).collect());
+        catalog.iter().map(|t| {
+            let last = journal.last_sequence(&t.id);
+            let project_id = if t.project_root.is_empty() { Value::Null } else { json!(crate::path_policy::project_id_for(std::path::Path::new(&t.project_root))) };
+            // Un spécialiste envoyé par un agent se range sous le chat qui l'a appelé.
+            let parent = t.agent_link.as_ref().filter(|_| t.extra.get("delegue").is_some_and(|value| !value.is_null()))
+                .map(|link| link.parent_thread_id.clone());
+            let seen = attention.read(&journal, &t.id);
+            let seen = if t.status == "running" { seen } else { seen.at_rest() };
+            json!({"id":t.id,"title":t.title,"provider":t.provider,"status":t.status,"updatedAt":t.updated_at,
+                "projectId":project_id,"lastSequence":last,"model":t.extra.get("model").and_then(Value::as_str),"messageRevision":t.extra.get("messageRevision"),
+                "parentId":parent,"attention":seen.to_json()})
+        }).collect()
+    }).await.map_err(|_| ApiError::not_found("catalogue indisponible"))?;
     // Fixture threads
     for (id, events) in &fixtures {
         let last = events
@@ -610,6 +634,77 @@ async fn create_thread(
         "lastSequence": 0,
         "model": thread.extra.get("model").and_then(|v| v.as_str())
     })))
+}
+
+/// `projectId` absent : le chat reste où il est. Le téléphone ne nomme jamais un
+/// chemin, seulement un projet que la passerelle connaît.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateThreadBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+const MAX_TITLE_CHARS: usize = 200;
+
+async fn update_thread(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Path(thread_id): Path<String>,
+    Json(body): Json<UpdateThreadBody>,
+) -> ApiResult<Json<Value>> {
+    guard_headers(&state, &headers).await?;
+    let device = require_device(&state, &headers, Scope::ChatSend).await?;
+    require_send_budget(&state, &device.device_id).await?;
+    state.refresh_catalog().await?;
+    let (current_title, current_root, target) = {
+        let g = state.inner.lock().await;
+        let thread = g.threads.get(&thread_id).ok_or_else(|| ApiError::not_found("chat introuvable"))?;
+        let target = match body.project_id.as_deref() {
+            Some(id) => Some(g.projects.get(id).ok_or_else(|| ApiError::not_found("projet inconnu"))?.root.to_string_lossy().into_owned()),
+            None => None,
+        };
+        (thread.title.clone(), thread.project_root.clone(), target)
+    };
+    let client = format!("{}-thread", device.device_id);
+    if let Some(title) = body.title.as_deref() {
+        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE_CHARS).collect();
+        if title.is_empty() { return Err(ApiError::bad_request("missing_field", "Écris un nom pour ce chat.")); }
+        if title != current_title {
+            command_threads(&state, &client, json!({"type":"renameThread","threadId":thread_id,"title":title}),
+                |row| row["title"] == title.as_str()).await?;
+        }
+    }
+    if let Some(root) = target.filter(|root| *root != current_root) {
+        command_threads(&state, &client, json!({"type":"moveThread","threadId":thread_id,"projectRoot":root}),
+            |row| row["projectRoot"] == root.as_str()).await?;
+    }
+    Ok(Json(json!({"ok":true})))
+}
+
+/// Envoie au moteur une commande qui change un chat, et attend de voir le
+/// changement dans la liste qu'il diffuse. Son refus revient tel quel : il dit
+/// quoi faire.
+async fn command_threads(state: &GatewayState, client: &str, command: Value, done: impl Fn(&Value) -> bool) -> ApiResult<()> {
+    let offline = || ApiError::new(StatusCode::BAD_GATEWAY, "offline", "Atelier n'est pas ouvert sur le Mac");
+    let _slot = state.read_calls.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
+    let mut socket = tokio::time::timeout(std::time::Duration::from_secs(5), read_socket(state, client, None)).await.map_err(|_| offline())??;
+    socket.send(Message::Text(command.to_string().into())).await.map_err(|_| offline())?;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            let Message::Text(text) = frame else { continue };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
+            if value["type"] == "error" && value["threadId"] == command["threadId"] {
+                return Err(ApiError::new(StatusCode::CONFLICT, "thread_unchanged", value["message"].as_str().unwrap_or("Le Mac a refusé ce changement")));
+            }
+            let row = value["threads"].as_array().filter(|_| value["type"] == "threads")
+                .and_then(|rows| rows.iter().find(|row| row["id"] == command["threadId"]));
+            if row.is_some_and(&done) { return Ok(()); }
+        }
+        Err(offline())
+    }).await.map_err(|_| offline())?
 }
 
 #[derive(Debug, Deserialize)]
@@ -1392,6 +1487,8 @@ fn gallery_kind(ext: &str) -> &'static str {
         "pdf" => "pdf",
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => "figure",
         "tex" | "bib" | "sty" | "cls" => "latex",
+        "docx" => "word",
+        "ipynb" => "notebook",
         "md" | "txt" | "csv" | "json" | "yaml" | "yml" | "toml" => "data",
         "rs" | "py" | "r" | "jl" | "ts" | "tsx" | "js" | "jsx" | "css" | "html" => "code",
         _ => "other",

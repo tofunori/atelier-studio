@@ -490,6 +490,7 @@ name = "atelier-remote"
 version = "0.1.0"
 dependencies = [
  "atelier-core",
+ "atelier-docx",
  "atelier-fdlimit",
  "atelier-logs",
  "atelier-pdf",
