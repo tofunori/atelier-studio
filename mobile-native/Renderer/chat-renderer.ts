@@ -173,9 +173,11 @@ content.addEventListener('click', event => {
   if (!window.getSelection().isCollapsed || (event.target as Element).closest('a,button')) return;
   for (const {id, range} of readingRanges) {
     if ([...range.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom)) {
-      send({kind: 'annotation', id}); break;
+      send({kind: 'annotation', id}); return;
     }
   }
+  // A touch on plain text: the chat shows what can be done with the message.
+  if (!(event.target as Element).closest('.table-scroll')) send({kind: 'tap'});
 });
 
 // Acknowledge a foreground repaint only after WebKit has had two paint frames.

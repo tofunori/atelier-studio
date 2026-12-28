@@ -140,6 +140,8 @@ final class WorkspaceModel {
     var sidebarGroupsInitialized = false
     var sidebarPreferences = SidebarProjectPreferences()
     var newChatRequested = false
+    /// Kept when the sheet closes: a text is never lost to a wrong gesture.
+    var newChat = NewChatDraft()
     var galleryFilters: [String: GalleryFilterState] = [:]
     var lastDocuments: [Surface: OpenDocumentBookmark] = [:]
     struct OpenDocumentBookmark {

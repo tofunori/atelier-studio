@@ -14,13 +14,25 @@ import UserNotifications
     var recording = false
     var transcript = ""
     var error: String?
-    func speak(_ text: String) {
+    /// The last loudness heard, from 0 to 1, oldest first.
+    private(set) var levels: [Float] = []
+    private(set) var startedAt: Date?
+    static let levelCount = 34
+    /// The message being read aloud.
+    private(set) var speaking: String?
+    @ObservationIgnored private var utterance: ObjectIdentifier?
+    @ObservationIgnored private let listener = SpeechListener()
+    func speak(_ text: String, id: String = "") {
+        speaker.delegate = listener
         speaker.stopSpeaking(at: .immediate)
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "fr-CA")
-        speaker.speak(utterance)
+        let spoken = AVSpeechUtterance(string: PlainMarkdown.spoken(text))
+        spoken.voice = AVSpeechSynthesisVoice(language: "fr-CA")
+        utterance = ObjectIdentifier(spoken); speaking = id
+        speaker.speak(spoken)
     }
-    func stopSpeaking() { speaker.stopSpeaking(at: .immediate) }
+    func stopSpeaking() { speaking = nil; utterance = nil; speaker.stopSpeaking(at: .immediate) }
+    /// The end of an earlier reading says nothing about the current one.
+    fileprivate func finished(_ id: ObjectIdentifier) { if utterance == id { speaking = nil; utterance = nil } }
     func start() async {
         guard !recording, !starting else { return }
         starting = true
@@ -28,13 +40,13 @@ import UserNotifications
         defer { if generation == attempt { starting = false } }
         error = nil
         let authorized = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in continuation.resume(returning: status == .authorized) }
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in continuation.resume(returning: status == .authorized) }
         }
         guard generation == attempt, !Task.isCancelled else { return }
         let microphone = await AVAudioApplication.requestRecordPermission()
         guard generation == attempt, !Task.isCancelled else { return }
-        guard authorized && microphone else { error = "Autorisez le microphone et la reconnaissance vocale dans les réglages iOS."; return }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-CA")), recognizer.isAvailable else { error = "La dictée est momentanément indisponible."; return }
+        guard authorized && microphone else { error = "Autorise le micro et la reconnaissance vocale dans les réglages de l’iPhone."; return }
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-CA")), recognizer.isAvailable else { error = "La dictée n’est pas disponible pour l’instant."; return }
         do {
             let audio = AVAudioSession.sharedInstance()
             try audio.setCategory(.record, mode: .measurement, options: .duckOthers)
@@ -42,10 +54,10 @@ import UserNotifications
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             self.request = request
-            transcript = ""
+            transcript = ""; levels = []
             let input = engine.inputNode
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in request.append(buffer) }
-            engine.prepare(); try engine.start(); recording = true
+            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), block: Self.listen(into: request))
+            engine.prepare(); try engine.start(); recording = true; startedAt = .now
             task = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 let text = result?.bestTranscription.formattedString
                 let finished = result?.isFinal == true || error != nil
@@ -58,8 +70,27 @@ import UserNotifications
             }
         } catch { stop(); self.error = error.localizedDescription }
     }
+    /// Runs on the audio thread, never on the main actor.
+    nonisolated private static func listen(into request: SFSpeechAudioBufferRecognitionRequest) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            request.append(buffer)
+            let level = loudness(buffer)
+            Task { @MainActor in shared.heard(level) }
+        }
+    }
+    nonisolated private static func loudness(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        let count = Int(buffer.frameLength)
+        let power = (0..<count).reduce(Float(0)) { $0 + samples[$1] * samples[$1] } / Float(count)
+        // Speech sits between -50 and -10 dB.
+        return max(0, min(1, (10 * log10(max(power, 1e-7)) + 50) / 40))
+    }
+    private func heard(_ level: Float) {
+        guard recording else { return }
+        levels = (levels + [level]).suffix(Self.levelCount)
+    }
     func stop() {
-        generation = UUID(); starting = false
+        generation = UUID(); starting = false; startedAt = nil
         engine.stop()
         if request != nil { engine.inputNode.removeTap(onBus: 0) }
         request?.endAudio(); task?.cancel(); task = nil; request = nil; recording = false
@@ -67,29 +98,12 @@ import UserNotifications
     }
 }
 
-struct NativeDictationSheet: View {
-    let workspace: WorkspaceModel
-    @State private var voice = NativeVoice.shared
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                TextEditor(text: $voice.transcript).accessibilityLabel("Transcription à relire")
-                if let error = voice.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
-                Button(voice.recording ? "Arrêter la dictée" : "Démarrer la dictée", systemImage: voice.recording ? "stop.circle" : "mic.circle") {
-                    if voice.recording { voice.stop() } else { Task { await voice.start() } }
-                }.buttonStyle(.bordered).controlSize(.large).disabled(voice.starting)
-                Text("Relisez le texte avant de l’ajouter à votre message.").font(.footnote).foregroundStyle(.secondary)
-            }.padding().navigationTitle("Dicter").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Annuler") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button("Ajouter") {
-                        let text = voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                        workspace.draft += (workspace.draft.isEmpty ? "" : "\n") + text; dismiss()
-                    }.disabled(voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || voice.recording) }
-                }
-                .onDisappear { voice.stop() }
-        }
+private final class SpeechListener: NSObject, AVSpeechSynthesizerDelegate {
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { ended(utterance) }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { ended(utterance) }
+    private func ended(_ utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor in NativeVoice.shared.finished(id) }
     }
 }
 

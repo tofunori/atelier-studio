@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// Bring one message to the top of the list.
+struct ChatJump: Equatable {
+    let rowID: String
+    let request = UUID()
+}
+
 /// UIKit owns scrolling and cell sizing; message content remains SwiftUI.
 struct NativeChatList: UIViewRepresentable {
     let items: [ChatTimelineItem]
@@ -16,6 +22,11 @@ struct NativeChatList: UIViewRepresentable {
     var onRest: (String?, Double, Double, Double, Bool) -> Void
     /// Reports the direction of a finger scroll once it has moved far enough: `true` toward older messages.
     var onScrollDirection: (Bool) -> Void = { _ in }
+    /// The message under the top edge, each time it changes.
+    var onTopRow: (String?) -> Void = { _ in }
+    var jump: ChatJump? = nil
+    /// Height of what floats over the end of the list.
+    var bottomInset: CGFloat = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
     func makeUIView(context: Context) -> UITableView {
@@ -64,6 +75,8 @@ struct NativeChatList: UIViewRepresentable {
         private var directionAnchor: CGFloat = 0
         private var reportedDirection: Bool?
         private var generation = 0
+        private var reportedTop: String?
+        private var jumped: UUID?
         private var measurementGeneration = 0
         init(parent: NativeChatList) { self.parent = parent }
         func attach(_ table: UITableView) {
@@ -99,19 +112,23 @@ struct NativeChatList: UIViewRepresentable {
                     }
                     .id(currentThread + ":" + id)
                     .transaction { $0.animation = nil; $0.disablesAnimations = true }
-                }.margins(.horizontal, 16).margins(.vertical, 8)
+                }.margins(.horizontal, AtelierTheme.margin).margins(.vertical, 8)
             }
         }
         func update(_ next: NativeChatList) {
             let previous = entries
             let contextChanged = parent.renderRevision != next.renderRevision
             parent = next
+            if let table, abs(table.contentInset.bottom - next.bottomInset - 6) > 0.5 {
+                table.contentInset.bottom = next.bottomInset + 6
+                table.verticalScrollIndicatorInsets.bottom = next.bottomInset
+            }
             let changedThread = currentThread != next.threadID
             if changedThread {
                 currentThread = next.threadID; heights = [:]; restored = false; measurementGeneration += 1
                 renderedCells = [:]; recentCells = []; pendingBookmark = nil
                 measureTask?.cancel(); measureTask = nil; pendingHeights = [:]
-                userOwnsScroll = !(next.bookmark?.followsTail ?? next.followsTail); reportedBottom = nil
+                userOwnsScroll = !(next.bookmark?.followsTail ?? next.followsTail); reportedBottom = nil; reportedTop = nil
                 followTask?.cancel(); followTask = nil; animating = false
             }
             entries = Dictionary(uniqueKeysWithValues: next.items.map { ($0.id, $0) })
@@ -140,6 +157,33 @@ struct NativeChatList: UIViewRepresentable {
                 if !initial && !changedThread { pendingBookmark = nil; userOwnsScroll = false; scrollToBottom(animated: next.animateReturn) }
             }
             restoreIfNeeded()
+            if let jump = next.jump, jumped != jump.request {
+                jumped = jump.request
+                bring(jump.rowID)
+            }
+        }
+        private func bring(_ id: String) {
+            guard let table, let path = source.indexPath(for: id) else { return }
+            userOwnsScroll = true; restored = true; animating = false
+            followTask?.cancel(); followTask = nil
+            // Its height may not be known yet: the place is taken again once measured.
+            pendingBookmark = ChatBookmark(rowID: id, followsTail: false, rowOffsetY: 0)
+            table.scrollToRow(at: path, at: .top, animated: false)
+            table.layoutIfNeeded()
+            restoreMeasuredBookmark()
+            reportTop()
+        }
+        private func reportTop() {
+            guard let table else { return }
+            let edge = CGPoint(x: 1, y: table.contentOffset.y + table.adjustedContentInset.top + 2)
+            let id = table.indexPathForRow(at: edge).flatMap { source.itemIdentifier(for: $0) }
+            guard id != reportedTop else { return }
+            reportedTop = id
+            let thread = currentThread
+            Task { @MainActor [weak self] in
+                guard let self, self.currentThread == thread, self.reportedTop == id else { return }
+                self.parent.onTopRow(id == Self.footerID ? self.parent.items.last?.id : id)
+            }
         }
         private func restoreIfNeeded() {
             guard !applying, !restored, !parent.items.isEmpty, let table else { return }
@@ -193,7 +237,7 @@ struct NativeChatList: UIViewRepresentable {
             }
         }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            trace("scroll"); reportBottom()
+            trace("scroll"); reportBottom(); reportTop()
             guard userScrolling else { return }
             let delta = scrollView.contentOffset.y - directionAnchor
             guard abs(delta) >= 24 else { return }

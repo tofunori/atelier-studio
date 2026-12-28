@@ -339,18 +339,22 @@ struct ProjectPicker: View {
 /// Every sheet of the app: a round close button, a centred title, and its content.
 struct SheetFrame<Content: View, Trailing: View>: View {
     let title: String
+    /// A page inside the sheet goes back; the first one closes it.
+    var back: (() -> Void)?
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
     @Environment(\.dismiss) private var dismiss
-    init(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title; self.content = content(); self.trailing = trailing()
+    init(_ title: String, back: (() -> Void)? = nil, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title; self.back = back; self.content = content(); self.trailing = trailing()
     }
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                Text(title).font(.body.weight(.semibold)).foregroundStyle(AtelierTheme.text).accessibilityAddTraits(.isHeader)
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(AtelierTheme.text).lineLimit(1).truncationMode(.middle)
+                    .padding(.horizontal, 58).accessibilityAddTraits(.isHeader)
                 HStack {
-                    RoundGlassButton("Fermer", symbol: "xmark") { dismiss() }
+                    if let back { RoundGlassButton("Retour", symbol: "chevron.left", action: back) }
+                    else { RoundGlassButton("Fermer", symbol: "xmark") { dismiss() } }
                     Spacer()
                     trailing
                 }
@@ -360,7 +364,7 @@ struct SheetFrame<Content: View, Trailing: View>: View {
                 .scrollBounceBehavior(.basedOnSize)
         }
         .background(AtelierTheme.background)
-        .presentationCornerRadius(32)
+        .presentationCornerRadius(36)
         .presentationBackground(AtelierTheme.background)
     }
 }

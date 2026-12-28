@@ -59,7 +59,7 @@ public struct AtelierRootView: View {
             defer { workspace.importToChat = false }
             do { try workspace.importDocument(at: result.get()) } catch { importError = error.localizedDescription }
         }
-        .sheet(isPresented: $workspace.newChatRequested) { NewConversationView(workspace: workspace) }
+        .sheet(isPresented: $workspace.newChatRequested) { NewChatView(workspace: workspace) }
         .sheet(isPresented: $showsSettings) { SettingsSheet(workspace: workspace) }
         .overlay {
             if connecting {
@@ -150,6 +150,22 @@ private struct WorkspaceUpkeep: ViewModifier {
                 if chat.connection == .live && chat.error == nil {
                     Task { await chat.deliverPrepared(using: workspace.gallery, automatic: true, workspace: workspace) }
                 }
+            }
+            // Back on the line: what waited for the Mac leaves on its own.
+            .onChange(of: chat.connection) { _, connection in
+                guard connection == .live, !chat.isPreview else { return }
+                workspace.home.reach = .live; workspace.home.seenAt = .now
+                Task {
+                    // The transcript says first whether an answer is still running.
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    if chat.connection == .live && !chat.running { await chat.deliverPrepared(using: workspace.gallery, automatic: true, workspace: workspace) }
+                }
+            }
+            .task(id: chat.connection == .reconnecting) {
+                // A tunnel that wakes up takes a few seconds; past that, the Mac sleeps.
+                guard chat.connection == .reconnecting, !chat.isPreview else { return }
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                await workspace.home.refresh(workspace)
             }
             .onChange(of: workspace.surface) { _, _ in workspace.scheduleDocumentResume(); workspace.markChatRead() }
             .onChange(of: workspace.gallery.selectedProject) { _, project in chat.galleryProjectID = project; chat.scheduleSave() }

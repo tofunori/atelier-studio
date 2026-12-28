@@ -23,6 +23,8 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var folder: String? = nil
     /// A backup copy (`_archives/…`, `menage_…`), hidden by default as on the Mac.
     var archive: Bool? = nil
+    /// An article of the Zotero library: the Mac attaches its own copy of the PDF.
+    var libraryKey: String? = nil
     var ext: String { (name as NSString).pathExtension.lowercased() }
     var isImage: Bool { ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext) }
     var kind: String {
@@ -248,6 +250,12 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
 
     func contents(_ item: GalleryArtifact) async throws -> Data {
         if let data = item.data { return data }
+        if let key = item.libraryKey {
+            if let data = cache.value(for: "zotero:" + key) { return data }
+            let data = try await conditionalRequest(["zotero", "pdf", key], etag: nil).data
+            cache.insert(data, for: "zotero:" + key)
+            return data
+        }
         guard let id = item.fileID else { throw GalleryError.missingFile }
         let key = cacheKey(item, id: id)
         if let data = cache.value(for: key) { return data }
@@ -352,6 +360,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         return try await response(request)
     }
     func attachmentID(_ item: GalleryArtifact) async throws -> String {
+        if let key = item.libraryKey {
+            struct Attached: Decodable { let fileId: String }
+            return try JSONDecoder().decode(Attached.self, from: await chatRequest(["zotero", "attach", key], body: [:])).fileId
+        }
         if let id = item.fileID {
             // One byte proves the gateway still knows this reference: no listing.
             do {

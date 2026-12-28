@@ -39,7 +39,14 @@ struct ComposerCommand: Decodable, Identifiable {
     let source: String
     var description: String? = nil
     var id: String { name }
-    var subtitle: String { description ?? (source == "project" ? "Skill du projet" : "Skill du Mac") }
+    var subtitle: String {
+        switch name {
+        case "plan": "Proposer un plan avant d’agir"
+        case "compact": "Résumer le début du chat"
+        case "clear": "Repartir sur une page vide"
+        default: description ?? (source == "project" ? "Commande du projet" : "Commande du Mac")
+        }
+    }
 }
 
 @MainActor @Observable final class ComposerSuggestionsModel {
@@ -51,7 +58,7 @@ struct ComposerCommand: Decodable, Identifiable {
     private var requestID = UUID()
     static let localCommands: [ComposerCommand] = [
         .init(name: "model", source: "atelier", description: "Choisir le modèle"),
-        .init(name: "permissions", source: "atelier", description: "Mode d’autorisation")
+        .init(name: "permissions", source: "atelier", description: "Changer les autorisations")
     ]
     func load(kind: ComposerTrigger.Kind?, thread: RemoteChatModel.Thread?, project: String?, gallery: GalleryModel, preview: Bool) async {
         let key = "\(gallery.connectionRevision)-\(thread?.id ?? "")-\(project ?? "")-\(kind?.rawValue ?? "")"
@@ -61,13 +68,13 @@ struct ComposerCommand: Decodable, Identifiable {
         commands = Self.localCommands; files = []; error = nil; loading = false
         guard let kind else { return }
         if preview {
-            commands += [.init(name: "redaction-article", source: "user"), .init(name: "recherche", source: "user")]
-            files = [GalleryArtifact(name: "manuscrit.tex", data: Data("Texte de démonstration".utf8))]
+            commands += [.init(name: "plan", source: "claude"), .init(name: "compact", source: "claude"), .init(name: "redaction-article", source: "user", description: "Écrire et relire un article")]
+            files = gallery.remoteItems.isEmpty ? [GalleryArtifact(name: "manuscrit.tex", data: Data("Texte de démonstration".utf8))] : gallery.remoteItems
             return
         }
-        guard gallery.hasAddress else { error = "Le Mac doit être connecté pour charger les suggestions."; return }
+        guard gallery.hasAddress else { error = "Le Mac doit être associé pour proposer quelque chose."; return }
         if kind == .command && thread == nil { return }
-        if kind == .file && (project == nil || project?.isEmpty == true) { error = "Choisissez un projet pour retrouver ses fichiers."; return }
+        if kind == .file && (project == nil || project?.isEmpty == true) { error = "Ce chat n’a pas de projet."; return }
         loading = true
         defer { if requestID == request { loading = false } }
         do {
@@ -84,7 +91,7 @@ struct ComposerCommand: Decodable, Identifiable {
             }
         } catch {
             guard !Task.isCancelled, requestID == request else { return }
-            self.error = "Suggestions indisponibles. Vérifiez la connexion et la version d’Atelier sur le Mac."
+            self.error = "Le Mac ne répond pas."
         }
     }
     func matchingCommands(_ query: String) -> [ComposerCommand] {
@@ -96,47 +103,122 @@ struct ComposerCommand: Decodable, Identifiable {
     }
 }
 
+/// What `/` and `@` propose, over the composer.
 struct ComposerSuggestionsView: View {
     let model: ComposerSuggestionsModel
     let trigger: ComposerTrigger
+    let gallery: GalleryModel
     var chooseCommand: (ComposerCommand) -> Void
     var chooseFile: (GalleryArtifact) -> Void
+    /// Past this many, writing two more letters finds it faster than scrolling.
+    private static let limit = 40
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(trigger.kind == .command ? "Skills et commandes" : "Fichiers du projet").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if model.loading { ProgressView().controlSize(.mini) }
-            }.padding(.horizontal, 10)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if trigger.kind == .command {
-                        ForEach(model.matchingCommands(trigger.query)) { command in
-                            Button { chooseCommand(command) } label: {
-                                suggestion("/" + command.name, subtitle: command.subtitle, icon: command.source == "atelier" ? "command" : "sparkles")
-                            }.buttonStyle(.plain)
+        let commands = trigger.kind == .command ? Array(model.matchingCommands(trigger.query).prefix(Self.limit)) : []
+        let files = trigger.kind == .file ? Array(model.matchingFiles(trigger.query).prefix(Self.limit)) : []
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(commands) { command in
+                    Button { chooseCommand(command) } label: {
+                        row(command.name, detail: command.subtitle, first: command.id == commands.first?.id) {
+                            Image(systemName: command.symbol).font(.system(size: 17)).foregroundStyle(AtelierTheme.text2).frame(width: 24)
                         }
-                    } else {
-                        ForEach(model.matchingFiles(trigger.query)) { file in
-                            Button { chooseFile(file) } label: { suggestion(file.name, subtitle: file.kind, icon: "doc") }.buttonStyle(.plain)
-                        }
-                    }
-                    if let error = model.error { Text(error).font(.caption).foregroundStyle(.secondary).padding(10) }
-                    else if !model.loading && (trigger.kind == .command ? model.matchingCommands(trigger.query).isEmpty : model.matchingFiles(trigger.query).isEmpty) {
-                        Text("Aucun résultat").font(.caption).foregroundStyle(.secondary).padding(10)
-                    }
+                    }.buttonStyle(.plain)
                 }
-            }.frame(maxHeight: 190).fixedSize(horizontal: false, vertical: true)
-        }.padding(.vertical, 8)
-    }
-    private func suggestion(_ title: String, subtitle: String, icon: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).frame(width: 22).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                ForEach(files) { file in
+                    Button { chooseFile(file) } label: {
+                        row(file.stem, detail: file.caption, first: file.id == files.first?.id) { FileTile(item: file, gallery: gallery) }
+                    }.buttonStyle(.plain)
+                }
+                if commands.isEmpty && files.isEmpty { note }
             }
-            Spacer(minLength: 0)
-        }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 250).fixedSize(horizontal: false, vertical: true)
+        .padding(6)
+        .atelierGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityIdentifier("chat.suggestions")
+    }
+    @ViewBuilder private var note: some View {
+        HStack(spacing: 12) {
+            if model.loading { WorkRing() }
+            Text(model.error ?? (model.loading ? "Je cherche sur le Mac" : trigger.kind == .command ? "Aucune commande de ce nom" : "Aucun fichier de ce nom"))
+                .font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12).frame(minHeight: 46)
+    }
+    private func row(_ title: String, detail: String, first: Bool, @ViewBuilder leading: () -> some View) -> some View {
+        HStack(spacing: 12) {
+            leading()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.callout).foregroundStyle(AtelierTheme.text)
+                Text(detail).font(.footnote).foregroundStyle(AtelierTheme.secondaryText)
+            }
+            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: 46)
+        // The first one is what the return key of a keyboard would take.
+        .background(first ? AtelierTheme.fill : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension ComposerCommand {
+    var symbol: String {
+        switch name {
+        case "plan": "list.bullet.clipboard"
+        case "compact": "arrow.down.right.and.arrow.up.left"
+        case "clear": "square.and.pencil"
+        case "model": "sparkles"
+        case "permissions": "checkmark.shield"
+        default: "wand.and.stars"
+        }
+    }
+}
+
+extension GalleryArtifact {
+    /// The name without its extension, for a list that says the kind below.
+    var stem: String { (name as NSString).deletingPathExtension }
+    /// « Figure, figures/2024 »
+    var caption: String {
+        let kind = isImage ? "Figure" : ext == "pdf" ? "PDF" : ["tex", "docx", "md", "txt"].contains(ext) ? "Document" : ["csv", "tsv"].contains(ext) ? "Tableau" : ext == "ipynb" ? "Cahier" : "Code"
+        return [kind, folder ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+/// A file in miniature: the figure or the page itself, else the icon of its kind.
+struct FileTile: View {
+    let item: GalleryArtifact
+    let gallery: GalleryModel
+    var width: CGFloat = 46
+    var height: CGFloat = 31
+    var corner: CGFloat = 6
+    @State private var image: UIImage?
+    var body: some View {
+        ZStack {
+            if let image {
+                Color.clear.overlay { Image(uiImage: image).resizable().scaledToFill() }
+            } else {
+                AtelierTheme.control
+                Image(systemName: item.symbol).font(.system(size: min(width, height) * 0.5)).foregroundStyle(AtelierTheme.secondaryText)
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .accessibilityHidden(true)
+        .task(id: "\(gallery.connectionRevision):\(item.id):\(item.version ?? "")") { image = await gallery.miniature(of: item, side: max(width, height)) }
+    }
+}
+
+extension GalleryModel {
+    /// A picture of a figure or of a PDF's first page, small. `nil` when there is none.
+    func miniature(of item: GalleryArtifact, side: CGFloat) async -> UIImage? {
+        guard item.isImage || item.ext == "pdf", item.libraryKey == nil else { return nil }
+        let pixels = Int(side * 3)
+        do {
+            if let small = try await thumbnail(item) { return await ArtifactPreviewRenderer.shared.render(small, pdf: false, maxPixelSize: pixels) }
+            guard item.data != nil || item.size <= 5 * 1024 * 1024 else { return nil }
+            return await ArtifactPreviewRenderer.shared.render(try await contents(item), pdf: item.ext == "pdf", maxPixelSize: pixels)
+        } catch { return nil }
     }
 }

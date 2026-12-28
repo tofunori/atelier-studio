@@ -33,6 +33,9 @@ import SwiftUI
         var toolFields: [String: String]? = nil
         /// What an `interaction` row asks, with its answer once it has one.
         var request: ChatRequest? = nil
+        /// When it began and last changed, in milliseconds, by the Mac's clock.
+        var at: Int? = nil
+        var endedAt: Int? = nil
     }
     struct Quote: Identifiable, Equatable, Codable, Sendable {
         let id = UUID()
@@ -385,8 +388,8 @@ import SwiftUI
         do { try await commitRevision(draft, text: draft.prompt, requestID: UUID().uuidString, workspace: workspace) }
         catch { self.error = error.localizedDescription }
     }
-    func create(provider: Provider, workspace: WorkspaceModel, navigateToChat: Bool = true) async throws {
-        var body: [String: Any] = ["provider": provider.id, "model": provider.defaultModel, "title": "Nouveau chat"]
+    func create(provider: Provider, model: String? = nil, workspace: WorkspaceModel, navigateToChat: Bool = true) async throws {
+        var body: [String: Any] = ["provider": provider.id, "model": model ?? provider.defaultModel, "title": "Nouveau chat"]
         if !creationProjectID.isEmpty { body["projectId"] = creationProjectID }
         let data = try await workspace.gallery.chatRequest(["threads"], body: body)
         let thread = try JSONDecoder().decode(Thread.self, from: data)
@@ -653,8 +656,8 @@ import SwiftUI
             } else {
                 // Arrivé en pleine réponse, on en reçoit les derniers mots, puis
                 // le Mac redit tout : ce qui a commencé avant se lit avant.
-                let row = Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true)
                 let start = event["ts"] as? Int ?? meta["ts"] as? Int
+                let row = Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true, at: start)
                 liveStarts[id] = start
                 if let start, let other = liveRows["\(turn):\(thinking ? "text" : "thinking")"],
                    let otherStart = liveStarts[other], start < otherStart, let index = replayRowIndex(other) {
@@ -679,6 +682,10 @@ import SwiftUI
         replayIndex?.synchronize(rows)
         if let index = replayRowIndex(rowID) {
             rows[index].isStreaming = false
+            if let moment = event["ts"] as? Int ?? meta["ts"] as? Int {
+                rows[index].at = min(rows[index].at ?? moment, moment)
+                rows[index].endedAt = max(rows[index].endedAt ?? moment, moment)
+            }
             if let name = event["name"] as? String { rows[index].toolName = name }
             if let status = event["status"] as? String { rows[index].toolStatus = status }
             rows[index].eventID = eventID

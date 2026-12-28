@@ -3,10 +3,13 @@ import UIKit
 /// A whole workspace without a Mac, for the simulator: the screens CI
 /// photographs, and a place to look at a change. `--example home` and so on.
 @MainActor enum ExampleWorkspace {
+    /// The scene on show, for the sheets that open from a private state.
+    private(set) static var scene = ""
     static func install(in workspace: WorkspaceModel, arguments: [String] = ProcessInfo.processInfo.arguments) {
         #if targetEnvironment(simulator)
         guard let index = arguments.firstIndex(of: "--example") else { return }
         let scene = arguments.indices.contains(index + 1) ? arguments[index + 1] : "home"
+        Self.scene = scene
         fill(workspace, now: .now)
         show(scene, in: workspace)
         #endif
@@ -42,6 +45,19 @@ import UIKit
              "attention": ["requests": [], "excerpt": "Le barème est sur 20, avec un point par erreur d’unité.", "repliedAt": minutes(60 * 75)]]
         ]) ?? []
         workspace.chatPreferences.markRead("t5", at: now)
+        workspace.chat.providers = decode([RemoteChatModel.Provider].self, [
+            ["id": "claude", "label": "Claude", "models": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"], "defaultModel": "claude-opus-5-6",
+             "efforts": ["low", "medium", "high", "xhigh", "max"], "ok": true, "modelLabels": ["claude-opus-5-6": "Opus 5.6", "claude-sonnet-5-6": "Sonnet 5.6", "claude-haiku-5-5": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2"],
+             "capabilities": ["permissionModes": ["default", "acceptEdits", "bypassPermissions"], "steering": true]],
+            ["id": "codex", "label": "Codex", "models": [String](), "defaultModel": "", "efforts": ["low", "medium", "high"], "ok": true, "capabilities": ["permissionModes": ["default", "bypassPermissions"]]],
+            ["id": "opencode", "label": "OpenCode", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true],
+            ["id": "antigravity", "label": "Antigravity", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true]
+        ]) ?? []
+        workspace.library.articles = decode([LibraryArticle].self, [
+            ["key": "ARTICLE1", "title": "Glacier albedo and wildfire smoke in western Canada", "creators": "Exemple, Solberg", "year": "2021", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00001", "pdfFile": "albedo.pdf"],
+            ["key": "ARTICLE2", "title": "A daily snow cover product from MODIS", "creators": "Nakamura", "year": "2019", "publication": "Annales d’exemple", "hasPdf": true, "pdfKey": "PDF00002", "pdfFile": "modis.pdf"],
+            ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": false]
+        ]) ?? []
         workspace.home.reviews = [DocumentReviewNotice(fileId: "f-doc", projectId: "p1", name: "chapitre1.docx", count: 4, agent: "Claude", at: minutes(9))]
         workspace.home.calculations.snapshot = decode(CalculationSnapshot.self, [
             "observedAt": now.timeIntervalSince1970, "errors": [[String: Any]](),
@@ -75,7 +91,10 @@ import UIKit
         case "calculations": workspace.open(.calculations)
         case "settings": workspace.open(.settings(.main))
         case "appearance": workspace.open(.settings(.appearance))
-        case "chat", "chat-request", "chat-running": openChat(scene, in: workspace)
+        case "new-chat", "new-chat-place":
+            workspace.newChat = NewChatDraft(text: "Refais la carte de la figure 1, mais seulement avec les glaciers de plus de cinq kilomètres carrés.", files: Array(workspace.gallery.remoteItems.filter(\.isImage).prefix(1)), project: "p1", provider: "claude", model: "claude-opus-5-6", effort: "high")
+            workspace.path = WorkspacePath(tab: .home, routes: []); workspace.newChatRequested = true
+        case _ where scene.hasPrefix("chat"): openChat(scene, in: workspace)
         default: break
         }
     }
@@ -84,13 +103,15 @@ import UIKit
         guard let thread = workspace.chat.threads.first(where: { $0.id == "t1" }) else { return }
         workspace.chat.select(thread, workspace: workspace)
         workspace.chat.connection = .live; workspace.chat.live = true
+        workspace.chat.effort = "high"; workspace.chat.permissionMode = .edits
+        let running = ["chat-request", "chat-running"].contains(scene), start = Int(Date.now.timeIntervalSince1970 * 1000) - 180_000
         var events: [[String: Any]] = []
         var sequence = 0
         func add(_ kind: String, _ turn: String, _ fields: [String: Any] = [:]) {
             sequence += 1
             var event = fields
             event["kind"] = kind
-            event["meta"] = ["eventId": "e\(sequence)", "turnId": turn, "threadId": "t1", "sequence": sequence, "itemId": fields["id"] ?? "i\(sequence)", "messageId": "m\(sequence)"]
+            event["meta"] = ["eventId": "e\(sequence)", "turnId": turn, "threadId": "t1", "sequence": sequence, "itemId": fields["id"] ?? "i\(sequence)", "messageId": "m\(sequence)", "ts": start + sequence * 9_000]
             events.append(event)
         }
         add("user", "u1", ["text": "La pente tient-elle si on retire l’été 2021 ?"])
@@ -98,7 +119,7 @@ import UIKit
         add("thinking", "u1", ["text": "Il faut d’abord voir comment trace_albedo.py choisit les années, puis ajouter une option qui en retire une sans toucher aux données."])
         add("tool", "u1", ["id": "a1", "name": "Read", "status": "completed", "detail": "/Users/t/Chapitre1/figures/trace_albedo.py", "durationMs": 300])
         add("edit", "u1", ["id": "a2", "name": "Edit", "status": "completed", "files": [["path": "/Users/t/Chapitre1/figures/trace_albedo.py", "before": "ap.add_argument(\"--sortie\")\nargs = ap.parse_args()\n", "after": "ap.add_argument(\"--sortie\")\nap.add_argument(\"--sans\", type=int, nargs=\"*\", default=[])\nargs = ap.parse_args()\n"]]])
-        if scene != "chat" {
+        if running {
             if scene == "chat-request" {
                 add("interaction", "u1", ["requestId": "r1", "interactionType": "approval", "title": "Exécution de commande", "detail": "python trace_albedo.py --sans 2021", "state": "pending"])
             } else {
@@ -111,6 +132,20 @@ import UIKit
             add("done", "u1")
         }
         workspace.chat.applyHistoryBatch(events[...])
+        switch scene {
+        case "chat-writing":
+            workspace.draft = "Refais la figure avec cette pente et mets l’étiquette 2018 au-dessus"
+            workspace.chat.attachments = Array(workspace.gallery.remoteItems.filter { $0.isImage || $0.ext == "csv" }.prefix(2))
+            workspace.chat.quotePassage("L’été 2021 accentue la pente, il ne la crée pas.", from: "e8")
+        case "chat-asleep":
+            workspace.home.reach = .asleep; workspace.chat.connection = .reconnecting; workspace.chat.live = false
+            workspace.draft = "Refais la figure avec l’intervalle à 95 %."
+            workspace.chat.enqueue(workspace: workspace)
+        case "chat-running":
+            workspace.draft = "Garde les mêmes couleurs que la figure 2."
+            workspace.chat.enqueue(workspace: workspace)
+        default: break
+        }
         workspace.surface = .chat
     }
 

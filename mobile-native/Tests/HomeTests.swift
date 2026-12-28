@@ -11,7 +11,7 @@ import XCTest
     private func threads(_ json: String) throws -> [RemoteChatModel.Thread] {
         try JSONDecoder().decode([RemoteChatModel.Thread].self, from: Data(json.utf8))
     }
-    private func request(_ event: [String: Any]) throws -> ChatRequest { try XCTUnwrap(ChatRequest(event: event)) }
+    private func request(_ event: [String: Any]) throws -> ChatRequest { try XCTUnwrap(ChatRequest(event: event.merging(["kind": "interaction"]) { $1 })) }
 
     // MARK: What waits, what runs, what is recent
 

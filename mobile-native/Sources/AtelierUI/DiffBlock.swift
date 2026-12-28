@@ -13,6 +13,7 @@ struct DiffBlock: View {
     var limit = 24
     @State private var expanded = false
 
+    init(lines: [Line], limit: Int = 24) { self.lines = lines; self.limit = limit }
     init(before: String, after: String, limit: Int = 24) {
         lines = Self.lines(before: before, after: after); self.limit = limit
     }
@@ -116,6 +117,16 @@ struct PlainMarkdown: View {
         if let lines = code { blocks.append(.code(lines.joined(separator: "\n"))) }
         close()
         return blocks
+    }
+    /// The words alone, for a voice: neither marks nor code.
+    static func spoken(_ text: String) -> String {
+        parse(text).compactMap { block -> String? in
+            switch block {
+            case .heading(let words), .paragraph(let words): String(inline(words).characters)
+            case .item(let words, _, _): String(inline(words).characters)
+            case .code: nil
+            }
+        }.joined(separator: "\n")
     }
     static func inline(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)

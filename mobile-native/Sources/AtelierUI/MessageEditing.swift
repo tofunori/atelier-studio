@@ -102,9 +102,9 @@ struct InlineMessageEditor: View {
                 .disabled(submitting)
             if !draft.files.isEmpty {
                 Label(draft.files.map(\.name).joined(separator: ", "), systemImage: "paperclip")
-                    .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    .font(.footnote).foregroundStyle(AtelierTheme.secondaryText).lineLimit(2)
             }
-            if let error { Text(error).font(.footnote).foregroundStyle(.red).textSelection(.enabled) }
+            if let error { Text(error).font(.footnote).foregroundStyle(AtelierTheme.red).textSelection(.enabled) }
             HStack {
                 Spacer()
                 Button("Annuler") { focused = false; onClose() }.buttonStyle(.atelierSecondary).disabled(submitting)
@@ -140,12 +140,12 @@ struct MessageVersionPicker: View {
                 Button { workspace.chat.select(versions.threads[versions.index - 1], workspace: workspace) } label: {
                     Image(systemName: "chevron.left").frame(width: 44, height: 44)
                 }.disabled(versions.index == 0).accessibilityLabel("Version précédente du message")
-                Text("\(versions.index + 1) / \(versions.threads.count)").font(.caption.monospacedDigit())
+                Text("\(versions.index + 1) sur \(versions.threads.count)").font(.footnote.monospacedDigit())
                     .accessibilityLabel("Version \(versions.index + 1) sur \(versions.threads.count)")
                 Button { workspace.chat.select(versions.threads[versions.index + 1], workspace: workspace) } label: {
                     Image(systemName: "chevron.right").frame(width: 44, height: 44)
                 }.disabled(versions.index + 1 == versions.threads.count).accessibilityLabel("Version suivante du message")
-            }.buttonStyle(.plain).foregroundStyle(.secondary)
+            }.buttonStyle(.plain).foregroundStyle(AtelierTheme.secondaryText)
                 .disabled(workspace.chat.running || workspace.chat.sending)
         }
     }

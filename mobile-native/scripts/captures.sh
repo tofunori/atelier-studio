@@ -4,7 +4,7 @@
 set -euo pipefail
 UDID="$1"; APP="$2"; OUT="$3"; shift 3
 SCENES=("$@")
-[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep chat chat-request chat-running files articles calculations settings appearance)
+[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep chat chat-request chat-running chat-writing chat-asleep chat-attach chat-settings chat-panel new-chat new-chat-place files articles calculations settings appearance)
 ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
 mkdir -p "$OUT"
 xcrun simctl boot "$UDID" 2>/dev/null || true
