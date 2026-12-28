@@ -1,132 +1,99 @@
-// Carte passage dans le chat (plan Preuves, tâche 5 + 6) — un lien
-// #atelier-zotero-passage OU #atelier-gbrain-passage SEUL dans son
-// paragraphe (cf. lonePassageRef, md.tsx) se rend ici : source en tête,
-// extrait sélectionnable, épinglable via WS (pinPassage/unpinPassage,
-// contrat tâche 2). Deux sources, même carte : Zotero ouvre le PDF à la
-// page citée ; gbrain ouvre le SourceReader défilé/surligné sur la citation.
-import { useMemo, useSyncExternalStore, useState } from "react";
+// Un passage cité dans le chat : un lien de passage SEUL dans son paragraphe
+// (lonePassageRef, md.tsx). Toute la carte mène au passage, dans le PDF pour
+// Zotero, dans les Connaissances pour gbrain et Ragdoc ; son texte se
+// sélectionne, ses références s'ouvrent, et elle s'épingle aux preuves
+// (pinPassage/unpinPassage).
+import { useMemo, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { ArrowRightIcon, PinIcon } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import { normalizeMathDelimiters } from "../../lib/markdown";
-import { t } from "../../lib/i18n";
-import { wsSend } from "../../lib/wsBus";
 import { evidencePinsSnapshot, isPinned, subscribeEvidencePins } from "../../lib/evidencePins";
-import { useMdPlugins, MarkdownTable } from "./mdPlugins";
-import { IconButton, RowButton, Tooltip } from "../ui";
-import { gbrainCiteLabel, humanizeGbrainSlug, openGbrainPassage, openRagdocPassage, openZoteroPassage, citeLabel, type PassageRef } from "./passages";
+import { t } from "../../lib/i18n";
+import { normalizeMathDelimiters } from "../../lib/markdown";
+import { useIsShown } from "../../lib/shownPassage";
+import { wsSend } from "../../lib/wsBus";
+import { CopyButton, IconButton, RowButton, Tooltip } from "../ui";
+import { cx } from "../ui/internal";
+import { ArticleCite } from "./ArticleCite";
+import rehypeCitations from "./citations";
+import { MarkdownTable, useMdPlugins } from "./mdPlugins";
+import { citeLabel, gbrainCiteLabel, humanizeGbrainSlug, openGbrainPassage, openRagdocPassage, openZoteroPassage, type PassageRef } from "./passages";
+import "./PassageCard.css";
 
-import { ExternalLinkIcon, FileTextIcon, LucidePin } from "lucide-react";
-function DocIcon({ size = 15 }: { size?: number }) {
-  return (
-    <FileTextIcon size={size} />
-  );
+const LONG = 420;
+// Un lien de l'agent reste mort dans un extrait : ni carte dans la carte, ni
+// fichier à ouvrir. Un article de la bibliothèque, lui, s'ouvre.
+const QUOTE_COMPONENTS = { a: ({ children }: any) => <span>{children}</span>, table: MarkdownTable, "article-cite": ArticleCite };
+
+function openPassage(ref: PassageRef) {
+  if (ref.kind === "ragdoc") openRagdocPassage(ref);
+  else if (ref.kind === "gbrain") openGbrainPassage(ref);
+  else openZoteroPassage(ref);
 }
 
-function PinIcon({ size = 12 }: { size?: number }) {
-  return (
-    <LucidePin size={size} />
-  );
-}
-
-function OpenIcon({ size = 14 }: { size?: number }) {
-  return (
-    <ExternalLinkIcon size={size} />
-  );
-}
+const READ = { zotero: "passage.read", gbrain: "passage.open-gbrain", ragdoc: "passage.open-ragdoc" } as const;
 
 export function PassageCard({ refData }: { refData: PassageRef }) {
   const [open, setOpen] = useState(false);
   const plugins = useMdPlugins();
+  const rehype = useMemo(() => [rehypeCitations, ...plugins.rehype], [plugins.rehype]);
   const quote = useMemo(() => normalizeMathDelimiters(refData.quote), [refData.quote]);
-  const hasQuote = Boolean(refData.quote.trim());
-  const isLong = refData.quote.length > 420;
+  const isLong = refData.quote.length > LONG;
   const store = useSyncExternalStore(subscribeEvidencePins, evidencePinsSnapshot);
-  const isGbrain = refData.kind !== "zotero";
-  // Deux libellés : le COURT tient dans la ligne méta (« Stroeve 2006 »), le
-  // long reste au survol — la carte cite, elle ne catalogue pas.
-  const label = isGbrain ? gbrainCiteLabel(refData.slug) : citeLabel(refData.pdfFile);
-  const fullLabel = isGbrain ? humanizeGbrainSlug(refData.slug) : refData.pdfFile;
-  const pin = isGbrain
-    ? isPinned({ source:refData.kind, gbrainSlug: refData.slug, quote: refData.quote })
-    : isPinned({ pdfKey: refData.pdfKey, page: refData.page ?? undefined, quote: refData.quote });
+  const zotero = refData.kind === "zotero" ? refData : null;
+  const shown = useIsShown(zotero);
+  const page = refData.kind === "gbrain" ? null : refData.page;
+  // Le nom court au pied (« Stroeve 2006 »), le long au survol.
+  const label = refData.kind === "zotero" ? citeLabel(refData.pdfFile) : gbrainCiteLabel(refData.slug);
+  const fullLabel = refData.kind === "zotero" ? refData.pdfFile : humanizeGbrainSlug(refData.slug);
+  const pin = refData.kind === "zotero"
+    ? isPinned({ pdfKey: refData.pdfKey, page: refData.page ?? undefined, quote: refData.quote })
+    : isPinned({ source: refData.kind, gbrainSlug: refData.slug, quote: refData.quote });
 
   const togglePin = () => {
     const { projectRoot } = store;
     if (!projectRoot) return;
-    if (pin) {
-      wsSend({ type: "unpinPassage", projectRoot, pinId: pin.id });
-    } else if (isGbrain) {
-      wsSend({
-        type: "pinPassage",
-        projectRoot,
-        pin: {
-          source: refData.kind,
-          ...(refData.kind === "ragdoc" ? {page:refData.page ?? 0} : {}),
-          quote: refData.quote,
-          gbrainSlug: refData.slug,
-          citeLabel: label,
-        },
-      });
-    } else {
-      wsSend({
-        type: "pinPassage",
-        projectRoot,
-        pin: {
-          quote: refData.quote,
-          zoteroKey: refData.key,
-          pdfKey: refData.pdfKey,
-          pdfFile: refData.pdfFile,
-          page: refData.page,
-          citeLabel: label,
-        },
-      });
-    }
+    if (pin) return void wsSend({ type: "unpinPassage", projectRoot, pinId: pin.id });
+    const source = refData.kind === "zotero"
+      ? { zoteroKey: refData.key, pdfKey: refData.pdfKey, pdfFile: refData.pdfFile, page: refData.page }
+      : { source: refData.kind, gbrainSlug: refData.slug, ...(refData.kind === "ragdoc" ? { page: refData.page ?? 0 } : {}) };
+    wsSend({ type: "pinPassage", projectRoot, pin: { ...source, quote: refData.quote, citeLabel: label } });
   };
 
-  const openPassage = () => (refData.kind === "ragdoc" ? openRagdocPassage(refData) : refData.kind === "gbrain" ? openGbrainPassage(refData) : openZoteroPassage(refData));
-  const openLabel = isGbrain ? t("passage.open-gbrain") : t("passage.open-pdf", { page: refData.page });
+  // Un lien ou un bouton de la carte fait son propre travail, et relâcher une
+  // sélection n'est pas un clic.
+  const onCard = (event: MouseEvent) => {
+    if ((event.target as Element).closest("a, button") || getSelection()?.isCollapsed === false) return;
+    openPassage(refData);
+  };
+  const pinLabel = t(pin ? "passage.unpin" : "passage.pin");
+  const source = page ? `${label}, p. ${page}` : label;
 
-  // Maquette A « Filet » (2026-10-09) : la phrase d'abord, sous un filet ;
-  // l'identité dessous, sur une ligne ; ouvrir/épingler en icônes, visibles au
-  // survol, au focus ou quand le passage est épinglé. Le titre reste cliquable.
   return (
-    <div className={`passage-card${open ? " open" : ""}${pin ? " has-pin" : ""}`}>
-      {hasQuote ? (
-        <div className={`passage-card-quote${isLong && !open ? " is-clamped" : ""}`}>
-          {/* Isolated prose renderer: a quoted link must not become a nested
-              PassageCard or an executable file/source action. */}
-          <ReactMarkdown remarkPlugins={plugins.remark} rehypePlugins={plugins.rehype}
-            components={{ a: ({ children }) => <span>{children}</span>, table: MarkdownTable }}>
+    <div className={cx("passage-card", open && "open", shown && "is-shown")} onClick={onCard}>
+      {refData.quote.trim() ? (
+        <div className={cx("passage-card-quote", isLong && !open && "is-clamped")}>
+          <ReactMarkdown remarkPlugins={plugins.remark} rehypePlugins={rehype} components={QUOTE_COMPONENTS}>
             {quote}
           </ReactMarkdown>
         </div>
       ) : (
         <p className="passage-card-quote is-absent">{t("passage.no-excerpt")}</p>
       )}
-      <div className="passage-card-meta">
-        <RowButton className="passage-card-source" onClick={openPassage} title={fullLabel}>
-          <DocIcon size={14} />
+      <div className="passage-card-foot">
+        <RowButton className="passage-card-source" onClick={() => openPassage(refData)}>
           <span className="evidence-meta-src" title={fullLabel}>{label}</span>
+          {page ? <span className="evidence-meta-page">p. {page}</span> : null}
+          <span className="passage-card-go"><span>{t(shown ? "passage.shown" : READ[refData.kind])}</span><ArrowRightIcon size={14} /></span>
         </RowButton>
-        {refData.kind !== "gbrain" && refData.page ? <span className="evidence-meta-page">p. {refData.page}</span> : null}
         {isLong && (
-          <RowButton className="passage-card-collapse" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? t("passage.collapse") : t("passage.expand")}
+          <RowButton className="passage-card-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {t(open ? "passage.collapse" : "passage.expand")}
           </RowButton>
         )}
         <span className="passage-card-tools">
-          <Tooltip label={openLabel}>
-            <IconButton size="s" className="passage-card-open" label={t("passage.open-source")} onClick={openPassage}>
-              <OpenIcon />
-            </IconButton>
-          </Tooltip>
-          <Tooltip label={pin ? t("passage.unpin") : t("passage.pin")}>
-            <IconButton
-              size="s"
-              className={pin ? "passage-card-pin is-pinned" : "passage-card-pin"}
-              label={pin ? t("passage.unpin") : t("passage.pin")}
-              aria-pressed={Boolean(pin)}
-              onClick={togglePin}
-            >
+          <CopyButton text={t("passage.quoted", { quote: refData.quote, source })} label={t("passage.copy")} />
+          <Tooltip label={pinLabel}>
+            <IconButton size="s" className={cx("passage-card-pin", pin && "is-pinned")} label={pinLabel} aria-pressed={Boolean(pin)} onClick={togglePin}>
               <PinIcon size={14} />
             </IconButton>
           </Tooltip>
