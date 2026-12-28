@@ -51,6 +51,8 @@ pub mod widgets;
 pub mod ws_router;
 mod ws_dispatch;
 mod ws_connection;
+mod zotero_extension;
+mod zotero_file;
 mod zotero_pdfs;
 pub mod zotero_watch;
 

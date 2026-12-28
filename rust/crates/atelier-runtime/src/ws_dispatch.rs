@@ -153,9 +153,9 @@ pub(crate) fn lane(request: &Value) -> Option<String> {
     if kind == "github" {
         return Some("github".into());
     }
-    // Attend parfois que Zotero réponde : rien d'autre ne l'attend.
-    if kind == "zoteroPdfs" {
-        return Some("zoteroPdfs".into());
+    // Attendent parfois que Zotero réponde : rien d'autre ne les attend.
+    if matches!(kind, "zoteroPdfs" | "zoteroFile") {
+        return Some(kind.into());
     }
     let id = match kind {
         "upsertThread" => request.pointer("/thread/id").or_else(|| request.get("id")),
@@ -749,6 +749,7 @@ mod tests {
             "zoteroMark",
             "zoteroFollow",
             "zoteroPdfs",
+            "zoteroFile",
             "zoteroAddPdf",
             "exportThread",
             "savePlan",

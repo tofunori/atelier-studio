@@ -137,6 +137,8 @@ struct Inner {
     notebooks: Arc<atelier_notebook::NotebookManager>,
     /// Recherche des PDF qui manquent, faite par Zotero.
     pdfs: crate::zotero_pdfs::Pdfs,
+    /// Notre extension dans Zotero, qui y écrit pour nous.
+    zotero: crate::zotero_extension::Extension,
 }
 
 impl AppState {
@@ -256,6 +258,7 @@ impl AppState {
                 kernels,
                 notebooks,
                 pdfs: Default::default(),
+                zotero: Default::default(),
             }),
         };
 
@@ -441,6 +444,10 @@ impl AppState {
 
     pub(crate) fn pdfs(&self) -> &crate::zotero_pdfs::Pdfs {
         &self.inner.pdfs
+    }
+
+    pub(crate) fn zotero(&self) -> &crate::zotero_extension::Extension {
+        &self.inner.zotero
     }
 
     pub fn app_dir(&self) -> &std::path::Path {
