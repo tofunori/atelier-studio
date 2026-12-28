@@ -74,8 +74,8 @@ final class FigureCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
         let twice = UITapGestureRecognizer(target: self, action: #selector(zoomHere)); twice.numberOfTapsRequired = 2
         let once = UITapGestureRecognizer(target: self, action: #selector(touched)); once.require(toFail: twice)
-        drawing.addTarget(self, action: #selector(draw)); drawing.maximumNumberOfTouches = 1; drawing.delegate = self
-        pressing.addTarget(self, action: #selector(draw)); pressing.minimumPressDuration = 0.3; pressing.delegate = self
+        drawing.addTarget(self, action: #selector(trace(_:))); drawing.maximumNumberOfTouches = 1; drawing.delegate = self
+        pressing.addTarget(self, action: #selector(trace(_:))); pressing.minimumPressDuration = 0.3; pressing.delegate = self
         scroll.panGestureRecognizer.require(toFail: drawing)
         for gesture in [twice, once, drawing, pressing] { addGestureRecognizer(gesture) }
 
@@ -197,7 +197,7 @@ final class FigureCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         gesture === drawing && other is UIPanGestureRecognizer && !(other is UIScreenEdgePanGestureRecognizer) && other.view.map { !$0.isDescendant(of: self) } == true
     }
 
-    @objc private func draw(_ gesture: UIGestureRecognizer) {
+    @objc private func trace(_ gesture: UIGestureRecognizer) {
         guard let grip else { return }
         let point = gesture.location(in: self), stage = stage
         switch gesture.state {
