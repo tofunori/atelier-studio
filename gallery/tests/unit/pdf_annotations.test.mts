@@ -22,6 +22,8 @@ const saveCode = html.slice(html.indexOf('function canonAnnot('), html.indexOf('
 const noteHelpers = html.slice(html.indexOf('function noteField('), html.indexOf('/** « p. 3 »'));
 /** L'historique de ⌘Z, essayé à part (pdf_undo.test.mts). */
 const noHistory = {HISTORY: {record: () => null, seen() {}}, offerUndo() {}};
+/** Lire une réponse, sans la tâche neuve : elle s'essaie à part (pdf_runtime.test.mts). */
+const pdfLife = {json: (answer: Response) => answer.json()};
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {}) {
@@ -95,7 +97,7 @@ test('clicking away saves the note without sending it; Shift+Enter is available 
 test('annotation writes are serialized snapshots, HTTP errors are not success', async () => {
   const calls=[];let release;const statuses: string[]=[];
   const context=vm.createContext({...noHistory,
-    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',readSignal:new AbortController().signal,
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',readSignal:new AbortController().signal,pdfLife,
     KNOWN_IDS:new Set(['seen']),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,retries:0,STORE_CANON:new Map(),ANNOTS_SAVE_FAILED_MSG:'Annotation non enregistrée',ANNOTS_SAVED_AGAIN_MSG:'Annotations enregistrées.',
     annotStatus(text){statuses.push(text);},clearAnnotStatus(){},scheduleAnnotRetry(){context.retries++;},
@@ -124,7 +126,7 @@ test('annotation writes are serialized snapshots, HTTP errors are not success', 
 test('only an unreachable server lets the watcher retry a failed save at once', async () => {
   let mode='down';
   const context=vm.createContext({...noHistory,
-    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',readSignal:new AbortController().signal,
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',readSignal:new AbortController().signal,pdfLife,
     KNOWN_IDS:new Set(),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',STORE_CANON:new Map(),
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},
@@ -334,7 +336,7 @@ test('une veille en attente ne relit rien après une nouvelle sauvegarde ou une 
     const reader = new AbortController();
     let reads = 0;
     const context = vm.createContext({
-      ANNOT_SAVE: Promise.resolve(true), SAVE_SEQ: 0, rel: 'lecture.pdf', readSignal: reader.signal,
+      ANNOT_SAVE: Promise.resolve(true), SAVE_SEQ: 0, rel: 'lecture.pdf', readSignal: reader.signal, pdfLife,
       fetch: async (_url: string, init: RequestInit) => {
         reads++;
         assert.equal(init.signal, reader.signal);
@@ -363,7 +365,7 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   let disk=[{id:'a',page:1,note:'ancienne'},{id:'c',page:1,note:'retirée ailleurs'}];
   let refuse=1;const sent: string[][]=[];
   const context=vm.createContext({...noHistory,
-    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),readSignal:new AbortController().signal,
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),readSignal:new AbortController().signal,pdfLife,
     ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},annPane:{refresh(){}},
     fetch:async (_url: string,init?: {method?: string; body: string})=>{
@@ -407,7 +409,7 @@ test('chaque changement venu d’ailleurs arrive, pas seulement le premier ; un 
   const mark=(x: number,more={})=>({id:'a',page:1,kind:'hl',rects:[[x,0.025283535378731153,0.2,0.010508247870861985]],...more});
   let disk: unknown[]=[mark(0.09523817523300117)];const seen: boolean[]=[];
   const context=vm.createContext({HISTORY:{seen(list: unknown[],mine:(a: unknown)=>boolean){seen.push(list.some(mine));}},
-    ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,KNOWN_IDS:new Set(['a']),STORE_CANON:new Map(),readSignal:new AbortController().signal,
+    ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,KNOWN_IDS:new Set(['a']),STORE_CANON:new Map(),readSignal:new AbortController().signal,pdfLife,
     fetch:async ()=>({ok:true,json:async()=>({annots:disk})})});
   vm.runInContext(code,context);
   context.PDF_ANNOTS=JSON.parse(JSON.stringify(disk));
@@ -966,7 +968,7 @@ function pane(annots: Record<string, unknown>[], codebook: Record<string, unknow
     codeIds: (a, key) => Array.isArray(a[key]) ? a[key] : [],
     // le cadre et son menu, tels quels ; la page, sans ses feuilles
     pdfScroller: () => win.document.documentElement, readingPlace: () => null, pdfPageOf: () => null, ACTIVE_ANNOT: null, setActiveAnnot: () => {}, showAnnot: async () => {},
-    pdfRenderScheduler: null, pdfAnnotationParams: () => ({}), isRenderCancel: () => false, readSignal: new win.AbortController().signal,
+    pdfRenderScheduler: null, pdfAnnotationParams: () => ({}), isRenderCancel: () => false, readSignal: new win.AbortController().signal, pdfLife,
     __passageParams: new URLSearchParams(''), fetch: async () => ({ok: true, json: async () => ({annots: library})}),
   });
   win.requestAnimationFrame = (fn) => win.setTimeout(fn, 0);

@@ -154,7 +154,7 @@ async function currentMtime(){
   try{
     const r = await fetch("/statfile?path=" + encodeURIComponent(rel), {signal: readSignal});
     if(!r.ok) return null;
-    const j = await r.json();
+    const j = await pdfLife.json(r);
     return typeof j.mtime === "number" ? j.mtime : null;
   }catch(e){ return null; }
 }
@@ -170,7 +170,7 @@ async function findTexSource(){
   try{
     const r = await fetch("/statfile?path=" + encodeURIComponent(sibling), {signal: readSignal});
     if(!r.ok) return null;
-    const j = await r.json();
+    const j = await pdfLife.json(r);
     return typeof j.mtime === "number" ? sibling : null;
   }catch(e){ return null; }
 }
@@ -287,7 +287,7 @@ function createReadingMode(){
   async function load(g: number){
     if (doc) return doc;
     if (!loading) loading = fetch("/reflow?path=" + encodeURIComponent(rel), {signal: readSignal}).then(async r => {
-      const j = await r.json().catch(() => ({}));
+      const j = await pdfLife.json(r).catch(() => ({}));
       if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
       return j;
     });
@@ -1261,7 +1261,7 @@ const followInside = (function(){
   const card = window.AtelierPdfRefs.createCard({
     app: window.self !== window.top,
     find: ({text, doi}) => fetch("/zotero-reference", {method: "POST", signal: readSignal, headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: text.slice(0, 1200), doi: doi.slice(0, 300)})})
-      .then(answer => answer.ok ? answer.json() : null).then(answer => answer?.item ?? null),
+      .then(answer => answer.ok ? pdfLife.json(answer) : null).then(answer => answer?.item ?? null),
     act: (action, ref) => { __atelierPost({type: "atelier-zotero-item", action, ref}); },
     visit: openPdfAddress,
     jump: target => { void jumpTo(target); },
@@ -1297,7 +1297,7 @@ function askReadingPlace(): Promise<unknown> {
   if (!inZotero || params.some(name => __passageParams.get(name))) return Promise.resolve(null);
   // la reprise de session, plus fraîche, garde la main
   try { if (parseFloat(sessionStorage.getItem("pdfv_scroll_" + location.search)) > 0) return Promise.resolve(null); } catch(_) {}
-  const answer = fetch("/pdf-position?file=" + encodeURIComponent(rel), {signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
+  const answer = fetch("/pdf-position?file=" + encodeURIComponent(rel), {signal: readSignal}).then(r => r.ok ? pdfLife.json(r) : null).catch(() => null);
   return Promise.race([answer, new Promise(done => setTimeout(() => setTimeout(() => done(null), 0), 300))]);
 }
 /** Un article simplement lu (défilement et zoom) peut être déchargé. Tout
@@ -1846,7 +1846,7 @@ btn.onclick = async () => {
       headers:{"Content-Type":"application/json"},
       body: JSON.stringify({rel, page: selPage, text, embed: __EMB})});
     if(!r.ok) throw new Error("HTTP " + r.status);
-    const j = await r.json();
+    const j = await pdfLife.json(r);
     if(j.error) throw new Error(j.error);
     if(__EMB) {
       if(!j.message) throw new Error("réponse vide");
@@ -2085,7 +2085,7 @@ const annPane = (function(){
   const library = window.AtelierPdfPaneList.createLibrary(async signal => {
     const response = await fetch("/pdfannot-all", {signal});
     if (!response.ok) throw new Error("HTTP " + response.status);
-    const {annots} = await response.json();
+    const {annots} = await pdfLife.json(response);
     if (!annots || typeof annots !== "object" || Array.isArray(annots)) throw new Error("Bibliothèque illisible");
     return annots as Record<string, typeof PDF_ANNOTS>;
   }, () => { scopeMenu?.redraw(); refresh(); });
@@ -2110,7 +2110,7 @@ const annPane = (function(){
     const annot = String(a.id), inApp = window.self !== window.top;
     // dans l'app, chacun chez soi : un PDF du projet dans son onglet, un article dans la bibliothèque
     if (inApp && !finder.isShared(relX)) {
-      const {path}: {path?: string} = await fetch("/pdf/review?rel=" + encodeURIComponent(relX)).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+      const {path}: {path?: string} = await fetch("/pdf/review?rel=" + encodeURIComponent(relX)).then(r => r.ok ? pdfLife.json(r) : {}).catch(() => ({}));
       if (path) __atelierPost({type: "atelier-open-file", path, annot});
       else annotStatus("Document introuvable : " + relX.split("/").pop());
       return;
@@ -2395,7 +2395,7 @@ const annPane = (function(){
     try {
       const r = await fetch("/pdfannot?rel=" + encodeURIComponent(relX));
       if (!r.ok) throw new Error("HTTP " + r.status);
-      const fresh = (await r.json()).annots;
+      const fresh = (await pdfLife.json(r)).annots;
       if (!Array.isArray(fresh)) throw new Error("réponse sans annots");
       const target = fresh.find(x => String(x.id) === String(a.id));
       if (!target) {
@@ -2649,7 +2649,7 @@ const annPane = (function(){
     cvError = "";
     try {
       const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
-      const j = await r.json().catch(() => ({}));
+      const j = await pdfLife.json(r).catch(() => ({}));
       if (!r.ok || j.ok === false) throw new Error(j.error || "HTTP " + r.status);
       if (Array.isArray(j.codes)) CODEBOOK = j.codes;
       return j;
@@ -3312,7 +3312,7 @@ type Code = {id:string;name:string;parent:string|null;memo:string;depth:number;p
 let CODEBOOK: Code[] = [];
 /** Vrai si le livre a changé, `null` s'il n'a pas pu être lu. */
 function loadCodebook(): Promise<boolean | null>{
-  return fetch("/codebook", {signal: readSignal}).then(r => r.ok ? r.json() : null).then(j => {
+  return fetch("/codebook", {signal: readSignal}).then(r => r.ok ? pdfLife.json(r) : null).then(j => {
     if (readSignal.aborted || !j || !Array.isArray(j.codes)) return null;
     const changed = JSON.stringify(j.codes) !== JSON.stringify(CODEBOOK);
     CODEBOOK = j.codes;
@@ -3401,7 +3401,7 @@ async function loadZoteroAnnots(){
   zoteroAskedAt = Date.now();
   try {
     const answer = await fetch("/zotero-annots?file=" + encodeURIComponent(rel), {signal: readSignal});
-    const list = answer.ok ? (await answer.json()).annotations : null;
+    const list = answer.ok ? (await pdfLife.json(answer)).annotations : null;
     if (readSignal.aborted) return;
     if (Array.isArray(list)) ZOTERO_RAW = list;
   } catch(_) { /* serveur ou Zotero absent : on garde ce qu'on a */ }
@@ -3576,7 +3576,7 @@ function clearAnnotStatus(text: string){
 function annotRetryDelay(attempt: number){ return Math.min(2000 * 2 ** Math.min(attempt, 4), 30000); }
 function loadAnnots(attempt: number){
   if (readSignal.aborted) return;
-  fetch("/pdfannot?rel=" + encodeURIComponent(rel), {signal: readSignal}).then(r=>{ if(!r.ok) throw new Error("Chargement impossible"); return r.json(); })
+  fetch("/pdfannot?rel=" + encodeURIComponent(rel), {signal: readSignal}).then(r=>{ if(!r.ok) throw new Error("Chargement impossible"); return pdfLife.json(r); })
     .then(j => {
       if (readSignal.aborted) return;
       PDF_ANNOTS = j.annots || []; ANNOTS_LOADED = true;
@@ -3669,7 +3669,7 @@ async function syncAnnotsFromStore(): Promise<boolean | null>{
   try {
     const r = await fetch("/pdfannot?rel=" + encodeURIComponent(rel), {signal: readSignal});
     if (!r.ok) return null;
-    server = (await r.json()).annots;
+    server = (await pdfLife.json(r)).annots;
   } catch(e) { return null; }
   // une sauvegarde partie pendant la lecture la rend périmée : le tick suivant relira
   if (readSignal.aborted || seq !== SAVE_SEQ || !Array.isArray(server)) return null;
@@ -3679,7 +3679,7 @@ async function annotStoreStamp(){
   try {
     const r = await fetch("/pdfannot-stamp?rel=" + encodeURIComponent(rel), {signal: readSignal});
     if (!r.ok) return null;
-    const j = await r.json();
+    const j = await pdfLife.json(r);
     // `codebook` : date du livre de codes, veillée avec celle du store
     return typeof j.stamp === "number" ? {store: j.stamp, codebook: typeof j.codebook === "number" ? j.codebook : 0} : null;
   } catch(e) { return null; }
@@ -3762,7 +3762,7 @@ function saveAnnots(undoable = true){
         throw error;
       }
       if(!response.ok) throw new Error("HTTP " + response.status);
-      const result = await response.json();
+      const result = await pdfLife.json(response);
       if(result.error) throw new Error(result.error);
       ANNOT_WRITER.saved(sequence);
       if(readSignal.aborted) return true;
@@ -4977,7 +4977,7 @@ async function sendAnnot(a, onFail, relOverride: string, fromEditor?: boolean){
   try {
     const response = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
     if(!response.ok) throw new Error("HTTP " + response.status);
-    const result = await response.json();
+    const result = await pdfLife.json(response);
     if(!result.message || result.error || window.self === window.top) throw new Error(result.error || "réponse vide");
     await attachPdfChatPayload({type:"atelier-add-to-chat", text:result.message,
       ...(a.kind === "comment" ? {pdfAnnotation: {rel:r, id:String(a.id)}} : {})});
@@ -5087,7 +5087,7 @@ async function saveCodes(a){
 async function createCode(name: string){
   const r = await fetch("/codebook", {method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({op:"create", name})});
-  const j = await r.json().catch(() => ({}));
+  const j = await pdfLife.json(r).catch(() => ({}));
   if (!r.ok || !j.ok) throw new Error(j.error || "HTTP " + r.status);
   if (Array.isArray(j.codes)) CODEBOOK = j.codes;
   return String(j.code.id);
@@ -5747,7 +5747,7 @@ if (window.self !== window.top) {
     const detach = core.onTabActivated(window, () => { if (liveRootKnown) livePdf.repost(); });
     readSignal.addEventListener("abort", () => { detach(); livePdf.dispose(); }, {once: true});
     const settle = (root: unknown) => { liveRoot = typeof root === "string" ? root : null; liveRootKnown = true; livePdf.schedule(); };
-    fetch("/ping", {signal: readSignal}).then(r => r.ok ? r.json() : null).then(j => settle(j && j.project), () => settle(null));
+    fetch("/ping", {signal: readSignal}).then(r => r.ok ? pdfLife.json(r) : null).then(j => settle(j && j.project), () => settle(null));
   }
   let pageRaf = 0;
   function updatePageNav(){
@@ -5920,7 +5920,7 @@ if (window.self !== window.top) {
       const r = await fetch("/compile", {method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({path: texPath})});
-      const j = await r.json();
+      const j = await pdfLife.json(r);
       if(j.ok){
         if(typeof __reloadPdf === "function") await __reloadPdf();
         etat("done", "Compil\u00e9 en " + ((Date.now() - t0) / 1000).toFixed(1).replace(".", ",") + " s");
@@ -6016,7 +6016,7 @@ if (window.self !== window.top) {
         fetch("/synctex", {method: "POST", signal: readSignal, headers: {"Content-Type": "application/json"},
           body: JSON.stringify({dir: "edit", tex: texPath, pdf: texPdf, page, x, y})}),
         window.__pdfTextSearch?.pageText?.(page).catch(() => null)]);
-      const j = await res.json();
+      const j = await pdfLife.json(res);
       if (readSignal.aborted) return;
       if(j.line){
         // L'éditeur a le texte d'aujourd'hui : lui seul sait où ce mot est rendu.
@@ -6057,7 +6057,7 @@ if (window.self !== window.top) {
   let marks = new Map<number, any[]>();
   let computing: Promise<void> | null = null, again = false;
   const escHtml = (value: string) => String(value).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"})[c]);
-  const json = (url: string, init?: RequestInit) => fetch(url, {...init, signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
+  const json = (url: string, init?: RequestInit) => fetch(url, {...init, signal: readSignal}).then(r => r.ok ? pdfLife.json(r) : null).catch(() => null);
   const synctex = (body) => json("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({tex: texPath, pdf: texPdf, ...body})});
   // Zéro signifie que le fichier n'existe pas encore. Une lecture en échec
@@ -6317,7 +6317,7 @@ if (window.self !== window.top) {
 (function(){
   if (!rel || rel.startsWith("zotero/") || __passageParams.get("tex") || __passageParams.get("texpdf")) return;
   type Info = {author?: string; corrected?: boolean; copy?: string | null; copyPath?: string; path?: string; library?: boolean};
-  const info: Promise<Info | null> = fetch("/pdf/review?rel=" + encodeURIComponent(rel), {signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
+  const info: Promise<Info | null> = fetch("/pdf/review?rel=" + encodeURIComponent(rel), {signal: readSignal}).then(r => r.ok ? pdfLife.json(r) : null).catch(() => null);
   let me = "", corrected = false, copyRel: string | null = null, copyPath = "", said = "", writing = false;
   const pane = document.getElementById("annPane"), list = pane?.querySelector<HTMLElement>(".list");
   const svg = (d: string) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + "</svg>";
@@ -6475,7 +6475,7 @@ if (window.self !== window.top) {
     writing = true; paintFoot();
     try {
       const r = await fetch("/pdf/corrected", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({rel})});
-      const j = await r.json().catch(() => null);
+      const j = await pdfLife.json(r).catch(() => null);
       if (!r.ok || !j?.ok) throw new Error(j?.error || "Copie corrigée impossible");
       copyRel = j.rel; copyPath = j.path || copyPath; said = j.name + " écrite";
     } catch (error) { notify((error as Error).message, "error"); }
@@ -6557,7 +6557,7 @@ if (window.self !== window.top) {
   window.__pdfEmbedded = async (pdf) => {
     const j = await info;
     if (pdf !== __readingPdf || !j || j.library || j.corrected) return;
-    const stored = await fetch("/pdfannot?rel=" + encodeURIComponent(seenKey), {signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
+    const stored = await fetch("/pdfannot?rel=" + encodeURIComponent(seenKey), {signal: readSignal}).then(r => r.ok ? pdfLife.json(r) : null).catch(() => null);
     if (pdf !== __readingPdf) return;
     const seen = new Set<string>((stored?.annots || []).map(x => String(x.id)));
     const fresh = [];

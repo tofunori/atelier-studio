@@ -28,7 +28,7 @@ function reader(t: test.TestContext, initial: string | null = "initial") {
   Object.assign(win, {
     __passageParams: new URLSearchParams("tex=main.tex&texpdf=main.pdf"),
     readSignal: lifetime.signal,
-    pdfLife: {channel: () => channel, watch(fn: typeof check, ms: number) { if (ms === 2500) check = fn; }},
+    pdfLife: {channel: () => channel, json: (answer: Response) => answer.json(), watch(fn: typeof check, ms: number) { if (ms === 2500) check = fn; }},
     ANNOTS_LOADED: true, PDF_ANNOTS: [], annPane: {refresh() {}},
     AtelierAnnotationUI: {
       ...win.AtelierAnnotationUI,

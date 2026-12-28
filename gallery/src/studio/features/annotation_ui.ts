@@ -94,17 +94,19 @@ export function createNoteEditor(host: HTMLElement, options: {
   load(options.value || "", options.kept ?? Boolean(options.value));
   // Largeur fixe (Thierry 2026-10-19) : un texte long passe à la ligne et
   // la bulle grandit en hauteur, jamais en largeur.
+  let lastWidth = 0;
   const sizeHeight = () => {
+    lastWidth = input.clientWidth;
     input.style.height="28px";
     const maxHeight = parseFloat(host.ownerDocument.defaultView?.getComputedStyle(input).maxHeight || "") || 248;
     input.style.height=Math.min(maxHeight,input.scrollHeight)+"px";
   };
   const fit = () => {sizeHeight();keepInView();};
-  // Fenêtre ou panneau redimensionné : la hauteur suit la nouvelle largeur.
-  let lastWidth = 0;
+  // Fenêtre ou panneau redimensionné : la hauteur suit la nouvelle largeur. Déjà
+  // à la bonne hauteur, on n'y touche pas : la fiche dirait la sienne en retard.
   const view = host.ownerDocument.defaultView;
   if(view?.ResizeObserver) new view.ResizeObserver(() => {
-    if(input.clientWidth && input.clientWidth!==lastWidth){lastWidth=input.clientWidth;sizeHeight();}
+    if(input.clientWidth && input.clientWidth!==lastWidth) sizeHeight();
   }).observe(input);
   // La bulle grandit vers la droite et vers le bas depuis la position choisie
   // par l'hôte : un décalage la ramène dans la fenêtre sans toucher left/top.

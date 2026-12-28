@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import type {ChildProcess} from 'node:child_process';
+import {nameLateSizes, replyMidLayout} from './late_sizes.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 const GALLERY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -42,6 +43,7 @@ const stored = () => {
 };
 
 async function openPdf(page: Page) {
+  await nameLateSizes(page);
   const host = await serveHostPage(page, port, `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style>
     <iframe src="/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}#atelier_nonce=test-nonce"></iframe>`);
   await page.goto(host);
@@ -130,6 +132,32 @@ test('coder une sélection, voir sa bande, garder la proposition de Claude', asy
   await expect(reader.locator('.pg[data-page="1"] .pdfhl.pdfcode')).toHaveCount(
     await reader.locator(`.pg[data-page="1"] .pdfhl.pdfcode[data-aid="${passage.id}"]`).count());
   expect(stored().length).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+// WebKit traite parfois la réponse du serveur pendant que la page annonce ses
+// tailles : la fiche qui se ferme alors le dit en retard (« ResizeObserver
+// loop… »). L'essai rend chaque réponse à ce moment précis, dans les deux moteurs.
+test('une réponse du serveur ne change rien au milieu d’une mise en page : fiche, volet, mode lecture', async ({page}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const id = 'reponse-tardive';
+  writeFileSync(path.join(appDir, 'pdf_annots.json'), JSON.stringify({[REL]: [
+    {id, kind: 'comment', page: 1, text: 'passage', note: 'Avant', rects: [[0.2, 0.2, 0.3, 0.02]], ts: 1}]}));
+  const reader = await openPdf(page);
+  await replyMidLayout(reader);
+  const card = reader.locator('#annotPop'), note = card.locator('textarea');
+  for (const text of ['Une note', 'Une note plus longue, qui passe à la ligne dans la fiche et la fait grandir', 'Courte']) {
+    await reader.locator(`.pg .atelier-note-pin[data-aid="${id}"]`).click();
+    await note.fill(text);
+    await note.press('Escape');
+    await expect(card).toBeHidden();
+    await expect.poll(() => stored()[0]?.note).toBe(text);
+  }
+  await reader.locator('body').evaluate(() => { void window.__readingMode!.enter(); });
+  await expect(reader.locator('#readBody p').first()).toBeVisible();
+  // la taille en retard se nomme à l'image d'après
+  await reader.locator('body').evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done)))));
   expect(errors).toEqual([]);
 });
 
