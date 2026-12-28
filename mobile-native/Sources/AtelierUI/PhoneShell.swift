@@ -62,8 +62,8 @@ struct PhoneShell: View {
             DocumentScreen(workspace: workspace)
         case .compare: FigureCompareView(workspace: workspace, figure: workspace.figure)
         case .calculations:
-            NativeCalculationsView(workspace: workspace)
-                .navigationTitle("Calculs").navigationBarTitleDisplayMode(.inline)
+            CalculationsView(workspace: workspace)
+        case .calculation(let id): CalculationView(workspace: workspace, id: id)
         case .settings(let page): SettingsPageView(workspace: workspace, page: page) { workspace.open(.settings($0)) }
         case .figures(let folder): FigureGalleryView(workspace: workspace, folder: folder)
         case .documents: DocumentsView(workspace: workspace).navigationBarTitleDisplayMode(.inline)

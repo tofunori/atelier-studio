@@ -4,9 +4,9 @@
 set -euo pipefail
 UDID="$1"; APP="$2"; OUT="$3"; shift 3
 SCENES=("$@")
-[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep chat chat-request chat-running chat-writing chat-asleep chat-attach chat-settings chat-panel new-chat new-chat-place files gallery folder documents figure figure-zone figure-remarks figure-actions compare search attach-to-chat articles articles-marks article articles-search word word-review word-changes word-comment word-outline word-look word-rephrase tex tex-review tex-write tex-pdf tex-fault tex-versions tex-find tex-look tex-notes tex-note markdown table table-row notebook code-review pdf pdf-pen pdf-ink pdf-look pdf-text pdf-find pdf-notes pdf-article pdf-note pdf-select calculations settings appearance)
+[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep chat chat-request chat-running chat-writing chat-asleep chat-attach chat-settings chat-panel new-chat new-chat-place files gallery folder documents figure figure-zone figure-remarks figure-actions compare search attach-to-chat articles articles-marks article articles-search word word-review word-changes word-comment word-outline word-look word-rephrase tex tex-review tex-write tex-pdf tex-fault tex-versions tex-find tex-look tex-notes tex-note markdown table table-row notebook code-review pdf pdf-pen pdf-ink pdf-look pdf-text pdf-find pdf-notes pdf-article pdf-note pdf-select calculations calculation calculation-stopped settings appearance)
 # Le sombre se vérifie sur les écrans dont les couleurs diffèrent le plus.
-DARK=" home chat chat-request files figure word word-review tex tex-review table-row notebook pdf pdf-text pdf-note articles-marks calculations settings "
+DARK=" home chat chat-request files figure word word-review tex tex-review table-row notebook pdf pdf-text pdf-note articles-marks calculations calculation-stopped settings "
 ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
 mkdir -p "$OUT"
 xcrun simctl boot "$UDID" 2>/dev/null || true

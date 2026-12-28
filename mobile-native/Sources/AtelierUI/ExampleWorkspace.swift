@@ -58,12 +58,23 @@ import UIKit
         workspace.home.calculations.snapshot = decode(CalculationSnapshot.self, [
             "observedAt": now.timeIntervalSince1970, "errors": [[String: Any]](),
             "runs": [
-                ["id": "c1", "label": "Modèle hiérarchique", "host": "narval", "state": "running", "workDir": "/home/t/Chapitre1", "startedAt": now.timeIntervalSince1970 - 2520,
-                 "progress": ["current": 2800, "total": 4000, "unit": "tirages"], "logTail": ["tirage 2800 sur 4000, 0 divergence"]],
-                ["id": "c2", "label": "Mosaïque MODIS 2024", "host": "nas", "state": "completed", "workDir": "/volume2/Chapitre1", "startedAt": now.timeIntervalSince1970 - 9000, "endedAt": now.timeIntervalSince1970 - 5400]
+                run("c1", "Modèle hiérarchique, 11 régions", "narval", "running", from: 2520, now: now, ["progress": ["current": 2800, "total": 4000, "unit": "tirages"], "detail": ["cpus": 16],
+                    "logTail": ["10:02 tâche démarrée, 16 cœurs", "10:19 chaînes 1 et 2 terminées", "10:41 tirage 2800 sur 4000, 0 divergence"]]),
+                run("c2", "Tuiles MODIS de 2024", "nas", "running", from: 5200, now: now, ["progress": ["current": 1204, "total": 3510, "unit": "tuiles"]]),
+                run("c3", "Validation croisée", "narval", "queued", from: 60, now: now, ["detail": ["cpus": 32]]),
+                run("c4", "Masque de nuages, août", "narval", "failed", from: 8520, to: 1800, now: now, ["cause": "memory", "progress": ["current": 212, "total": 517, "unit": "tuiles"], "detail": ["cpus": 8],
+                    "command": "python masque.py --mois 2024-08", "logTail": ["09:08 tuile h10v03, 212 sur 517", "09:11 mémoire 31,8 Go sur 32", "09:12 slurmstepd: error: Detected 1 oom_kill event"]]),
+                run("c5", "Moyennes par région", "mac", "completed", from: 90_360, to: 90_000, now: now),
+                run("c6", "Correction topographique", "narval", "completed", from: 104_800, to: 97_000, now: now, ["detail": ["cpus": 4]])
             ]
         ])
         workspace.gallery.remoteItems = files(now: now)
+    }
+    private static func run(_ id: String, _ label: String, _ host: String, _ state: String, from start: Double, to end: Double? = nil, now: Date, _ more: [String: Any] = [:]) -> [String: Any] {
+        let clock = now.timeIntervalSince1970
+        var run: [String: Any] = ["id": id, "label": label, "host": host, "state": state, "workDir": "/home/t/Chapitre1", "startedAt": clock - start]
+        if let end { run["endedAt"] = clock - end }
+        return run.merging(more) { _, new in new }
     }
     static func decode<T: Decodable>(_ type: T.Type, _ value: Any) -> T? {
         guard let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
@@ -93,6 +104,8 @@ import UIKit
         case "articles", "articles-marks", "article": workspace.select(.articles)
         case "articles-search": workspace.select(.articles); workspace.open(.articles)
         case "calculations": workspace.open(.calculations)
+        case "calculation": workspace.open(.calculations); workspace.open(.calculation("c1"))
+        case "calculation-stopped": workspace.open(.calculations); workspace.open(.calculation("c4"))
         case "settings": workspace.open(.settings(.main))
         case "appearance": workspace.open(.settings(.appearance))
         case "new-chat", "new-chat-place":

@@ -464,7 +464,7 @@ import SwiftUI
                 guard current() else { return }
                 if case GalleryModel.GalleryError.server(401) = error {
                     live = false; connection = .associationRequired; finishForegroundResume()
-                    self.connectionError = "L’association a expiré. Reconnectez ce téléphone depuis les options d’Atelier. Votre brouillon est conservé."
+                    self.connectionError = "L’association a expiré. Associe de nouveau ce téléphone depuis les réglages. Ton brouillon est gardé."
                     return
                 }
                 self.connectionError = "Le Mac est momentanément injoignable. Reconnexion automatique…"
@@ -726,7 +726,7 @@ import SwiftUI
     @discardableResult func send(_ prompt: String, using gateway: GalleryModel, includingAttachments: Bool = false, explicitFiles: [GalleryArtifact] = [], requestID: String? = nil, permissionOverride: ChatPermissionMode? = nil, onWillTransmit: (() -> Void)? = nil) async -> Bool {
         guard !isPreview, let thread = selected, !sending, !running, (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !explicitFiles.isEmpty || (includingAttachments && (!attachments.isEmpty || quote != nil))) else { return false }
         let requestPermission = permissionOverride ?? effectivePermissionMode
-        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { error = "Ce mode d’autorisation n’est pas proposé par cet assistant. Choisissez un autre mode dans les options du chat."; return false }
+        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { error = "Ce mode d’autorisation n’est pas proposé par cet assistant. Choisis-en un autre dans les réglages du chat."; return false }
         sending = true; error = nil; defer { sending = false }
         let files = includingAttachments ? attachments : explicitFiles
         let sentQuote = includingAttachments ? quote : nil
@@ -859,6 +859,6 @@ import SwiftUI
         case notSent, approvalUnconfirmed
         var errorDescription: String? {
             if self == .approvalUnconfirmed { return "Le Mac n’a pas confirmé cette autorisation. La demande peut avoir expiré ou appartenir à un autre appareil." }
-            return "Le Mac n’a pas confirmé la transmission. Le texte est conservé ; vérifiez l’historique avant de réessayer." }
+            return "Le Mac n’a pas confirmé la transmission. Le texte est conservé ; regarde l’historique avant de réessayer." }
     }
 }

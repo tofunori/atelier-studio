@@ -21,7 +21,7 @@ struct PadShell: View {
                         FilesView(workspace: workspace).toolbar(.hidden, for: .navigationBar)
                     }
                     surface(.articles, visible: workspace.surface == .articles) { ArticlesView(workspace: workspace).toolbar(.hidden, for: .navigationBar) }
-                    surface(.calculations, visible: workspace.surface == .calculations) { NativeCalculationsView(workspace: workspace).navigationTitle("Calculs") }
+                    surface(.calculations, visible: workspace.surface == .calculations) { CalculationsView(workspace: workspace) }
                     surface(.document, visible: workspace.surface == .document) {
                         DocumentScreen(workspace: workspace)
                     }

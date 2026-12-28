@@ -75,7 +75,7 @@ struct ChatActivityPresentation {
     var category: (title: String, symbol: String) {
         if row.toolName == "__steered" || row.text == "__steered" { return ("Réorienté", "arrow.turn.up.right") }
         if row.toolName == "__session-restored" { return ("Conversation reprise", "arrow.counterclockwise") }
-        if row.kind == "interaction" { return (row.resolved ? "Confirmation traitée" : "Votre accord est nécessaire", "hand.raised") }
+        if row.kind == "interaction" { return (row.resolved ? "Confirmation traitée" : "Ton accord est demandé", "hand.raised") }
         if row.kind == "thinking" || row.toolName.hasPrefix("__thinking") { return ("Réflexion", "sparkle") }
         let name = (row.toolName.isEmpty ? row.text : row.toolName).lowercased()
         if name.contains("search") || name.contains("recherche") { return ("Recherche", "magnifyingglass") }

@@ -1154,7 +1154,7 @@ final class MacServicesTests: XCTestCase {
         // Six test alerts a minute: the seventh is explained, not a bare status.
         for _ in 0..<5 { _ = try await gallery.updateRemoteNotify(["test": true]) }
         do { _ = try await gallery.updateRemoteNotify(["test": true]); XCTFail("Rate limited") }
-        catch { XCTAssertTrue(GalleryModel.remoteNotifyMessage(error).contains("Réessayez dans une minute")) }
+        catch { XCTAssertTrue(GalleryModel.remoteNotifyMessage(error).contains("Réessaie dans une minute")) }
     }
 
     @MainActor func testOlderMacIsAskedToUpdateAtelier() async {

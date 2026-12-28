@@ -75,7 +75,7 @@ struct SidebarProjectsView: View {
                         Text("Nom").tag(true)
                     }
                 } footer: {
-                    Text(preferences.settings.recentOnly ? "Les cinq projets actifs des 30 derniers jours, plus vos projets épinglés. Les projets masqués restent accessibles dans la galerie et la recherche." : "Tous les projets non masqués, avec vos projets épinglés en premier. Les projets masqués restent accessibles dans la galerie et la recherche.")
+                    Text(preferences.settings.recentOnly ? "Les cinq projets actifs des 30 derniers jours, plus tes projets épinglés. Les projets masqués restent accessibles dans la galerie et la recherche." : "Tous les projets non masqués, avec tes projets épinglés en premier. Les projets masqués restent accessibles dans la galerie et la recherche.")
                 }
                 Section("Vos projets") {
                     ForEach(workspace.gallery.projects.filter { query.isEmpty || $0.name.localizedStandardContains(query) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { project in

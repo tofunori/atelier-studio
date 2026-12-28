@@ -111,9 +111,9 @@ private final class SpeechListener: NSObject, AVSpeechSynthesizerDelegate {
     static func received(thread: String, title: String, approval: Bool = false) {
         guard UserDefaults.standard.bool(forKey: "atelier.notifications"), UIApplication.shared.applicationState != .active else { return }
         let content = UNMutableNotificationContent()
-        content.title = approval ? "Votre accord est nécessaire" : "Le travail est terminé"
+        content.title = approval ? "Ton accord est demandé" : "Le travail est terminé"
         content.body = UserDefaults.standard.bool(forKey: "atelier.notificationPreview") ? title
-            : approval ? "Ouvrez Atelier pour répondre à la demande." : "Ouvrez Atelier pour consulter le résultat."
+            : approval ? "Ouvre Atelier pour répondre." : "Ouvre Atelier pour voir le résultat."
         content.userInfo = ["threadId":thread]
         Task { try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "atelier-\(thread)-\(approval)", content: content, trigger: nil)) }
     }
@@ -154,8 +154,8 @@ extension GalleryModel {
         if case GalleryError.server(let status) = error, [404, 405].contains(status) { return remoteNotifyOutdated }
         if error is DecodingError { return remoteNotifyOutdated }
         // 429: the Mac allows six test alerts a minute.
-        if case GalleryError.message(let text) = error, text == "trop de requêtes" { return "Trop de demandes d’affilée. Réessayez dans une minute." }
+        if case GalleryError.message(let text) = error, text == "trop de requêtes" { return "Trop de demandes d’affilée. Réessaie dans une minute." }
         return error.localizedDescription
     }
-    static let remoteNotifyOutdated = "Mettez Atelier à jour sur le Mac pour recevoir ces alertes."
+    static let remoteNotifyOutdated = "Mets Atelier à jour sur le Mac pour recevoir ces alertes."
 }

@@ -10,6 +10,7 @@ enum WorkspaceTab: String, CaseIterable, Hashable, Codable {
 /// What opens over a tab. A route names a screen, its content lives in the workspace.
 enum WorkspaceRoute: Hashable {
     case chat, document, calculations
+    case calculation(String)
     /// Two versions of the figure on show.
     case compare
     /// All the figures of the selected project, or those of one folder.
@@ -58,7 +59,7 @@ struct WorkspacePath: Equatable {
         switch routes.last {
         case .chat: .chat
         case .document, .compare: .document
-        case .calculations: .calculations
+        case .calculations, .calculation: .calculations
         case .figures, .documents, .folder: .gallery
         case .articles: .articles
         case .search, .settings, nil:

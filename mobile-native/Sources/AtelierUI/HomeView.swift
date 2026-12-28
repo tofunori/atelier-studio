@@ -69,8 +69,8 @@ struct HomeView: View {
     // MARK: En cours
 
     @ViewBuilder private func working(_ threads: [RemoteChatModel.Thread]) -> some View {
-        let runs = home.calculations.runs.filter { !$0.finished }
-        let failed = home.calculations.runs.first { $0.state == "failed" && $0.endedRecently }
+        let runs = home.calculations.runs.filter(\.live)
+        let failed = home.calculations.runs.first { $0.failed && $0.endedRecently }
         if !threads.isEmpty || !runs.isEmpty || failed != nil {
             SectionTitle("En cours") { Button("Calculs") { workspace.open(.calculations) }.buttonStyle(.plain) }
             ForEach(threads) { thread in
@@ -82,17 +82,17 @@ struct HomeView: View {
                 .buttonStyle(.atelierRow).contextMenu { chatMenu(thread) }
             }
             ForEach(runs.prefix(3)) { run in
-                Button { workspace.open(.calculations) } label: {
+                Button { workspace.open(.calculation(run.id)) } label: {
                     ListRow(title: run.title, detail: run.homeLine()) {
                         ProjectTile(letters: run.project.flatMap { workspace.projectSymbols[$0] ?? ProjectSymbols.candidates($0).first })
                     } trailing: {
-                        if let fraction = run.progress?.fraction { ProgressRing(fraction: fraction) } else { WorkRing() }
+                        RunSignal(run: run)
                     }
                 }.buttonStyle(.atelierRow)
             }
             if let failed {
-                Button { workspace.open(.calculations) } label: {
-                    ListRow(title: failed.title, detail: "\(failed.location), arrêté") {
+                Button { workspace.open(.calculation(failed.id)) } label: {
+                    ListRow(title: failed.title, detail: failed.line()) {
                         ProjectTile(letters: failed.project.flatMap { workspace.projectSymbols[$0] ?? ProjectSymbols.candidates($0).first })
                     } trailing: { SignalDot(kind: .failed) }
                 }.buttonStyle(.atelierRow)

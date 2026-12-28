@@ -201,10 +201,11 @@ struct HomeFeed: Equatable {
             return
         }
         if everything || now.timeIntervalSince(lastReviews) > 20 { lastReviews = now; await refreshReviews(workspace.gallery) }
-        if everything || now.timeIntervalSince(lastRuns) > 15 {
+        if everything || now.timeIntervalSince(lastRuns) > 60 {
             lastRuns = now
-            // The clusters answer slowly: the list of chats never waits for them.
-            Task { await calculations.refresh(using: workspace.gallery, host: "all") }
+            // The clusters answer slowly, and are asked no more than once a
+            // minute: the list of chats never waits for them.
+            Task { await calculations.refresh(using: workspace.gallery) }
         }
     }
     private func refreshReviews(_ gallery: GalleryModel) async {

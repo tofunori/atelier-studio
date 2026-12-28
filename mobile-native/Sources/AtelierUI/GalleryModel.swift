@@ -344,7 +344,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             items.append(contentsOf: page.items.filter { seen.insert($0.fileId).inserted })
             if let fileID, items.contains(where: { $0.fileId == fileID }) { return items }
             guard let next = page.nextOffset else { return items }
-            guard next > offset else { throw GalleryError.message("Pagination de la galerie interrompue. Réessayez l’actualisation.") }
+            guard next > offset else { throw GalleryError.message("Pagination de la galerie interrompue. Réessaie d’actualiser.") }
             offset = next
         }
     }
@@ -395,7 +395,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
                 let items = try await galleryItems(project, finding: id)
                 if items.contains(where: { $0.fileId == id }) { return id }
             }
-            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouvez-le dans la galerie ; votre message est conservé.")
+            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouve-le dans la galerie ; ton message est gardé.")
         }
         guard let baseURL, var data = item.data else { throw GalleryError.attachmentTooLarge }
         var name = item.name
@@ -445,7 +445,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             throw GalleryError.message("Cette image est trop volumineuse pour l’aperçu mobile.")
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else {
-            throw GalleryError.message("Le Mac n’a pas renvoyé une image valide. Vérifiez qu’Atelier est à jour sur le Mac, puis réessayez.")
+            throw GalleryError.message("Le Mac n’a pas renvoyé une image valide. Vérifie qu’Atelier est à jour sur le Mac, puis réessaie.")
         }
         cache.insert(data, for: key)
         return data
@@ -506,10 +506,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             case .message(let text): text
             case .attachmentTooLarge: "Les fichiers importés sont limités à 8 Mo par pièce jointe."
             case .keychain: "Impossible d’enregistrer la connexion dans le trousseau iOS."
-            case .invalidAddress: "Entrez l’adresse HTTP ou HTTPS de la passerelle Atelier."
+            case .invalidAddress: "Écris l’adresse HTTP ou HTTPS de la passerelle Atelier."
             case .missingFile: "Fichier indisponible."
             case .tooLarge: "Ce fichier dépasse la limite de 50 Mo de cet aperçu."
-            case .server(let status): "La passerelle a répondu \(status). Vérifiez la connexion et le code d’association."
+            case .server(let status): "La passerelle a répondu \(status). Vérifie la connexion et le code d’association."
             }
         }
     }

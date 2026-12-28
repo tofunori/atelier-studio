@@ -139,7 +139,7 @@ extension RemoteChatModel {
     func intervene(_ text: String, using gateway: GalleryModel, requestID: String, files: [GalleryArtifact] = [], retry: Bool = false, onWillTransmit: (() -> Void)? = nil) async -> Bool {
         guard !isPreview, (running || retry), !sending, let thread = selected,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return false }
-        guard supportsSteering else { error = "Cet assistant ne permet pas d’intervenir pendant sa réponse. Ajoutez le message à la suite."; return false }
+        guard supportsSteering else { error = "Cet assistant ne permet pas d’intervenir pendant sa réponse. Ajoute le message à la suite."; return false }
         sending = true; error = nil; defer { sending = false }
         do {
             let fileIDs = try await prepareTransmission(files, using: gateway, thread: thread.id, request: requestID)
