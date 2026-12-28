@@ -26,6 +26,10 @@ INSTALL_ROOT="${ATELIER_INSTALL_ROOT:-$HOME/Applications}"
 INSTALL_APP="$INSTALL_ROOT/Atelier.app"
 RESERVE_DIR="$INSTALL_ROOT/Atelier-precedente"
 STAGING_DIR="$RESERVE_DIR/.nouvelle"
+# Nom d'un bundle gardé de côté. Sans « .app », macOS n'y voit pas une app :
+# même identifiant que la copie installée, il pourrait la rouvrir à sa place
+# (Dock, Spotlight, notification, lien atelier://), vécu le 2026-12-27.
+ASIDE="Atelier.garde"
 BUILT_APP="$REPO_ROOT/src-tauri/target/release/bundle/macos/Atelier.app"
 # Copie installée depuis le DMG : même identifiant de bundle que la copie de
 # ~/Applications, le Dock ou Spotlight peuvent donc la rouvrir.
@@ -37,6 +41,8 @@ LOCK_FILE="$APP_SUPPORT/sidecar.lock"
 APP_PROCESS="${RELANCE_NOM_APP:-tauri-app}"
 SERVERS_PATTERN="${RELANCE_MOTIF_SERVEURS:-/Atelier\.app/Contents/Resources/rust-server/}"
 GRACE_SECONDS="${RELANCE_DELAI_TERM:-5}"
+APP_ID="com.tofunori.atelier"
+LSREGISTER="${RELANCE_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -295,22 +301,32 @@ stage_bundle() {
   local source="$1" label="$2"
   [ -d "$source" ] || fail 1 "bundle introuvable : $source"
   rm -rf "$STAGING_DIR" && mkdir -p "$STAGING_DIR" || fail 1 "zone d'attente impossible : $STAGING_DIR"
-  copy_bundle "$source" "$STAGING_DIR/Atelier.app" || fail 1 "copie de $source impossible"
+  copy_bundle "$source" "$STAGING_DIR/$ASIDE" || fail 1 "copie de $source impossible"
   build_info "$label" >"$STAGING_DIR/build.txt"
+}
+
+# Bundle de la build précédente ; rien s'il n'y en a pas. Une relance d'avant
+# le 2026-12-28 l'a rangée sous Atelier.app.
+previous_bundle() {
+  local bundle
+  for bundle in "$RESERVE_DIR/$ASIDE" "$RESERVE_DIR/Atelier.app"; do
+    [ -d "$bundle" ] && printf '%s\n' "$bundle" && return 0
+  done
+  return 0
 }
 
 # App arrêtée : la build en attente devient la courante, la courante devient
 # la précédente (l'ancienne précédente est supprimée).
 promote_staged() {
-  [ -d "$STAGING_DIR/Atelier.app" ] || fail 1 "aucune build en attente dans $STAGING_DIR"
+  [ -d "$STAGING_DIR/$ASIDE" ] || fail 1 "aucune build en attente dans $STAGING_DIR"
   mkdir -p "$RESERVE_DIR" || fail 1 "dossier $RESERVE_DIR impossible"
   if [ -d "$INSTALL_APP" ]; then
-    rm -rf "$RESERVE_DIR/Atelier.app" "$RESERVE_DIR/precedente.txt" || fail 1 "suppression de l'ancienne précédente impossible"
-    mv "$INSTALL_APP" "$RESERVE_DIR/Atelier.app" || fail 1 "déplacement de la build courante impossible"
+    rm -rf "$RESERVE_DIR/$ASIDE" "$RESERVE_DIR/Atelier.app" "$RESERVE_DIR/precedente.txt" || fail 1 "suppression de l'ancienne précédente impossible"
+    mv "$INSTALL_APP" "$RESERVE_DIR/$ASIDE" || fail 1 "déplacement de la build courante impossible"
     [ -f "$RESERVE_DIR/courante.txt" ] && mv "$RESERVE_DIR/courante.txt" "$RESERVE_DIR/precedente.txt"
   fi
   mkdir -p "$INSTALL_ROOT"
-  mv "$STAGING_DIR/Atelier.app" "$INSTALL_APP" \
+  mv "$STAGING_DIR/$ASIDE" "$INSTALL_APP" \
     || fail 1 "installation impossible ; la build d'avant est dans $RESERVE_DIR : bash scripts/relance-app.sh --retour --confirme"
   mv "$STAGING_DIR/build.txt" "$RESERVE_DIR/courante.txt" 2>/dev/null
   rmdir "$STAGING_DIR" 2>/dev/null
@@ -319,20 +335,55 @@ promote_staged() {
 
 # App arrêtée : échange la courante et la précédente.
 swap_with_previous() {
-  [ -d "$RESERVE_DIR/Atelier.app" ] || fail 1 "aucune build précédente dans $RESERVE_DIR"
-  local swap="$RESERVE_DIR/.echange"
+  local previous swap="$RESERVE_DIR/.echange"
+  previous="$(previous_bundle)"
+  [ -n "$previous" ] || fail 1 "aucune build précédente dans $RESERVE_DIR"
   rm -rf "$swap" && mkdir -p "$swap" || fail 1 "dossier $swap impossible"
   if [ -d "$INSTALL_APP" ]; then
-    mv "$INSTALL_APP" "$swap/Atelier.app" || fail 1 "déplacement de la build courante impossible"
+    mv "$INSTALL_APP" "$swap/$ASIDE" || fail 1 "déplacement de la build courante impossible"
     [ -f "$RESERVE_DIR/courante.txt" ] && mv "$RESERVE_DIR/courante.txt" "$swap/build.txt"
   fi
-  mv "$RESERVE_DIR/Atelier.app" "$INSTALL_APP" || fail 1 "remise en place de la précédente impossible (elle est dans $swap)"
+  mv "$previous" "$INSTALL_APP" || fail 1 "remise en place de la précédente impossible (elle est dans $swap)"
   [ -f "$RESERVE_DIR/precedente.txt" ] && mv "$RESERVE_DIR/precedente.txt" "$RESERVE_DIR/courante.txt"
-  if [ -d "$swap/Atelier.app" ]; then
-    mv "$swap/Atelier.app" "$RESERVE_DIR/Atelier.app"
+  if [ -d "$swap/$ASIDE" ]; then
+    mv "$swap/$ASIDE" "$RESERVE_DIR/$ASIDE"
     [ -f "$swap/build.txt" ] && mv "$swap/build.txt" "$RESERVE_DIR/precedente.txt"
   fi
   rm -rf "$swap"
+  return 0
+}
+
+# Bundle que macOS ouvrirait pour l'identifiant d'Atelier. Le cherche sans
+# rien lancer ; rien si macOS ne répond pas.
+default_bundle() {
+  local bundle
+  bundle="$(osascript -e "POSIX path of (path to application id \"$APP_ID\")" 2>/dev/null)"
+  printf '%s\n' "${bundle%/}"
+}
+
+# Les builds de target/ et une précédente encore nommée Atelier.app portent le
+# même identifiant que la copie installée. Tant que macOS en choisirait une, la
+# retirer de son registre ; le bundle reste sur le disque. Une autre copie
+# (DMG, essai) n'est que signalée.
+claim_identifier() {
+  local bundle tries=0
+  while [ "$tries" -lt 10 ]; do
+    bundle="$(default_bundle)"
+    case "$bundle" in
+      "" | "$INSTALL_APP") return 0 ;;
+      "$RESERVE_DIR"/* | */src-tauri/target/*) "$LSREGISTER" -u "$bundle" >/dev/null 2>&1 ;;
+      *) break ;;
+    esac
+    tries=$((tries + 1))
+  done
+  warn_other_default "$bundle"
+}
+
+warn_other_default() {
+  case "$1" in "" | "$INSTALL_APP") return 0 ;; esac
+  say "Attention : le Dock, une notification ou un lien atelier:// peut rouvrir"
+  say "  $1"
+  say "  au lieu de $INSTALL_APP (même identifiant de bundle)."
   return 0
 }
 
@@ -352,6 +403,7 @@ launch_installed() {
     *) fail 1 "mauvais bundle lancé : $cmd" ;;
   esac
   [ -f "$RESERVE_DIR/courante.txt" ] && sed 's/^/  /' "$RESERVE_DIR/courante.txt"
+  claim_identifier
   warn_dmg_copy
   return 0
 }
@@ -451,7 +503,7 @@ preflight() {
 cmd_relaunch() {
   preflight
   say "Worktree : $REPO_ROOT"
-  say "Installation : $INSTALL_APP (précédente : $RESERVE_DIR/Atelier.app)"
+  say "Installation : $INSTALL_APP (précédente : $RESERVE_DIR/$ASIDE)"
   case "$(running_app_command)" in
     "$BUILT_APP/Contents/MacOS/tauri-app"*)
       # L'app tourne depuis le bundle que le build va réécrire : elle doit
@@ -481,7 +533,7 @@ cmd_relaunch() {
 
 cmd_rollback() {
   preflight
-  [ -d "$RESERVE_DIR/Atelier.app" ] || fail 1 "aucune build précédente dans $RESERVE_DIR"
+  [ -n "$(previous_bundle)" ] || fail 1 "aucune build précédente dans $RESERVE_DIR"
   say "Retour arrière : la build précédente remplace la courante (et inversement)."
   [ -f "$RESERVE_DIR/precedente.txt" ] && sed 's/^/  /' "$RESERVE_DIR/precedente.txt"
   confirm_and_stop
@@ -490,19 +542,26 @@ cmd_rollback() {
 }
 
 cmd_status() {
+  local previous running
+  previous="$(previous_bundle)"
+  running="$(running_bundle)"
   say "Courante : $INSTALL_APP"
   if [ -f "$RESERVE_DIR/courante.txt" ]; then sed 's/^/  /' "$RESERVE_DIR/courante.txt"; else say "  (aucune fiche)"; fi
-  say "Précédente : $RESERVE_DIR/Atelier.app"
-  if [ -d "$RESERVE_DIR/Atelier.app" ] && [ -f "$RESERVE_DIR/precedente.txt" ]; then
+  say "Précédente : ${previous:-$RESERVE_DIR/$ASIDE}"
+  if [ -n "$previous" ] && [ -f "$RESERVE_DIR/precedente.txt" ]; then
     sed 's/^/  /' "$RESERVE_DIR/precedente.txt"
   else
     say "  (aucune)"
   fi
   say "App lancée : $(running_app_command || printf 'aucune')"
+  if [ -n "$running" ] && [ "$running" != "$INSTALL_APP" ]; then
+    say "  Attention : ce n'est pas la build installée ($INSTALL_APP)."
+  fi
   say "Serveurs du bundle :"
   local pid
   for pid in $(server_pids); do ps -o pid=,command= -p "$pid" 2>/dev/null | sed 's/^/  /'; done
   say "Tours de chat en cours : $(count_turns)"
+  warn_other_default "$(default_bundle)"
   warn_dmg_copy
 }
 
