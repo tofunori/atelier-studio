@@ -109,6 +109,22 @@ it('dit de qui vient la bulle Word citée', () => {
   expect(read('.margin-source')).toEqual(['Bulle de Christophe', 'Réponse à Christophe, pas encore envoyée']);
 });
 
+it('une note posée sur la page, sans passage, n’a pas de ligne vide au-dessus', () => {
+  renderTurn('TP2.pdf (p. 3) : «  »\nCommentaire : Attention aux unités', { label: 'TP2.pdf (lines 3)' });
+  expect(marks()).toEqual(['p. 3']);
+  expect(read('.margin-comment')).toEqual(['Attention aux unités']);
+  expect(document.querySelector('.margin-passage')).toBeNull();
+});
+
+it('deux cellules d’un cahier gardent chacune leur nom, qui ouvre le cahier', () => {
+  renderTurn('a/albedo.ipynb [5] (L2-3) : « x = 1 »\nCommentaire : Pourquoi ?\n\na/albedo.ipynb Out[7] (L1) : « 0.42 »\nCommentaire : (voir passage)',
+    { label: 'albedo.ipynb [5] (lines 2-3) · albedo.ipynb Out[7] (lines 1)' });
+  expect(names()).toEqual(['albedo.ipynb [5]', 'albedo.ipynb Out[7]']);
+  expect(marks()).toEqual(['L2–3', 'L1']);
+  expect(document.querySelector('button.margin-mark')).toBeNull();
+  expect(opened(() => fireEvent.click(document.querySelector('button.margin-name')!))).toMatchObject({ rel: 'a/albedo.ipynb', line: null });
+});
+
 it('au-delà de quatre notes, trois se montrent et le reste attend', () => {
   const notes = (n: number) => Array.from({ length: n }, (_, i) => word(`p${i + 1}`, `passage ${i + 1}`, `note ${i + 1}`)).join('\n\n');
   renderTurn(notes(4));

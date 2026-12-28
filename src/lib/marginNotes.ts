@@ -28,10 +28,11 @@ export function nameParts(name: string): [start: string, end: string] {
 export const isCode = (card: AnnotationCard) => !/\.(?:tex|pdf|md|markdown|docx)$/i.test(card.path);
 
 /** « … » devant un passage pris en cours de phrase, derrière s'il s'arrête avant
- *  la fin. Sur une ligne, les retours du document n'ont pas de sens. */
+ *  la fin. Sur une ligne, les retours du document n'ont pas de sens. Vide : la
+ *  note est posée sur la page, sans passage. */
 export function passageText(card: AnnotationCard, whole = false): string {
   const text = whole ? card.quote.trim() : card.quote.replace(/\s+/g, " ").trim();
-  if (isCode(card)) return text;
+  if (!text || isCode(card)) return text;
   const { open, close } = quoteEdges(card.quote);
   return `${open ? "…" : ""}${text}${close ? "…" : ""}`;
 }
@@ -83,7 +84,8 @@ export function sentDocuments(
   const documents: SentDocument[] = [];
   const find = (path: string) => documents.find((doc) => sameFile(doc.path ?? doc.name, path));
   for (const card of passages) {
-    const doc = documents.find((candidate) => candidate.path === card.path);
+    // Deux cellules d'un même cahier sont deux endroits, chacun à son nom.
+    const doc = documents.find((candidate) => candidate.path === card.path && candidate.name === card.name);
     if (doc) doc.notes.push(card);
     else documents.push({ name: card.name, path: card.path, mark: "", notes: [card] });
   }

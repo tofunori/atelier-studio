@@ -190,6 +190,20 @@ describe("outgoingTurn", () => {
     });
     expect(payload).not.toHaveProperty("handoffFromThreadId");
     expect(payload).not.toHaveProperty("autoReview");
+    expect(payload).not.toHaveProperty("subject");
+  });
+
+  it("une note du Word part à l'agent et reste dans la bulle ; le titre garde les mots de la personne", () => {
+    const text = "/p/these.docx (p307) : « La neige réfléchit »\nCommentaire : Ajoute une référence";
+    const note: DraftAttachment = { name: "these.docx", lines: null, path: "/p/these.docx", kind: "file", text };
+    const sent = (prompt: string) => outgoingTurn({
+      turn: turn({ prompt, attachments: [note] }), target, mode: "steer", capabilities: undefined, pluginSkills: [], commands: [], kb: null,
+    });
+    expect(sent("").bubble.text).toBe(text);
+    expect(sent("").payload).toMatchObject({ prompt: text, displayEvent: { text }, subject: "Ajoute une référence" });
+    expect(sent("Réponds").payload).toMatchObject({ prompt: `${text}\n\nRéponds`, displayEvent: { text: `Réponds\n\n${text}` }, subject: "Réponds" });
+    expect(provisionalTitle(turn({ prompt: "", attachments: [note] }))).toBe("Ajoute une référence");
+    expect(provisionalTitle(turn({ prompt: "Réponds", attachments: [note] }))).toBe("Réponds");
   });
 
   it("un objectif Codex part avec son message, qui montre la commande tapée", () => {

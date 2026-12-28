@@ -1,8 +1,15 @@
 import type { DraftAttachment } from './chatDraftStore';
+import { shownRequest } from './agentRequest';
+import { passageEnvelope } from './draftTiles';
 
-/** Visible transcript only: the provider already receives attachment text. */
+/** Ce que le message envoyé garde à lire : les mots tapés, puis chaque passage
+ *  joint et sa note, d'où qu'ils viennent (Word, PDF, LaTeX, Markdown, code,
+ *  cahier). L'agent, lui, reçoit déjà le texte de toutes les pièces. */
 export function annotationDisplayText(prompt: string, attachments: readonly DraftAttachment[]): string {
-  const annotations = attachments.filter(attachment => attachment.pdfAnnotation && attachment.text.trim());
-  if (!annotations.length) return prompt;
-  return [prompt, ...annotations.map(attachment => attachment.text)].filter(text => text.trim()).join('\n\n');
+  const passages = attachments.map(attachment => {
+    // Un collage et une demande de révision ont leur propre carte.
+    if (attachment.kind === 'paste' || attachment.kind === 'review') return '';
+    return shownRequest(attachment.text) ?? passageEnvelope(attachment) ?? (attachment.pdfAnnotation ? attachment.text : '');
+  }).filter(text => text.trim());
+  return passages.length ? [prompt, ...passages].filter(text => text.trim()).join('\n\n') : prompt;
 }

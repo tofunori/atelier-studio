@@ -104,7 +104,7 @@ function SentNote({ card, silent }: { card: AnnotationCard; silent: boolean }) {
           onClick={() => openFileRef(...passagePlace(card))}>{card.location}</RowButton>
       ) : <span className="margin-mark">{card.location}</span>}
       <div className="margin-body">
-        <Passage card={card} />
+        {(card.quote.trim() || passageSource(card)) && <Passage card={card} />}
         {card.comment && !silent && <div className="margin-comment">{card.comment}</div>}
       </div>
     </div>

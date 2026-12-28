@@ -128,6 +128,14 @@ describe("resentAttachments", () => {
     ].join("\n\n"));
   });
 
+  it("une note du Word, modifiée puis renvoyée, repart avec son passage", () => {
+    const text = "/p/these.docx (p307) : « La neige réfléchit »\nCommentaire : Ajoute une référence";
+    const original = user({ text, ts: 1, label: "these.docx", files: [{ name: "these.docx", path: "/p/these.docx", kind: "file" }] });
+    const again = promptWithAttachments(rewordedText(text, "Cite Warren 1982"), resentAttachments(original));
+    expect(again).toContain("« La neige réfléchit »\nCommentaire : Cite Warren 1982");
+    expect(again).not.toContain("Ajoute une référence");
+  });
+
   it("une référence et un commentaire de relecteur gardent leur carte", () => {
     const files: ChatFileRef[] = [
       { name: "@smith2024", kind: "zotero", title: "Glacier darkening", journal: "The Cryosphere", year: "2024" },

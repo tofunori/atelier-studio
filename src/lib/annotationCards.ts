@@ -25,27 +25,29 @@ export function annotationCards(text: string): { prompt: string; cards: Annotati
   // Un passage pris dans une bulle ajoute `bulle de <auteur>` : `(p12, bulle de Thierry)` ;
   // dans une réponse qu'on écrit, `brouillon de réponse à <auteur>`.
   // Un fichier de code porte toujours ses lignes : sans elles, c'est de la prose.
-  const header = /^([^\n]+\.(?:tex|pdf|md|markdown|docx|[a-z0-9]{1,8}(?= \((?:p\.)?L\d)))(?: \((?:((?:p\.)?L\d+(?:[-–]\d+)?|p\.\s*\d+|[a-z]*p\d+(?:-[a-z]*p\d+)?)(?:, )?)?(?:(bulle de|brouillon de réponse à) ([^)\n]+))?\))? : « /gim;
-  const matches = [...text.matchAll(header)];
+  // Un cahier nomme sa cellule (`albedo.ipynb [5]`, `albedo.ipynb Out[7]`), que son nom garde.
+  const header = /^(?<path>[^\n]+\.(?:tex|pdf|md|markdown|docx|ipynb(?= (?:Out)?\[)|[a-z0-9]{1,8}(?= \((?:p\.)?L\d)))(?<cell> (?:Out)?\[[^\]\n]*\])?(?: \((?:(?<where>(?:p\.)?L\d+(?:[-–]\d+)?|p\.\s*\d+|[a-z]*p\d+(?:-[a-z]*p\d+)?)(?:, )?)?(?:(?<how>bulle de|brouillon de réponse à) (?<who>[^)\n]+))?\))? : « /gim;
+  const matches = [...text.matchAll(header)].filter(({ groups }) => !groups!.cell || /\.ipynb$/i.test(groups!.path));
   if (!matches.length) return { prompt: text, cards };
   for (let i = 0; i < matches.length; i++) {
     const match = matches[i];
+    const { path, cell = '', where: raw = '', how, who } = match.groups!;
     const body = text.slice(match.index! + match[0].length, matches[i + 1]?.index ?? text.length);
     const separator = body.lastIndexOf(' »\nCommentaire : ');
     // All-or-nothing: malformed envelopes remain visible verbatim.
     if (separator < 0 || body.indexOf(' »\nCommentaire : ') !== separator) return { prompt: text, cards: [] };
-    const raw = match[2] ?? '';
     const paragraphs = /^[a-z]*p\d+/.test(raw) ? raw.match(/\d+/g)! : null;
     const location = paragraphs ? `¶ ${paragraphs.join('–')}` : raw.replace(/^p\.L/i, 'L').replace(/^p\.\s*/, 'p. ');
     const comment = body.slice(separator + ' »\nCommentaire : '.length).trim();
     cards.push({
-      path: match[1], name: match[1].split('/').pop()!,
+      path, name: path.split('/').pop()! + cell,
       location: location.replace(/(\d)-(\d)/g, '$1–$2'),
-      line: location.startsWith('L') ? location.slice(1).replace('–', '-') : null,
+      // Les lignes d'une cellule ne sont pas celles du fichier : le cahier s'ouvre entier.
+      line: location.startsWith('L') && !cell ? location.slice(1).replace('–', '-') : null,
       page: location.startsWith('p.') ? Number(location.slice(2).trim()) : null,
       quote: body.slice(0, separator),
       comment: comment === NO_COMMENT ? '' : comment,
-      ...(match[4] && /\.docx$/i.test(match[1]) ? { bubble: match[4], ...(/^brouillon/i.test(match[3]) ? { draft: true } : {}) } : {}),
+      ...(who && /\.docx$/i.test(path) ? { bubble: who, ...(/^brouillon/i.test(how) ? { draft: true } : {}) } : {}),
     });
   }
   return { prompt: text.slice(0, matches[0].index).trimEnd(), cards };
@@ -54,7 +56,5 @@ export function annotationCards(text: string): { prompt: string; cards: Annotati
 export function isAnnotationLabel(label: string, cards: AnnotationCard[]): boolean {
   return cards.some(card => label === card.name ||
     label === `${card.path} : « ${card.quote} »`.split('\n')[0].slice(0, 60) ||
-    label === `${card.name} (lines ${card.line})` ||
-    label === `${card.name} (lines ${card.page})` ||
-    label === `${card.name} (lines ${card.location.slice(1)})`);
+    label === `${card.name} (lines ${card.location.replace(/^(?:L|p\. |¶ )/, '').replace('–', '-')})`);
 }

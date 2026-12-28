@@ -1,5 +1,7 @@
 import type { DraftAttachment } from "./chatDraftStore";
 import { parseAnnotationNotes } from "./annotationNotes";
+import { shownRequest } from "./agentRequest";
+import { annotationCards } from "./annotationCards";
 import { pageText } from "./draftTiles";
 import { type ZoteroPaletteItem, buildZoteroReferenceText } from "./zoteroReference";
 import { DEFAULT_ZOTERO_DIR, zoteroStoragePath } from "./integrations";
@@ -8,11 +10,17 @@ type Attachment = DraftAttachment;
 
 // « /chemin/avec espaces/CLAUDE.md (p.L11-224) : « … » » → {name: CLAUDE.md, lines: 11-224}
 export function parseAttachment(text: string): Attachment {
+  // Demande écrite par une page : elle porte le nom de son document.
+  const { cards } = annotationCards(shownRequest(text) ?? "");
+  if (cards.length) {
+    const lines = cards.length === 1 ? cards[0].location.replace(/^\D+/, "").replace("–", "-") : "";
+    return { name: cards[0].name, lines: lines || null, text };
+  }
   const first = text.split("\n")[0].trim();
   // Figure annotée : les badges numérotés deviennent des notes affichables.
   const notes = parseAnnotationNotes(text);
-  // format viewer : <chemin> (p.LX-Y|p.N) : « … »   — chemin peut contenir des espaces
-  let m = /^(.+?)\s*\((?:p\.)?(L?[\d:.,\-–]+)\)\s*:?/.exec(first);
+  // format viewer : <chemin> (p.LX-Y|p.N|p. N) : « … »   — chemin peut contenir des espaces
+  const m = /^(.+?)\s*\((?:p\.\s*)?(L?[\d:.,\-–]+)\)\s*:?/.exec(first);
   if (m) {
     return {
       name: m[1].split("/").pop() || m[1],

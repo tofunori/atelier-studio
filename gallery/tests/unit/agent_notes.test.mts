@@ -47,7 +47,8 @@ test("non lu, en attente de l'agent, et fils fusionnés par id", () => {
 test("la réponse au chat nomme la note, le passage et l'outil, sans toucher au fichier", () => {
   const text = agent.replyRequest("/p/main.tex", base, "Garde le chiffre.");
   assert.match(text, /^Réponse sur ta note \[a1\] dans main\.tex \(ligne 5\) : Garde le chiffre\./);
-  assert.match(text, /Passage : « Smoke lowers albedo\. »/);
+  // L'app relit ces mots pour montrer la réponse dans le chat (src/lib/agentRequest.ts).
+  assert.match(text, /\n\nPassage : « Smoke lowers albedo\. »\nTa note : /);
   assert.match(text, /atelier_annotate, action reply \(path « \/p\/main\.tex », id « a1 »\)/);
   assert.match(text, /Ne modifie pas le fichier toi-même/);
 });
