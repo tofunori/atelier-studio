@@ -4307,11 +4307,11 @@ fn la_derniere_frappe_peut_devancer_l_accuse_de_son_propre_editeur() {
 fn durabilite_anciens_textes_et_conflits_de_brouillons() {
     let s = start_server();
     let post = |route, data: serde_json::Value| http(s.port, "POST", route, Some(&data.to_string()));
-    let bad = s.root.join("latin.tex");
-    fs::write(&bad, b"caf\xe9").unwrap();
-    assert_eq!(http(s.port, "GET", "/code?path=latin.tex", None).0, 422);
-    assert_eq!(post("/codesave", serde_json::json!({"path":"latin.tex","text":"autre"})).0, 422);
-    assert_eq!(fs::read(&bad).unwrap(), b"caf\xe9");
+    let bad = s.root.join("donnees.txt");
+    fs::write(&bad, b"\xff\0\xfe").unwrap();
+    assert_eq!(http(s.port, "GET", "/code?path=donnees.txt", None).0, 422);
+    assert_eq!(post("/codesave", serde_json::json!({"path":"donnees.txt","text":"autre"})).0, 422);
+    assert_eq!(fs::read(&bad).unwrap(), b"\xff\0\xfe");
     let draft = |rev, text| post("/draft", serde_json::json!({
         "path":"notes.md", "revision":rev, "baseRevision":"ab", "text":text,
     }));
@@ -4336,6 +4336,66 @@ fn durabilite_anciens_textes_et_conflits_de_brouillons() {
     assert_eq!(get()["draft"]["text"], "deux");
     assert_eq!(clear(get()["revision"].clone()).0, 200);
     assert_eq!(get()["revision"], "");
+}
+
+#[test]
+fn un_texte_qui_n_est_pas_en_utf8_s_ouvre_et_garde_son_encodage() {
+    use serde_json::json;
+    let s = start_server();
+    let open = |name: &str| {
+        let (code, body) = http(s.port, "GET", &format!("/code?path={name}"), None);
+        assert_eq!(code, 200, "{name} : {body}");
+        json_of(&body)
+    };
+    let save = |name: &str, text: &str, revision: &serde_json::Value| {
+        let body = json!({"path":name, "text":text, "revision":revision}).to_string();
+        let (code, reply) = http(s.port, "POST", "/codesave", Some(&body));
+        (code, json_of(&reply))
+    };
+    // Windows-1252, une ligne UTF-8 abîmée, UTF-16 avec sa marque.
+    let cases: [(&str, &[u8], &str, &[u8]); 3] = [
+        ("latin.tex", b"L'\xe9t\xe9 \x96 \x8cuvre\r\n", "L'été – Œuvre\r\nÀ suivre", b"L'\xe9t\xe9 \x96 \x8cuvre\r\n\xc0 suivre"),
+        ("notes.bib", b"\xc3\xa9t\xc3\xa9, No\xebl\n", "été, No\u{efeb}l\nÀ suivre", b"\xc3\xa9t\xc3\xa9, No\xebl\n\xc3\x80 suivre"),
+        ("export.txt", b"\xff\xfe\xe9\0\n\0", "é\nÀ", b"\xff\xfe\xe9\0\n\0\xc0\0"),
+    ];
+    for (name, before, text, after) in cases {
+        let path = s.root.join(name);
+        fs::write(&path, before).unwrap();
+        let read = open(name);
+        let shown = read["text"].as_str().unwrap();
+        assert!(text.starts_with(shown), "{name} : {shown:?}");
+        // Enregistrer sans rien changer rend le fichier à l'octet près.
+        let (code, same) = save(name, shown, &read["revision"]);
+        assert_eq!(code, 200, "{name} : {same}");
+        assert_eq!(fs::read(&path).unwrap(), before, "{name}");
+        let (code, reply) = save(name, text, &same["revision"]);
+        assert_eq!(code, 200, "{name} : {reply}");
+        assert_eq!(fs::read(&path).unwrap(), after, "{name}");
+        assert_eq!(open(name)["revision"], reply["revision"], "{name}");
+        assert_eq!(save(name, "ancien", &read["revision"]).0, 409, "{name}");
+    }
+    // Un signe sans écriture dans cet encodage : rien n'est remplacé.
+    let latin = fs::read(s.root.join("latin.tex")).unwrap();
+    let (code, refused) = save("latin.tex", "été ≤ hiver", &open("latin.tex")["revision"]);
+    assert_eq!(code, 422);
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.contains('≤') && why.contains("Windows-1252"), "{why}");
+    assert_eq!(fs::read(s.root.join("latin.tex")).unwrap(), latin);
+    // notes.md s'enregistre seul : même lecture, mêmes octets.
+    let notes = s.root.join("notes.md");
+    fs::write(&notes, b"\xc9t\xe9\n").unwrap();
+    let load = || json_of(&http(s.port, "GET", "/notes/load", None).1);
+    let first = load();
+    assert_eq!(first["markdown"], "Été\n");
+    let body = json!({"markdown":"Été\nà voir", "base":first["version"], "writer":"w", "sequence":1}).to_string();
+    let (code, reply) = http(s.port, "POST", "/notes/save", Some(&body));
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(fs::read(&notes).unwrap(), b"\xc9t\xe9\n\xe0 voir");
+    assert_eq!(load()["version"], json_of(&reply)["version"]);
+    let body = json!({"markdown":"Été ≤", "base":load()["version"], "writer":"w", "sequence":2}).to_string();
+    assert_eq!(http(s.port, "POST", "/notes/save", Some(&body)).0, 200);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "Été ≤");
+    assert_eq!(fs::read(s.root.join("notes.md.bak")).unwrap(), b"\xc9t\xe9\n\xe0 voir");
 }
 
 #[test]

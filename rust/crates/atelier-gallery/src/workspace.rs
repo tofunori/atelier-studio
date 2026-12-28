@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
@@ -19,7 +20,7 @@ use std::{
 };
 use tokio::process::Command;
 
-use crate::{AppState, request_allowed};
+use crate::{AppState, request_allowed, text_encoding::{self, TextEncoding}};
 
 pub const BOARD_QUEUE_MAX: usize = 500;
 pub const NOTES_MAX: u64 = 16 * 1024 * 1024;
@@ -164,7 +165,10 @@ fn conflict(path: &Path, kind: &str, current: &[u8], payload: &[u8]) -> axum::re
         "rescue": keep_rejected(path, payload),
     });
     if kind == "notes" {
-        response["markdown"] = json!(String::from_utf8_lossy(current));
+        response["markdown"] = match text_encoding::decode(current) {
+            Some((text, _)) => json!(text),
+            None => json!(String::from_utf8_lossy(current)),
+        };
     }
     (StatusCode::CONFLICT, Json(response)).into_response()
 }
@@ -173,7 +177,7 @@ fn conflict(path: &Path, kind: &str, current: &[u8], payload: &[u8]) -> axum::re
 /// externe, qui ne prend pas ce verrou, reste possible pendant les deux fsync.
 /// Revérifier le contenu juste avant le remplacement, sans allouer à nouveau
 /// un tableau blanc entier.
-fn unchanged(path: &Path, expected: Option<&[u8]>) -> bool {
+pub(crate) fn unchanged(path: &Path, expected: Option<&[u8]>) -> bool {
     use std::io::Read;
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
@@ -206,9 +210,17 @@ async fn save_document(
             Err(e) => return disk_error(e),
         };
         let bytes = current.as_deref().unwrap_or_default();
-        if std::str::from_utf8(bytes).is_err() {
-            return json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8");
-        }
+        let encoding = match text_encoding::decode(bytes) {
+            Some((_, encoding)) if encoding == TextEncoding::Utf8 || kind == "notes" => encoding,
+            _ => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8"),
+        };
+        // Les notes gardent l'encodage de leur fichier. Un signe qui n'y existe
+        // pas les fait passer en UTF-8 : aucun préambule n'annonce l'ancien, et
+        // la version d'avant reste dans le .bak.
+        let encoded = std::str::from_utf8(&payload).ok()
+            .and_then(|text| encoding.encode(text).ok())
+            .and_then(|bytes| match bytes { Cow::Owned(bytes) => Some(bytes), Cow::Borrowed(_) => None });
+        let payload = encoded.unwrap_or(payload);
         // Les scripts historiques sans identifiant gardent leur contrat.
         // Une fenêtre d'éditeur doit toujours fournir la base qu'elle a lue.
         if writer.is_some() && base.is_none() {
@@ -260,11 +272,11 @@ pub async fn notes_load(State(state): State<AppState>) -> impl IntoResponse {
     match tokio::fs::read(&path).await {
         Ok(bytes) => {
             let version = content_version(&bytes);
-            let Ok(markdown) = String::from_utf8(bytes) else {
+            let Some((markdown, _)) = text_encoding::decode(&bytes) else {
                 return json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8");
             };
             let mut reply = json!({"version": version});
-            reply["markdown"] = Value::String(markdown);
+            reply["markdown"] = Value::String(markdown.into_owned());
             Json(reply).into_response()
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

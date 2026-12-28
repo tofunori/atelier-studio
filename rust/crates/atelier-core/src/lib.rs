@@ -438,10 +438,10 @@ pub fn atomic_write_text(path: &Path, text: &str) -> Result<(), CoreError> {
 /// [`file_mtime_secs`] (`durable::replace_durable`).
 pub fn atomic_replace_text(
     path: &Path,
-    text: &str,
+    text: impl AsRef<[u8]>,
     unchanged: impl FnOnce() -> bool,
 ) -> Result<Option<f64>, CoreError> {
-    durable::replace_durable(path, text.as_bytes(), unchanged)?.map(mtime_secs).transpose()
+    durable::replace_durable(path, text.as_ref(), unchanged)?.map(mtime_secs).transpose()
 }
 
 /// Nom de l'avis déposé dans `.fig_thumbs/`.

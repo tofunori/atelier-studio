@@ -26,6 +26,7 @@ mod synctex;
 mod tectonic;
 mod tex_fault;
 mod tex_log;
+mod text_encoding;
 mod versions;
 mod workspace;
 mod watcher;

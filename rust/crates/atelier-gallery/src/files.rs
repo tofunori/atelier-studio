@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use crate::{AppState, request_allowed, workspace::content_version};
+use crate::{AppState, request_allowed, text_encoding::{self, TextEncoding}, workspace::{self, content_version}};
 
 // ---------------------------------------------------------------------------
 // Query / body types
@@ -364,7 +364,7 @@ pub async fn code(
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CodeDocument<'a> {
-    text: String,
+    text: std::borrow::Cow<'a, str>,
     revision: String,
     mtime: f64,
     path: std::borrow::Cow<'a, str>,
@@ -378,11 +378,11 @@ fn read_document(path: &Path) -> axum::response::Response {
     // neuf que sa date, que l'éditeur relira. L'inverse le laisserait pour de
     // bon sur l'ancien texte.
     let mtime = file_mtime_secs(path).unwrap_or(0.0);
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return encoding_error(),
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
         Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    let Some((text, _)) = text_encoding::decode(&bytes) else { return encoding_error() };
     Json(CodeDocument {
         revision: content_version(text.as_bytes()),
         text,
@@ -609,15 +609,25 @@ pub async fn codesave(
 }
 
 fn save_text(path: &Path, body: CodeSaveBody) -> axum::response::Response {
-    let current = match text_revision(path) {
-        Ok(revision) => revision,
-        Err(e) => return e,
+    let before = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    let unchanged = || text_revision(path).is_ok_and(|rev| rev == current);
+    // Le fichier garde l'encodage qu'il a sur le disque.
+    let (current, encoding) = match before.as_deref().map(text_encoding::decode) {
+        None => (String::new(), TextEncoding::Utf8),
+        Some(Some((text, encoding))) => (content_version(text.as_bytes()), encoding),
+        Some(None) => return encoding_error(),
+    };
     if !is_known_version(path, body.mtime, body.revision.as_deref(), &current) {
         return changed_elsewhere(path);
     }
-    match atomic_replace_text(path, &body.text, unchanged) {
+    let bytes = match encoding.encode(&body.text) {
+        Ok(bytes) => bytes,
+        Err(why) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, why),
+    };
+    match atomic_replace_text(path, bytes, || workspace::unchanged(path, before.as_deref())) {
         Ok(Some(mtime)) => Json(json!({
             "mtime": mtime,
             "revision": content_version(body.text.as_bytes()),
