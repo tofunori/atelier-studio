@@ -777,7 +777,7 @@ la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
   toutes les passes, et la première ne connaît aucune référence ;
 - une virgule oubliée dans le `.bib` : « échec », sans dire où.
 
-**Règles** (`rust/crates/atelier-gallery/src/tex_log.rs`, `read_compile`)
+**Règles** (`rust/crates/atelier-tex/src/log.rs`, `read_compile`)
 - Lire le journal que TeX annonce (« Transcript written on … »), jamais la
   sortie de latexmk : il ne contient que la dernière passe, et il est encore là
   quand rien n'est recompilé. La bibliographie a le sien (`.blg`).
@@ -793,7 +793,7 @@ la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 - Côté page, on ne souligne que `sameFile` ; les autres s'ouvrent par
   `atelier-open-file`. Aucune lecture de journal en JavaScript.
 
-**Vérification** : `tex_log.rs` (extraits de vrais journaux), `http_smoke.rs`
+**Vérification** : `atelier-tex/src/log.rs` (extraits de vrais journaux), `http_smoke.rs`
 (faux latexmk, deuxième compilation « Nothing to do ») et
 `latex_compile_errors.spec.ts` (deux chapitres, une seule ligne soulignée).
 
@@ -1381,7 +1381,7 @@ Pour vérifier : `reference_keys.test.mts`, `reference_preview.test.mts`,
 
 ## 42. Une faute de compilation : ce que TeX a dit, et où elle est vraiment (2026-12-24)
 
-`tex_log.rs` lit les journaux ; `tex_fault.rs` relit les sources et dit chaque message en
+`atelier-tex/src/log.rs` lit les journaux ; `atelier-tex/src/fault.rs` relit les sources et dit chaque message en
 français, avec le mot en cause, sa place et sa correction. La page montre la liste
 (`console_panel.ts`), souligne le mot et propose « Remplacer » (`cm6/compile_faults.ts`).
 

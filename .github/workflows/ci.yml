@@ -259,6 +259,13 @@ jobs:
           APP="$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 2 -name AtelierNative.app | head -1)"
           test -n "$APP" || { echo "Pas d'app construite, rien à photographier."; exit 0; }
           bash mobile-native/scripts/captures.sh "${{ steps.sim.outputs.udid }}" "$APP" "$RUNNER_TEMP/captures"
+      # De petites images dans le journal, pour les relire sans l'artefact :
+      # mobile-native/scripts/previews.sh --read <journal> <dossier>.
+      - name: Small previews of the screens
+        if: ${{ !cancelled() }}
+        run: |
+          compgen -G "$RUNNER_TEMP/captures/*.png" >/dev/null || exit 0
+          bash mobile-native/scripts/previews.sh "$RUNNER_TEMP/captures"
       - name: Upload the screens
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
