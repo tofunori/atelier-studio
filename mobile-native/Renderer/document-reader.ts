@@ -260,7 +260,7 @@ main.addEventListener('click', event => {
   const comment = target.closest<HTMLElement>('[data-comment]'); if (comment) { send({kind: 'comment', id: Number(comment.dataset.comment!.split(' ')[0])}); return; }
   for (const {id, range} of places) for (const box of range.getClientRects()) if (event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom) { send({kind: 'note', id}); return; }
   const image = target.closest<HTMLElement>('.media.ready'); if (image) { send({kind: 'image', path: image.dataset.path || null, paragraph: image.dataset.paragraph || null}); return; }
-  if (grid) { const row = target.closest<HTMLElement>('tr[data-row]'); if (row) send({kind: 'row', cells: grid.row(Number(row.dataset.row))}); return; }
+  if (grid) { const row = target.closest<HTMLElement>('tr[data-row]'); if (row) send({kind: 'row', number: Number(row.dataset.row) + 1, names: grid.head, cells: grid.row(Number(row.dataset.row))}); return; }
   send({kind: 'tap'});
 });
 

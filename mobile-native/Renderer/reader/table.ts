@@ -1,7 +1,7 @@
 import {element} from './origin.ts';
 
 const ROW = 46, SPARE = 24;
-export interface Grid {root: HTMLElement; rows: number; columns: number; filter(text: string): number; row(index: number): string[]}
+export interface Grid {root: HTMLElement; head: string[]; rows: number; columns: number; filter(text: string): number; row(index: number): string[]}
 
 export function cells(text: string): string[][] {
   const first = text.slice(0, text.indexOf('\n') < 0 ? undefined : text.indexOf('\n'));
@@ -76,7 +76,7 @@ export function table(text: string, tell: (rows: number) => void): Grid {
   new ResizeObserver(() => paint()).observe(root);
   paint(true);
   return {
-    root, rows: body.length, columns,
+    root, head: Array.from({length: columns}, (_, column) => head[column] || ''), rows: body.length, columns,
     filter(value) {
       const needle = fold(value.trim()); kept = needle ? body.map((_, index) => index).filter(index => body[index].some(cell => fold(cell).includes(needle))) : body.map((_, index) => index);
       order(); root.scrollTop = 0; paint(true); tell(kept.length); return kept.length;
