@@ -3,7 +3,7 @@
 
 use super::types::{
     format_rfc3339, last_lines, normalize_datetime, parse_datetime, truncate_command, Host,
-    HostError, Progress, Run, RunDetail, RunState, Source, LOG_TAIL_LINES,
+    HostError, Progress, Run, RunDetail, RunState, Source, StopCause, LOG_TAIL_LINES,
 };
 use serde::Deserialize;
 use std::fs;
@@ -111,6 +111,9 @@ pub fn run_from_manifest(
         .progress
         .clone()
         .filter(|progress| progress.total > 0 || progress.current > 0);
+    let cause = (state == RunState::Failed)
+        .then(|| StopCause::in_log(&ctx.log_tail))
+        .flatten();
     Some(Run {
         id: format!("{}{}", ctx.id_prefix, manifest.id),
         source: if ctx.host == Host::Mac {
@@ -130,6 +133,7 @@ pub fn run_from_manifest(
         started_at,
         ended_at,
         last_activity_at: format_rfc3339(last_activity),
+        cause,
         progress,
         log_path: ctx.log_path,
         log_tail: ctx.log_tail,

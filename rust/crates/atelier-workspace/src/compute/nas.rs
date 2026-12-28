@@ -7,7 +7,7 @@ use super::exec::{classify_ssh_failure, shell_quote, Exec, ExecError, Output, SS
 use super::local::{parse_manifest, run_from_manifest, ManifestContext};
 use super::types::{
     format_rfc3339, parse_datetime, parse_relative_duration, truncate_command, Host, HostError,
-    LogChunk, Run, RunDetail, RunState, Source, LOG_TAIL_LINES,
+    LogChunk, Run, RunDetail, RunState, Source, StopCause, LOG_TAIL_LINES,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -131,6 +131,15 @@ fn unit_state(active: &str, result: &str) -> RunState {
     }
 }
 
+/// Ce que systemd dit d'une unité arrêtée.
+fn unit_cause(result: &str) -> Option<StopCause> {
+    match result {
+        "oom-kill" => Some(StopCause::Memory),
+        "timeout" => Some(StopCause::Time),
+        _ => None,
+    }
+}
+
 /// Blocs `Key=Value` de `systemctl show`, séparés par une ligne vide.
 fn unit_blocks(raw: &str) -> Vec<HashMap<&str, &str>> {
     let mut blocks = Vec::new();
@@ -226,6 +235,7 @@ impl NasAdapter {
                     started_at: format_rfc3339(created),
                     ended_at: ended.map(format_rfc3339),
                     last_activity_at: format_rfc3339(last_activity),
+                    cause: None,
                     progress: None,
                     log_path: None,
                     log_tail: Vec::new(),
@@ -296,6 +306,7 @@ impl NasAdapter {
                     started_at: format_rfc3339(started),
                     ended_at: ended.map(format_rfc3339),
                     last_activity_at: format_rfc3339(last_activity),
+                    cause: unit_cause(result),
                     progress: None,
                     log_path: None,
                     log_tail: Vec::new(),

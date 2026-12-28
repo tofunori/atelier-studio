@@ -41,7 +41,7 @@ pub(super) async fn update(State(state): State<GatewayState>, headers: HeaderMap
             return Err(ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 "notify_failed",
-                "L'alerte d'essai n'a pas pu être envoyée. Vérifiez la connexion du Mac.",
+                "L'alerte d'essai n'a pas pu être envoyée. Vérifie la connexion du Mac.",
             ));
         }
     }

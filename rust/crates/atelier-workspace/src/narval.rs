@@ -223,6 +223,10 @@ pub struct NarvalSnapshot {
     pub active: Vec<SlurmJob>,
     pub recent: Vec<SlurmJob>,
     pub observed_at_ms: u128,
+    /// Décalage de l'horloge de la grappe (`-0500`) : Slurm écrit ses dates
+    /// en heure locale, sans le dire.
+    #[serde(skip)]
+    pub zone: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -411,6 +415,8 @@ fn normalize_state(raw: &str) -> String {
         .to_ascii_uppercase()
 }
 
+const ZONE_MARK: &str = "__ATELIER_ZONE__";
+
 pub fn parse_snapshot(profile: &str, output: &str) -> NarvalSnapshot {
     let (active_raw, recent_raw) = output
         .split_once("__ATELIER_RECENT__\n")
@@ -448,6 +454,11 @@ pub fn parse_snapshot(profile: &str, output: &str) -> NarvalSnapshot {
         active,
         recent,
         observed_at_ms: observed_at_ms(),
+        zone: recent_raw
+            .lines()
+            .find_map(|line| line.strip_prefix(ZONE_MARK))
+            .map(|zone| zone.trim().to_string())
+            .filter(|zone| !zone.is_empty()),
     }
 }
 
@@ -455,7 +466,7 @@ pub fn snapshot(profile_id: &str, days: u32) -> Result<NarvalSnapshot, NarvalErr
     let profile = NarvalProfile::from_env(profile_id)?;
     let days = days.clamp(1, 90);
     let command = format!(
-        "squeue --noheader --me --format='%i|%j|%T|%M|%C|%P|%R|%Z'; printf '__ATELIER_RECENT__\\n'; sacct -X --allocations --starttime now-{days}days --user=\"$USER\" --noheader --parsable2 --format=JobIDRaw,JobName,State,Elapsed,AllocCPUS,Partition,Start,End,WorkDir 2>/dev/null || true"
+        "squeue --noheader --me --format='%i|%j|%T|%M|%C|%P|%R|%Z'; printf '__ATELIER_RECENT__\\n'; date '+{ZONE_MARK}%z'; sacct -X --allocations --starttime now-{days}days --user=\"$USER\" --noheader --parsable2 --format=JobIDRaw,JobName,State,Elapsed,AllocCPUS,Partition,Start,End,WorkDir 2>/dev/null || true"
     );
     let output = run_ssh(
         &profile,
@@ -562,6 +573,50 @@ pub fn inspect_job(profile_id: &str, job_id: &str) -> Result<SlurmJobDetail, Nar
     );
     let output = run_ssh(&profile, &command)?;
     parse_job_detail(&output).ok_or_else(|| NarvalError::new("not_found", "job Slurm introuvable"))
+}
+
+/// Fichiers où un job écrit : sa sortie, puis ses erreurs quand elles vont
+/// ailleurs. Une grappe qui ne dit pas le chemin suit le nom par défaut.
+fn log_paths(detail: &SlurmJobDetail) -> Vec<String> {
+    let work_dir = &detail.job.work_dir;
+    let named = |path: &str| resolve_remote_path(work_dir, &path.replace("%x", &detail.job.name));
+    let out = if detail.stdout_path.is_empty() {
+        named(&format!("slurm-{}.out", detail.job.id))
+    } else {
+        named(&detail.stdout_path)
+    };
+    let mut paths = vec![out];
+    if !detail.stderr_path.is_empty() && named(&detail.stderr_path) != paths[0] {
+        paths.push(named(&detail.stderr_path));
+    }
+    paths
+}
+
+/// Fin de la sortie d'un job. Vide tant qu'il n'a rien écrit.
+pub fn job_log(
+    profile_id: &str,
+    job_id: &str,
+    tail_lines: u32,
+) -> Result<RemoteTextPreview, NarvalError> {
+    let detail = inspect_job(profile_id, job_id)?;
+    let profile = NarvalProfile::from_env(profile_id)?;
+    let lines = tail_lines.clamp(1, MAX_TAIL_LINES);
+    let paths = log_paths(&detail)
+        .iter()
+        .map(|path| profile.validate_path(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let command = paths
+        .iter()
+        .map(|path| format!("tail -n {lines} -- {} 2>/dev/null; ", shell_quote(path)))
+        .collect::<String>()
+        + "true";
+    let content = run_ssh(&profile, &command)?;
+    Ok(RemoteTextPreview {
+        path: paths[0].clone(),
+        truncated: content.len() >= MAX_STDOUT || content.lines().count() >= lines as usize,
+        content,
+        observed_at_ms: observed_at_ms(),
+    })
 }
 
 fn resolve_remote_path(work_dir: &str, path: &str) -> String {
@@ -831,6 +886,19 @@ pub fn read_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_log_is_found_wherever_slurm_was_told_to_write() {
+        let detail = |out: &str, err: &str| {
+            parse_job_detail(&format!(
+                "65658211|masque|OUT_OF_MEMORY|01:52:00|16|32G|cpubase|2026-07-15T07:00|2026-07-15T07:17|2026-07-15T09:09|/home/u/m41|{out}|{err}\n"
+            ))
+            .unwrap()
+        };
+        assert_eq!(log_paths(&detail("/scratch/u/%x-%j.out", "/scratch/u/%x-%j.out")), ["/scratch/u/masque-65658211.out"]);
+        assert_eq!(log_paths(&detail("logs/%A.out", "logs/%A.err")), ["/home/u/m41/logs/65658211.out", "/home/u/m41/logs/65658211.err"]);
+        assert_eq!(log_paths(&detail("", "")), ["/home/u/m41/slurm-65658211.out"]);
+    }
 
     #[test]
     fn snapshot_parses_active_and_recent_jobs() {

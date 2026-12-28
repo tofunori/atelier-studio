@@ -1,11 +1,12 @@
 //! Adaptateur Slurm : délègue la collecte à `narval::snapshot` et ne fait que
-//! projeter `SlurmJob → Run`. Les logs passent par `narvalReadText`.
+//! projeter `SlurmJob → Run`.
 
 use super::types::{
-    format_rfc3339, normalize_datetime, Host, HostError, Run, RunDetail, RunState, Source,
+    format_rfc3339, last_lines, normalize_datetime, parse_datetime, Host, HostError, LogChunk, Run,
+    RunDetail, RunState, Source, StopCause,
 };
 use crate::narval::{self, NarvalSnapshot, SlurmJob};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub fn normalize_slurm_state(raw: &str) -> RunState {
     match raw.trim().to_ascii_uppercase().as_str() {
@@ -26,14 +27,55 @@ fn known(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
-fn run_from_job(profile: &str, job: &SlurmJob, observed: SystemTime) -> Run {
+fn cause(state: &str) -> Option<StopCause> {
+    match state.trim().to_ascii_uppercase().as_str() {
+        "OUT_OF_MEMORY" => Some(StopCause::Memory),
+        "TIMEOUT" | "DEADLINE" => Some(StopCause::Time),
+        "CANCELLED" | "REVOKED" => Some(StopCause::Cancelled),
+        "NODE_FAIL" | "BOOT_FAIL" | "PREEMPTED" => Some(StopCause::Machine),
+        _ => None,
+    }
+}
+
+/// Durée écrite par Slurm : `5:12`, `01:43:18`, `2-03:04:05`.
+fn elapsed(raw: &str) -> Option<Duration> {
+    let (days, clock) = match raw.trim().split_once('-') {
+        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
+        None => (0, raw.trim()),
+    };
+    let parts = clock
+        .split(':')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let seconds = parts.iter().fold(0, |total, part| total * 60 + part);
+    Some(Duration::from_secs(days * 86_400 + seconds))
+}
+
+fn run_from_job(profile: &str, job: &SlurmJob, zone: Option<&str>, observed: SystemTime) -> Run {
     let state = normalize_slurm_state(&job.state);
     let now = format_rfc3339(observed);
-    // Les dates sacct sont en heure locale de la grappe, sans décalage : on les
-    // renormalise telles quelles (UTC supposé) plutôt que d'inventer un fuseau.
-    let known_start = known(&job.started_at).map(normalize_datetime);
+    // Les dates de Slurm sont à l'heure de la grappe : son décalage les rend
+    // justes. Sans lui, on les renormalise telles quelles (UTC supposé).
+    let date = |raw: &str| {
+        known(raw).map(|raw| {
+            zone.and_then(|zone| parse_datetime(&format!("{} {zone}", raw.replacen('T', " ", 1))))
+                .map(format_rfc3339)
+                .unwrap_or_else(|| normalize_datetime(raw))
+        })
+    };
+    // squeue ne dit pas le début, mais la durée écoulée.
+    let known_start = date(&job.started_at).or_else(|| {
+        (state == RunState::Running)
+            .then(|| elapsed(&job.elapsed))
+            .flatten()
+            .and_then(|spent| observed.checked_sub(spent))
+            .map(format_rfc3339)
+    });
     let started_at = known_start.clone().unwrap_or_else(|| now.clone());
-    let ended_at = known(&job.ended_at).map(normalize_datetime);
+    let ended_at = date(&job.ended_at);
     // Une rangée vivante ne bouge pas d'un sondage à l'autre : ancrée sur le
     // début quand il est connu ; `observed` seulement à défaut (squeue).
     let last_activity_at = if state.is_live() {
@@ -63,6 +105,7 @@ fn run_from_job(profile: &str, job: &SlurmJob, observed: SystemTime) -> Run {
         started_at,
         ended_at,
         last_activity_at,
+        cause: cause(&job.state),
         progress: None,
         log_path: None,
         log_tail: Vec::new(),
@@ -70,6 +113,7 @@ fn run_from_job(profile: &str, job: &SlurmJob, observed: SystemTime) -> Run {
         detail: RunDetail::Slurm {
             job_id: job.id.clone(),
             profile: profile.to_string(),
+            cpus: job.cpus,
         },
     }
 }
@@ -83,7 +127,7 @@ pub fn runs_from_snapshot(
         .active
         .iter()
         .chain(snapshot.recent.iter())
-        .map(|job| run_from_job(profile, job, observed))
+        .map(|job| run_from_job(profile, job, snapshot.zone.as_deref(), observed))
         .collect()
 }
 
@@ -97,6 +141,15 @@ impl SlurmAdapter {
         let snapshot = narval::snapshot(&self.profile, days)
             .map_err(|error| HostError::new(Host::Narval.as_str(), &error.code, error.message))?;
         Ok(runs_from_snapshot(&self.profile, &snapshot, observed))
+    }
+
+    pub fn read_log(&self, job: &str, tail_lines: u32) -> Result<LogChunk, HostError> {
+        let log = narval::job_log(&self.profile, job, tail_lines)
+            .map_err(|error| HostError::new(Host::Narval.as_str(), &error.code, error.message))?;
+        Ok(LogChunk {
+            lines: last_lines(&log.content, tail_lines as usize),
+            truncated: log.truncated,
+        })
     }
 }
 
@@ -155,14 +208,18 @@ mod tests {
             queued.detail,
             RunDetail::Slurm {
                 job_id: "65659188".into(),
-                profile: "narval".into()
+                profile: "narval".into(),
+                cpus: 16
             }
         );
         assert_eq!(runs[1].state, RunState::Running);
         assert_eq!(runs[1].command, "cpubase · 32 cpus", "reason None omis");
+        assert_eq!(runs[1].started_at, "2026-07-15T10:16:42Z", "squeue dit la durée, pas le début");
+        assert_eq!(runs[1].last_activity_at, runs[1].started_at);
         let by_id = |id: &str| runs.iter().find(|r| r.id == id).unwrap();
         let oom = by_id("slurm:65658211");
         assert_eq!(oom.state, RunState::Failed);
+        assert_eq!(oom.cause, Some(StopCause::Memory));
         assert_eq!(oom.ended_at.as_deref(), Some("2026-07-15T07:35:00Z"));
         assert_eq!(oom.last_activity_at, "2026-07-15T07:35:00Z");
         let done = by_id("slurm:65648210");
@@ -173,6 +230,29 @@ mod tests {
         assert_eq!(odd.state, RunState::Unknown);
         assert!(odd.ended_at.is_none(), "Unknown n'est pas une date");
         assert_eq!(odd.last_activity_at, odd.started_at);
+    }
+
+    #[test]
+    fn dates_follow_the_clock_of_the_cluster() {
+        let output = "__ATELIER_RECENT__\n__ATELIER_ZONE__-0400\n\
+             65658211|M41|TIMEOUT|00:18:02|16|cpubase|2026-07-15T07:17:00|2026-07-15T07:35:02|/home/u/m41\n";
+        let snapshot = narval::parse_snapshot("narval", output);
+        assert_eq!(snapshot.zone.as_deref(), Some("-0400"));
+        let runs = runs_from_snapshot("narval", &snapshot, parse_datetime("2026-07-15T12:00:00Z").unwrap());
+        assert_eq!(runs.len(), 1, "la ligne du fuseau n'est pas un job");
+        assert_eq!(runs[0].started_at, "2026-07-15T11:17:00Z");
+        assert_eq!(runs[0].ended_at.as_deref(), Some("2026-07-15T11:35:02Z"));
+        assert_eq!(runs[0].cause, Some(StopCause::Time));
+    }
+
+    #[test]
+    fn elapsed_times_of_slurm() {
+        let seconds = |raw| elapsed(raw).map(|spent| spent.as_secs());
+        assert_eq!(seconds("5:12"), Some(312));
+        assert_eq!(seconds("01:43:18"), Some(6_198));
+        assert_eq!(seconds("2-03:04:05"), Some(183_845));
+        assert_eq!(seconds("INVALID"), None);
+        assert_eq!(seconds(""), None);
     }
 
     #[test]

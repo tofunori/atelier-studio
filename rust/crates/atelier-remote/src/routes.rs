@@ -270,8 +270,8 @@ async fn relay_sidecar(
                     }
                 }
             }
-            Err(ApiError::new(StatusCode::BAD_GATEWAY, "send_unconfirmed", "Transmission non confirmée ; vérifiez l’historique"))
-        }).await.map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "send_unconfirmed", "Transmission non confirmée ; vérifiez l’historique"))?;
+            Err(ApiError::new(StatusCode::BAD_GATEWAY, "send_unconfirmed", "Transmission non confirmée ; regarde l’historique"))
+        }).await.map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "send_unconfirmed", "Transmission non confirmée ; regarde l’historique"))?;
         accepted?;
     }
     let _ = socket.close(None).await;
@@ -920,7 +920,7 @@ async fn edit_message(State(state): State<GatewayState>, headers: HeaderMap,
             client_message_id:Some(body.request_id.clone()), file_ids:body.file_ids,
             model:body.model.clone(), effort:body.effort, permission_mode:body.permission_mode,
         })).await?;
-        if sent.0["proxied"] != true { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "edit_unconfirmed", "Envoi non confirmé. La version originale est conservée ; réessayez pour vérifier.")); }
+        if sent.0["proxied"] != true { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "edit_unconfirmed", "Envoi non confirmé. La version originale est conservée ; réessaie pour vérifier.")); }
     }
     let project_id = thread["projectRoot"].as_str().filter(|s| !s.is_empty())
         .map(|root| crate::path_policy::project_id_for(std::path::Path::new(root)));
@@ -1240,9 +1240,9 @@ async fn gallery_index(
     let (snapshot, items) = if let Some(key) = query.snapshot {
         let g = state.inner.lock().await;
         let (project, created, items) = g.gallery_snapshots.get(&key)
-            .ok_or_else(|| ApiError::bad_request("gallery_expired", "Actualisez la galerie"))?;
+            .ok_or_else(|| ApiError::bad_request("gallery_expired", "Actualise la galerie"))?;
         if project != &project_id || created.elapsed().as_secs() > 600 {
-            return Err(ApiError::bad_request("gallery_expired", "Actualisez la galerie"));
+            return Err(ApiError::bad_request("gallery_expired", "Actualise la galerie"));
         }
         (key, items.clone())
     } else {
@@ -1431,7 +1431,7 @@ fn save_text_version(path: &std::path::Path, original: &str, content: &str) -> A
     }
     let current = std::fs::read_to_string(path).map_err(|_| ApiError::not_found("Document UTF-8 introuvable"))?;
     if current != original {
-        return Err(ApiError::new(StatusCode::CONFLICT, "document_changed", "Le document a changé sur le Mac. Rechargez-le avant de réappliquer votre modification."));
+        return Err(ApiError::new(StatusCode::CONFLICT, "document_changed", "Le document a changé sur le Mac. Recharge-le avant de refaire ta modification."));
     }
     let parent = path.parent().ok_or_else(|| ApiError::bad_request("invalid_path", "Document invalide"))?;
     let temp = parent.join(format!(".atelier-edit-{}", uuid::Uuid::new_v4()));
@@ -1449,7 +1449,7 @@ fn save_text_version(path: &std::path::Path, original: &str, content: &str) -> A
     let _ = std::fs::remove_file(&temp);
     result.map_err(|error| ApiError::new(
         if error.kind() == std::io::ErrorKind::AlreadyExists { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR },
-        "save_failed", "Le fichier n’a pas été enregistré. Conservez votre brouillon et rechargez le document."))
+        "save_failed", "Le fichier n’a pas été enregistré. Ton texte reste ici ; recharge le document."))
 }
 
 async fn trash_file_by_id(

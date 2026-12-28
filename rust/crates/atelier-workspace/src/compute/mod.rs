@@ -233,8 +233,7 @@ fn sort_and_cap(runs: &mut Vec<Run>) {
 }
 
 /// Lecture d'un log par préfixe d'identifiant : `local:` (fichier lu
-/// directement), `nas:` (ssh), `slurm:` (non pris en charge ici — passer par
-/// `narvalReadText` avec le chemin StdOut du job).
+/// directement), `nas:` (ssh), `slurm:` (fin de la sortie du job sur la grappe).
 pub fn read_log(
     cfg: &ComputeConfig,
     run_id: &str,
@@ -265,12 +264,8 @@ pub fn read_log(
     if run_id.starts_with("nas:") {
         return cfg.nas()?.read_log(exec, run_id, tail_lines);
     }
-    if run_id.starts_with("slurm:") {
-        return Err(HostError::new(
-            Host::Narval.as_str(),
-            "unsupported",
-            "journal Slurm : utiliser narvalReadText avec le chemin StdOut du job",
-        ));
+    if let Some(job) = run_id.strip_prefix("slurm:") {
+        return cfg.slurm().read_log(job, tail_lines);
     }
     Err(HostError::new("", "invalid_run", "préfixe de run inconnu"))
 }
@@ -468,10 +463,9 @@ mod tests {
             "tailLines plafonné à 400"
         );
 
-        let err = read_log(&cfg, "slurm:65659021", 10, &exec).unwrap_err();
-        assert_eq!(err.code, "unsupported");
-        assert_eq!(err.host, "narval");
-        assert!(err.message.contains("narvalReadText"));
+        // Un job s'écrit en chiffres : le reste n'atteint jamais la grappe.
+        let err = read_log(&cfg, "slurm:65659021_4", 10, &exec).unwrap_err();
+        assert_eq!((err.code.as_str(), err.host.as_str()), ("invalid_job", "narval"));
 
         for bad in [
             "",
@@ -606,6 +600,7 @@ mod tests {
             started_at: "2026-09-06T13:02:11Z".into(),
             ended_at: None,
             last_activity_at: "2026-09-06T13:05:00Z".into(),
+            cause: None,
             progress: Some(Progress {
                 current: 1,
                 total: 2,

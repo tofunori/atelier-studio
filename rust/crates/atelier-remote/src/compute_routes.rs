@@ -47,8 +47,8 @@ async fn request(state: &GatewayState, device: &str, mut query: Value, expected:
             }
         }
         Err(unavailable())
-    }).await.map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "compute_timeout", "Le suivi des calculs prend trop de temps. Réessayez."))?
+    }).await.map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "compute_timeout", "Le suivi des calculs prend trop de temps. Réessaie."))?
 }
 fn unavailable() -> ApiError {
-    ApiError::new(StatusCode::BAD_GATEWAY, "compute_unavailable", "Suivi indisponible. Vérifiez qu’Atelier est à jour et ouvert sur le Mac.")
+    ApiError::new(StatusCode::BAD_GATEWAY, "compute_unavailable", "Suivi indisponible. Vérifie qu’Atelier est à jour et ouvert sur le Mac.")
 }

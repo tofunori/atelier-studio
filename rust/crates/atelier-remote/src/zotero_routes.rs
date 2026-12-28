@@ -272,7 +272,7 @@ pub(super) async fn save_note(State(state): State<GatewayState>, headers: Header
     let parent_response = client.get(format!("{base}/users/0/items/{key}")).header("Zotero-Server-ID", &server_id).send().await.map_err(zotero_error)?;
     if !parent_response.status().is_success() { return Err(ApiError::not_found("Article Zotero introuvable")); }
     let parent: Value = parent_response.json().await.map_err(zotero_error)?;
-    if ["attachment", "note", "annotation"].contains(&parent["data"]["itemType"].as_str().unwrap_or("")) { return Err(ApiError::bad_request("invalid_parent", "Sélectionnez un article Zotero")); }
+    if ["attachment", "note", "annotation"].contains(&parent["data"]["itemType"].as_str().unwrap_or("")) { return Err(ApiError::bad_request("invalid_parent", "Choisis un article Zotero")); }
     if !body.regions.is_empty() {
         let attachment_key = body.attachment_key.as_deref().unwrap_or("");
         let attachment = client.get(format!("{base}/users/0/items/{attachment_key}")).header("Zotero-Server-ID", &server_id).send().await.map_err(zotero_error)?;
@@ -297,7 +297,7 @@ pub(super) async fn save_note(State(state): State<GatewayState>, headers: Header
             let identical = same_annotation_fields(old, object);
             if identical { versions.insert(object_key, json!(version)); continue; }
             if body.expected_versions.get(&object_key) != Some(&version) {
-                return Err(ApiError::new(StatusCode::CONFLICT, "zotero_note_changed", "Cette annotation a changé dans Zotero. Votre note locale est conservée ; vérifiez la version Zotero avant de réessayer."));
+                return Err(ApiError::new(StatusCode::CONFLICT, "zotero_note_changed", "Cette annotation a changé dans Zotero. Ta note de l’iPhone est gardée ; regarde la version de Zotero avant de réessayer."));
             }
             object["version"] = json!(version);
             // A note edited on the phone must not erase tags set in Zotero.
@@ -328,7 +328,7 @@ pub(super) async fn save_note(State(state): State<GatewayState>, headers: Header
             let key = object["key"].as_str().unwrap();
             // Read the authoritative version, including for an unchanged item.
             let confirmed = client.get(format!("{base}/users/0/items/{key}")).header("Zotero-Server-ID", &server_id).send().await.map_err(zotero_error)?;
-            if !confirmed.status().is_success() { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "zotero_confirmation", "Annotation transmise, mais confirmation indisponible. Réessayez pour vérifier son état.")); }
+            if !confirmed.status().is_success() { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "zotero_confirmation", "Annotation transmise, mais confirmation indisponible. Réessaie pour vérifier son état.")); }
             let confirmed: Value = confirmed.json().await.map_err(zotero_error)?;
             if !same_annotation_fields(&confirmed["data"], object) || confirmed["version"].as_u64().is_none() {
                 return Err(ApiError::new(StatusCode::CONFLICT, "zotero_confirmation_changed", "L’annotation a changé pendant la confirmation. Votre note locale est conservée."));
@@ -384,7 +384,7 @@ fn same_annotation_fields(old: &Value, desired: &Value) -> bool {
         }))
 }
 fn html_text(text: &str) -> String { text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "<br>") }
-fn zotero_error(_: reqwest::Error) -> ApiError { ApiError::new(StatusCode::BAD_GATEWAY, "zotero_unavailable", "Zotero doit être ouvert sur le Mac. Si une autorisation est affichée, répondez dans Zotero puis réessayez.") }
+fn zotero_error(_: reqwest::Error) -> ApiError { ApiError::new(StatusCode::BAD_GATEWAY, "zotero_unavailable", "Zotero doit être ouvert sur le Mac. Si une autorisation est affichée, réponds dans Zotero, puis réessaie.") }
 
 #[cfg(test)] mod tests {
     use super::*;
