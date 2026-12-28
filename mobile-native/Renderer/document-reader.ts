@@ -80,7 +80,7 @@ function show(payload: Payload) {
   main.replaceChildren(page.root);
   if (format !== 'code') for (const node of main.querySelectorAll<HTMLElement>('[data-change]')) node.closest('.doc > *')?.classList.add('changed');
   // New words right after the ones they replace: a hair apart.
-  for (const node of main.querySelectorAll('ins')) if (node.previousSibling?.nodeName === 'DEL') node.classList.add('next');
+  for (const node of main.querySelectorAll('del')) if (node.nextSibling?.nodeName === 'INS') node.classList.add('then');
   const going = performance.now() < arriving;
   review(reviewing, current); paint();
   if (going) approach(false); else if (anchor) anchor();

@@ -23,10 +23,12 @@ for look in light dark; do
     [ "$look" = light ] || [ $# -gt 0 ] || [[ "$DARK" == *" $scene "* ]] || continue
     xcrun simctl launch --terminate-running-process "$UDID" "$ID" --example "$scene" >/dev/null
     # Un écran encore vide pèse presque rien : la machine n'a pas fini d'ouvrir l'app.
-    for _ in 1 2 3; do
+    # Celui de l'iPad a presque deux fois plus de points.
+    [[ "$scene" == pad* ]] && least=200000 || least=110000
+    for _ in 1 2 3 4 5; do
       sleep 4
       xcrun simctl io "$UDID" screenshot --type=png "$OUT/$scene-$look.png" >/dev/null 2>&1
-      [ "$(stat -f %z "$OUT/$scene-$look.png")" -lt 110000 ] || break
+      [ "$(stat -f %z "$OUT/$scene-$look.png")" -lt "$least" ] || break
     done
   done
 done
