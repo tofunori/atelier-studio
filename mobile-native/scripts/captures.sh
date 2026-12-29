@@ -27,8 +27,10 @@ for look in light dark; do
     # Un écran encore vide pèse presque rien : la machine n'a pas fini d'ouvrir l'app.
     # Celui de l'iPad a presque deux fois plus de points.
     [[ "$scene" == pad* ]] && least=200000 || least=110000
+    # Un article publié se lit page par page, avec ses voisines : on attend d'être arrivé.
+    [[ "$scene" == pdf-text-real* ]] && pause=20 || pause=4
     for _ in 1 2 3 4 5; do
-      sleep 4
+      sleep "$pause"
       xcrun simctl io "$UDID" screenshot --type=png "$OUT/$scene-$look.png" >/dev/null 2>&1
       [ "$(stat -f %z "$OUT/$scene-$look.png")" -lt "$least" ] || break
     done

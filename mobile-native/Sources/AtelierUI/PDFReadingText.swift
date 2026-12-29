@@ -495,7 +495,7 @@ actor PDFReadingExtractor {
                 try Task.checkCancellation()
                 repairSpacing(in: &lines, page: page)
             }
-            lines = Self.rows(lines)
+            lines = Self.rows(lines).map(Self.rooted)
             try Task.checkCancellation()
             let bounds = page.bounds(for: .cropBox)
             // The pages of one side repeat each other, those of both sides sometimes do not.
@@ -700,6 +700,17 @@ actor PDFReadingExtractor {
         }
         var result = line
         result.text = String(decoding: units, as: UTF16.self); result.anchors = anchors; result.levels = levels
+        return result
+    }
+
+    /// An index hangs on a letter: small words that open a line, beside larger ones, are not one. The mark of a note may open it.
+    static func rooted(_ line: Line) -> Line {
+        guard let level = line.levels.first, level != 0, line.levels.count == line.text.utf16.count else { return line }
+        let count = line.levels.prefix { $0 == level }.count, words = String(decoding: Array(line.text.utf16.prefix(count)), as: UTF16.self)
+        guard level < 0 || words.count(where: \.isLetter) > 1 else { return line }
+        var result = line
+        for index in 0..<count { result.levels[index] = 0 }
+        if !result.levels.contains(where: { $0 != 0 }) { result.levels = [] }
         return result
     }
 

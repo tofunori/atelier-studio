@@ -303,7 +303,7 @@ struct PDFReaderView: View {
         case "pdf-text-note", "pdf-text-look": "The energy available for melt"
         case "pdf-text-select": "Earlier work described this process"
         case "pdf-text-real-code": "head(kidney, n = 3)"
-        case "pdf-text-real-note": "Other model parameters such as the residual"
+        case "pdf-text-real-note": "This class of priors"
         case "pdf-text-real-list": "Andersen EB (1977)"
         case "pdf-text-real-table": "lmer(angle"
         default: ""

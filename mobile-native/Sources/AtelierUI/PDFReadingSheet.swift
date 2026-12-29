@@ -293,6 +293,8 @@ extension PDFReadingExtractor {
         var result = blocks
         result[chosen].title = true
         for index in 0..<end where index != chosen && (index < chosen || first != nil) { result[index].heading = false }
+        // What the journal prints over the title: its own name, the date, the address of the article.
+        for index in 0..<chosen where result[index].visual == nil && result[index].text.count < 200 { result[index].aside = true }
         return result
     }
 }

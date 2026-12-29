@@ -202,7 +202,29 @@ final class ReadingArticleTests: XCTestCase {
             let named = Reader.naming(read, title: title, height: known.height)
             XCTAssertEqual(named.filter(\.title).map(\.text), ["smoke: A Package for the Albedo of Glaciers and of the Snow"])
             XCTAssertEqual(named.filter(\.heading).map(\.text), ["smoke: A Package for the Albedo of Glaciers and of the Snow", "Abstract"])
+            // What the journal prints over the title is set small; the authors are not.
+            XCTAssertEqual(named.filter(\.aside).map(\.text), ["Journal of Imaginary Software"])
         }
+    }
+
+    func testSmallWordsThatOpenALineAreNoIndex() {
+        func levels(_ text: String, _ levels: [Int8]) -> [Int8] { var made = line(text, y: 700, index: 0); made.levels = levels; return Reader.rooted(made).levels }
+        // The mark of a journal beside its name, larger.
+        XCTAssertEqual(levels("JSS Ice", [-1, -1, -1, 0, 0, 0, 0]), [])
+        XCTAssertEqual(levels("ab x2", [1, 1, 0, 0, 1]), [0, 0, 0, 0, 1])
+        // The number of a note, the one of an index inside the line.
+        XCTAssertEqual(levels("6This", [1, 0, 0, 0, 0]), [1, 0, 0, 0, 0])
+        XCTAssertEqual(levels("CO2", [0, 0, -1]), [0, 0, -1])
+    }
+
+    /// A program shows its lines whole where slightly smaller letters are enough; a longer one keeps letters one can read, and slides.
+    @MainActor func testTheLettersOfAProgramFollowItsLongestLine() {
+        let short = PDFReadingView.program("R> fit", letters: 19, width: 345), usual = short.font.pointSize
+        XCTAssertEqual(usual, 13.3, accuracy: 0.01); XCTAssertLessThan(short.span, 345)
+        let long = PDFReadingView.program("R> fit\n" + String(repeating: "x", count: 46), letters: 19, width: 345)
+        XCTAssertLessThan(long.font.pointSize, usual); XCTAssertGreaterThanOrEqual(long.font.pointSize, 11); XCTAssertLessThanOrEqual(long.span, 345)
+        let wide = PDFReadingView.program(String(repeating: "x", count: 90), letters: 19, width: 345)
+        XCTAssertEqual(wide.font.pointSize, usual, accuracy: 0.01); XCTAssertGreaterThan(wide.span, 345)
     }
 
     func testANoteAtTheFootOfThePageStandsApart() {
@@ -272,6 +294,9 @@ final class ReadingArticleTests: XCTestCase {
         let (document, model, pages) = try await article("brms-2017")
         let blocks = pages.flatMap(\.blocks), texts = blocks.map(\.text).joined(separator: "\n")
         XCTAssertEqual(blocks.filter(\.title).map(\.text), ["brms: An R Package for Bayesian Multilevel Models Using Stan"])
+        // Over it, the name of the journal, its date and its address: small, and on the line of its letters.
+        let over = pages[0].blocks.prefix { !$0.title }
+        XCTAssertFalse(over.isEmpty); XCTAssertTrue(over.allSatisfy { $0.aside && $0.levels.isEmpty }, over.map { "\($0.aside) \($0.levels) \($0.text)" }.joined(separator: "\n"))
         // Its sections are those of the plan it carries, in the same order and on the same pages.
         let plan = PDFHeading.all(in: document), read = model.headings(in: document)
         XCTAssertGreaterThan(plan.count, 15)
