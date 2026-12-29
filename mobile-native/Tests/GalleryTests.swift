@@ -1129,6 +1129,76 @@ final class MacServicesTests: XCTestCase {
         XCTAssertEqual(routes.count("/remote/v1/glimpse/f2"), 1); XCTAssertEqual(routes.count("/remote/v1/picture/f1"), 1)
     }
 
+    // MARK: A long project, a busy Mac
+
+    @MainActor private func longGallery(_ host: String) -> GalleryModel {
+        let gallery = makeGallery(ListingProtocol.self, host: host)
+        gallery.projects = [.init(projectId: "p", name: "P"), .init(projectId: "q", name: "Q")]; gallery.selectedProject = "p"
+        gallery.pauses = [.milliseconds(1), .milliseconds(1)]
+        return gallery
+    }
+    @MainActor func testALongProjectShowsItsFirstFilesBeforeTheOthers() async throws {
+        let gallery = longGallery("long.test"), mac = ListingProtocol.state
+        mac.reset(files: 6_200, holding: 2)
+        let refresh = Task { await gallery.refresh() }
+        try await until { gallery.partial }
+        XCTAssertEqual(gallery.remoteItems.count, 500); XCTAssertTrue(gallery.busy)
+        mac.release()
+        await refresh.value
+        XCTAssertNil(gallery.error); XCTAssertFalse(gallery.partial); XCTAssertFalse(gallery.busy)
+        XCTAssertEqual(gallery.remoteItems.count, 6_200); XCTAssertEqual(gallery.seen["p"]?.count, 6_200)
+        // Three requests, where an app that asked by five hundreds made thirteen.
+        XCTAssertEqual(mac.queries.map { $0["limit"] }, [nil, "5000", "5000"])
+        XCTAssertEqual(mac.queries.map { $0["offset"] }, ["0", "500", "5500"])
+    }
+    /// « trop de requêtes » is no answer to show: the app waits, then asks again.
+    @MainActor func testABusyMacIsAskedAgainWithoutAnError() async throws {
+        let gallery = longGallery("busy.test"), mac = ListingProtocol.state
+        mac.reset(files: 700, refusals: [429, 503])
+        await gallery.refresh()
+        XCTAssertNil(gallery.error); XCTAssertNil(gallery.delay)
+        XCTAssertEqual(gallery.remoteItems.count, 700)
+        // Refused for good: what is shown stays, and the message says what to do.
+        mac.reset(files: 700, refusals: [429, 429, 429])
+        await gallery.refresh()
+        XCTAssertEqual(gallery.error, "Ton Mac a trop de demandes en ce moment. Réessaie dans une minute.")
+        XCTAssertEqual(gallery.remoteItems.count, 700); XCTAssertFalse(gallery.busy)
+        // The Mac still reads the project: its own words, while the app waits.
+        gallery.selectedProject = "q"; gallery.pauses = [.seconds(30)]
+        mac.reset(files: 3, refusals: [503])
+        let refresh = Task { await gallery.refresh() }
+        try await until { gallery.delay != nil }
+        XCTAssertEqual(gallery.delay, "Atelier lit encore ce projet."); XCTAssertTrue(gallery.busy)
+        refresh.cancel()
+        await refresh.value
+        XCTAssertNil(gallery.error); XCTAssertNil(gallery.delay); XCTAssertFalse(gallery.busy)
+    }
+    @MainActor func testAnUnchangedProjectIsNotReadAgain() async throws {
+        let gallery = longGallery("same.test"), mac = ListingProtocol.state
+        mac.reset(files: 1_200)
+        // Two screens ask at once: one reading.
+        async let first: Void = gallery.refresh(joining: true)
+        async let second: Void = gallery.refresh(joining: true)
+        _ = await (first, second)
+        XCTAssertEqual(mac.queries.count, 2)
+        await gallery.refresh()
+        XCTAssertEqual(mac.queries.count, 3); XCTAssertEqual(mac.tags, [nil, nil, "\"tag\""])
+        let files = try await gallery.composerFiles(project: "p")
+        XCTAssertEqual(files.count, 1_200); XCTAssertEqual(mac.queries.count, 4)
+        XCTAssertEqual(gallery.remoteItems.count, 1_200)
+        // Something moved here, or another project: the whole list again.
+        gallery.remoteItems.removeLast()
+        await gallery.refresh()
+        XCTAssertEqual(gallery.remoteItems.count, 1_200)
+        gallery.selectedProject = "q"
+        await gallery.refresh()
+        XCTAssertEqual(mac.tags.suffix(4), [nil, nil, nil, nil])
+    }
+    @MainActor private func until(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition())
+    }
+
     @MainActor func testPDFQuotaRemovesLeastRecentlyOpenedCopiesButNeverTheOpenedOne() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1375,6 +1445,56 @@ private final class RoutesProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let answer = Self.state.answer(request.url?.path ?? "")
         stubReply(self, status: answer.status, body: Data(answer.body.utf8), headers: ["Content-Type": "application/json"])
+    }
+    override func stopLoading() {}
+}
+
+/// A Mac with a project of so many files, that gives them page after page.
+private final class ListingProtocol: URLProtocol, @unchecked Sendable {
+    final class State: @unchecked Sendable {
+        private let lock = NSLock()
+        private var files = 0, refusals: [Int] = [], held: Int?, waiting: [() -> Void] = []
+        private var asked: [(query: [String: String], tag: String?)] = []
+        /// `holding`: this request, counted from one, is answered after `release`.
+        func reset(files: Int, refusals: [Int] = [], holding held: Int? = nil) {
+            lock.withLock { self.files = files; self.refusals = refusals; self.held = held; waiting = []; asked = [] }
+        }
+        var queries: [[String: String]] { lock.withLock { asked.map(\.query) } }
+        var tags: [String?] { lock.withLock { asked.map(\.tag) } }
+        func release() {
+            let ready = lock.withLock { () -> [() -> Void] in held = nil; defer { waiting = [] }; return waiting }
+            ready.forEach { $0() }
+        }
+        func answer(_ request: URLRequest, reply: @escaping (Int, String) -> Void) {
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let query = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
+            let tag = request.value(forHTTPHeaderField: "If-None-Match")
+            let now = lock.withLock { () -> (() -> Void)? in
+                asked.append((query, tag))
+                let send: () -> Void
+                if !refusals.isEmpty {
+                    let status = refusals.removeFirst()
+                    send = { reply(status, status == 503 ? #"{"error":"Atelier lit encore ce projet."}"# : #"{"error":"trop de requêtes"}"#) }
+                } else if tag == "\"tag\"" { send = { reply(304, "") } }
+                else {
+                    let start = Int(query["offset"] ?? "") ?? 0, end = min(files, start + (Int(query["limit"] ?? "") ?? 500))
+                    let page = (start..<end).map { #"{"fileId":"f\#($0)","name":"\#($0).png","size":3}"# }.joined(separator: ",")
+                    let next = end < files ? #","nextOffset":\#(end)"# : ""
+                    send = { reply(200, #"{"items":[\#(page)],"snapshot":"s"\#(next)}"#) }
+                }
+                if asked.count == held { waiting.append(send); return nil }
+                return send
+            }
+            now?()
+        }
+    }
+    static let state = State()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.state.answer(request) { status, body in
+            stubReply(self, status: status, body: Data(body.utf8), headers: ["Content-Type": "application/json", "ETag": "\"tag\""])
+        }
     }
     override func stopLoading() {}
 }

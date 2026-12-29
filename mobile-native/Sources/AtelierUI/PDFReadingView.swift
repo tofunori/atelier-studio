@@ -75,8 +75,13 @@ import PDFKit
     /// The row of a place of the PDF: the section one names, the words that stand there, or what one reads next.
     func place(of spot: PDFSpot) -> Place {
         let page = pages[spot.page]
-        if let words = spot.words.map(Self.key), !words.isEmpty,
-           let named = page?.blocks.first(where: { $0.heading && Self.key($0.text).hasPrefix(words) }) { return Place(page: spot.page, block: named.id) }
+        if let words = spot.words, !PDFReadingExtractor.key(words).isEmpty {
+            let titles = page?.blocks.filter(\.heading) ?? [], whole = PDFReadingExtractor.key(words), bare = PDFReadingExtractor.bare(words)
+            // The plan of a PDF often leaves out the number of a section.
+            if let named = titles.first(where: { PDFReadingExtractor.key($0.text).hasPrefix(whole) }) ?? titles.first(where: { PDFReadingExtractor.bare($0.text) == bare }) {
+                return Place(page: spot.page, block: named.id)
+            }
+        }
         if let point = spot.point {
             // A paragraph begun on the page before is read there, whole.
             for index in [spot.page, spot.page - 1] {
@@ -87,11 +92,18 @@ import PDFKit
         }
         return Place(page: spot.page, block: page?.blocks.first?.id ?? 0)
     }
+    /// The section one is in: the last one that opens before this place. None over the first.
+    func section(at spot: PDFSpot, in headings: [PDFHeading]) -> PDFHeading? {
+        let here = place(of: spot)
+        return headings.last { heading in
+            guard heading.page == here.page else { return heading.page < here.page }
+            return place(of: heading.spot).block <= here.block
+        }
+    }
     /// Where a row stands in the PDF.
     func spot(of place: Place) -> PDFSpot {
         PDFSpot(page: place.page, point: pages[place.page]?.blocks.first { $0.id == place.block }?.start(on: place.page))
     }
-    private nonisolated static func key(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains)) }
 
     /// The sections the pages name themselves, for a PDF that carries no plan.
     func headings(in document: PDFDocument?) -> [PDFHeading] {
@@ -188,7 +200,10 @@ struct PDFReadingView: View {
         .onScrollGeometryChange(for: ReadingHand.Travel.self) { page in
             ReadingHand.Travel(offset: page.contentOffset.y + page.contentInsets.top, left: page.contentSize.height - page.visibleRect.maxY)
         } action: { old, new in hand.moved(from: old, to: new) }
-        .onScrollPhaseChange { _, phase in hand.moving = phase == .interacting || phase == .decelerating }
+        .onScrollPhaseChange { _, phase in
+            hand.moving = phase == .interacting || phase == .decelerating
+            if phase == .interacting { hand.touched = true }
+        }
         .onTapGesture(perform: tapped)
         .ignoresSafeArea(edges: .top)
         .accessibilityIdentifier("pdfReadingView")
@@ -213,17 +228,21 @@ struct PDFReadingView: View {
     }
     /// The page one asks for and its neighbours come first: a paragraph cut by a page is then whole.
     private func settle(_ spot: PDFSpot) async {
-        settled = false
-        let waiting = Place(page: spot.page, block: 0)
-        if model.content(spot.page, documentID: workspace.documentID, fingerprint: workspace.pdfFingerprint) == nil { position = waiting }
+        settled = false; hand.touched = false
+        if model.content(spot.page, documentID: workspace.documentID, fingerprint: workspace.pdfFingerprint) == nil { position = Place(page: spot.page, block: 0) }
+        var held: Place?
         for index in [spot.page, spot.page - 1, spot.page + 1] {
             await load(index)
             if Task.isCancelled { return }
+            // One reads already: the page is no longer ours to move.
+            if hand.touched { settled = true; return follow(position) }
+            let place = model.place(of: spot)
+            // One sees the place as soon as its page is there. The page before may then take its paragraph back.
+            guard place != held || index > spot.page else { continue }
+            // Asked again for the row it already holds, the list would not move.
+            if position == place { position = nil; await Task.yield() }
+            position = place; held = place
         }
-        let place = model.place(of: spot)
-        // Asked again for the row it already holds, the list would not move.
-        if position == place { position = nil; await Task.yield() }
-        position = place
         try? await Task.sleep(for: .milliseconds(120))
         guard !Task.isCancelled else { return }
         settled = true
@@ -261,7 +280,11 @@ struct PDFReadingView: View {
     @ViewBuilder private func content(_ row: Row, width: CGFloat) -> some View {
         switch row.kind {
         case .block(let block):
-            if let visual = block.visual { picture(visual, row: row.id, width: width) } else { words(block, row: row.id) }
+            Group {
+                if let visual = block.visual { picture(visual, row: row.id, width: width) } else { words(block, row: row.id, width: width) }
+            }
+            // What slides goes to the edge of the screen, where the number of the page stands: it begins under it.
+            .padding(.top, row.opens && row.id.page > 0 && slides(block, width: width) ? 22 : 0)
         case .picture:
             VStack(alignment: .leading, spacing: 4) {
                 Text("Cette page est une image. Son texte se lit dans le PDF.").foregroundStyle(AtelierTheme.secondaryText)
@@ -275,27 +298,53 @@ struct PDFReadingView: View {
         }
     }
 
-    private func words(_ block: PDFReadingBlock, row: Place) -> some View {
-        let caption = block.label > 0
+    private func words(_ block: PDFReadingBlock, row: Place, width: CGFloat) -> some View {
+        let small = block.label > 0 || block.aside
         let notes = notes(under: block, page: row.page)
         return VStack(alignment: .leading, spacing: 4) {
-            PDFReadingSelectableText(text: block.text, font: font(for: block), highlights: highlights(in: block), levels: block.levels,
+            let text = PDFReadingSelectableText(text: block.text, font: block.code ? code(block, width: width) : font(for: block), highlights: highlights(in: block), levels: block.levels,
                 pageBreaks: block.pageBreaks.map { (offset: $0.offset, label: "\($0.page + 1)") },
                 onAnnotate: { _ in }, onQuote: { _ in },
                 onOpenMark: open, onFigure: showFigure, onTap: tapped,
                 onSelect: { view, range, box in choose(view, range: range, box: box, block: block, page: row.page) },
-                leading: caption ? 0.2 : block.heading ? 0.12 : ReadingPanel.leading(spacing),
-                tone: UIColor(caption ? AtelierTheme.secondaryText : AtelierTheme.text), label: block.label)
+                leading: small || block.code ? 0.2 : block.heading ? 0.12 : ReadingPanel.leading(spacing),
+                tone: UIColor(small ? AtelierTheme.secondaryText : AtelierTheme.text), label: block.label)
+            Group {
+                // A program keeps its lines and its columns: a long one slides aside.
+                if slides(block, width: width) { ReadingSlide { text.frame(width: span(of: block, width: width)) } } else { text }
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(block.heading ? .isHeader : [])
                 .accessibilityIdentifier("pdfReadingText.\(row.page).\(row.block)")
             ForEach(notes) { note in NoteUnder(ink: note.ink, text: note.text) { open(note.id) } }
         }
-        .padding(.top, block.title ? 4 : block.heading ? letters * 0.5 : 0)
+        .padding(.top, block.title ? (row.block == 0 ? 4 : letters * 0.7) : block.heading ? letters * 0.5 : 0)
         .padding(.bottom, after(block, notes: !notes.isEmpty))
     }
+    /// The letters of a program: a little smaller where that shows its lines whole, never so small that one squints.
+    static func program(_ text: String, letters: CGFloat, width: CGFloat) -> (font: UIFont, span: CGFloat) {
+        let longest = text.split(separator: "\n").map(\.utf16.count).max() ?? 0, usual = max(12, letters * 0.7), least = max(11, letters * 0.58)
+        func span(_ side: CGFloat) -> CGFloat {
+            ceil(CGFloat(longest) * ("0" as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: side, weight: .regular)]).width) + 4
+        }
+        var side = usual
+        if span(usual) > width, span(least) <= width {
+            side = least
+            while side + 0.25 < usual, span(side + 0.25) <= width { side += 0.25 }
+        }
+        return (.monospacedSystemFont(ofSize: side, weight: .regular), span(side))
+    }
+    private func code(_ block: PDFReadingBlock, width: CGFloat) -> UIFont { Self.program(block.text, letters: letters, width: width).font }
+    private func span(of code: PDFReadingBlock, width: CGFloat) -> CGFloat { Self.program(code.text, letters: letters, width: width).span }
+    /// Wider than the column, even so.
+    private func slides(_ block: PDFReadingBlock, width: CGFloat) -> Bool {
+        if let visual = block.visual { return visual.kind == .table && ReadingPicture.slides(visual, letters: letters, width: width) }
+        return block.code && span(of: block, width: width) > width
+    }
     private func after(_ block: PDFReadingBlock, notes: Bool) -> CGFloat {
-        if block.heading { return letters * 0.35 }
+        if block.title { return letters * 0.7 }
+        if block.heading { return letters * 0.5 }
+        if block.aside, !notes { return letters * 0.5 }
         if block.label > 0 { return letters * 1.4 }
         return notes ? letters * 0.5 : letters * 0.85
     }
@@ -311,8 +360,8 @@ struct PDFReadingView: View {
     }
 
     private func font(for block: PDFReadingBlock) -> UIFont {
-        // The words of a figure are those of the app; the article keeps its own letters.
-        if block.label > 0 { return .systemFont(ofSize: max(13, letters * 0.763), weight: .regular) }
+        // The words of a figure and the notes of a page are those of the app; the article keeps its own letters.
+        if block.label > 0 || block.aside { return .systemFont(ofSize: max(13, letters * 0.763), weight: .regular) }
         let side = letters * (block.title ? 1.35 : block.heading ? 1.1 : 1)
         let base = UIFont.systemFont(ofSize: side, weight: block.heading ? .semibold : .regular)
         return readingFont == "system" ? base : UIFont(descriptor: base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: side)

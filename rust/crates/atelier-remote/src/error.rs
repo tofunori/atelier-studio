@@ -60,7 +60,7 @@ impl ApiError {
         Self::new(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
-            "trop de requêtes",
+            "Trop de demandes à la fois. Réessaie dans un moment.",
         )
     }
 

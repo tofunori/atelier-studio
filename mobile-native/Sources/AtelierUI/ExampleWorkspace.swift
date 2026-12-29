@@ -127,6 +127,8 @@ import UIKit
             workspace.home.reach = .asleep; workspace.home.tailscaleOff = true
             workspace.path = WorkspacePath(tab: .home, routes: [])
         case "files", "files-filtered", "files-list", "files-filters", "files-folders": workspace.select(.files)
+        case "files-partial": workspace.gallery.pretend(reading: nil); workspace.select(.files)
+        case "files-waiting": workspace.gallery.pretend(reading: GalleryModel.busyMac); workspace.select(.files)
         case "files-projects":
             // The folders Atelier makes for chats without a project.
             for (index, id) in ["t6", "t5"].enumerated() {

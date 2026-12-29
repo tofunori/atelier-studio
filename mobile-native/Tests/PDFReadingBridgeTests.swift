@@ -49,7 +49,7 @@ final class PDFReadingBridgeTests: XCTestCase {
     func testWhitespaceRepairKeepsOffsetsAndUnmappedLettersFailClosed() throws {
         let source = "Laﬁgure2"
         let anchors: [PDFReadingAnchor?] = Array(source.utf16).enumerated().map {
-            PDFReadingAnchor(offset: $0.offset + 50, bounds: CGRect(x: $0.offset * 10, y: 10, width: 9, height: 12), line: 0)
+            PDFReadingAnchor(offset: $0.offset + 50, bounds: CGRect(x: $0.offset * 10, y: 10, width: 9, height: 12), line: 0, page: 0)
         }
         let display = PDFReadingSpacing.repair(source, recognized: "La figure 2")
         let mapped = PDFReadingExtractor.remapWhitespace(source: source, anchors: anchors, display: display)
@@ -85,7 +85,7 @@ final class PDFReadingBridgeTests: XCTestCase {
         XCTAssertTrue(PDFReadingExtractor.glyph("ﬁ", matches: "fire", at: 1))
         XCTAssertFalse(PDFReadingExtractor.glyph("x", matches: source, at: 4))
         XCTAssertFalse(PDFReadingExtractor.glyph(nil, matches: source, at: 4))
-        let box = { (x: Double) in PDFReadingAnchor(offset: Int(x), bounds: CGRect(x: x, y: 100, width: 6, height: 12), line: 0) }
+        let box = { (x: Double) in PDFReadingAnchor(offset: Int(x), bounds: CGRect(x: x, y: 100, width: 6, height: 12), line: 0, page: 0) }
         let line = PDFReadingExtractor.filling(.init(text: "49.6 °C", bounds: CGRect(x: 0, y: 100, width: 42, height: 12),
             anchors: [box(0), box(6), box(12), box(18), nil, nil, box(36)]), line: 0)
         XCTAssertEqual(line.anchors[5]?.bounds.minX, 24)
@@ -101,7 +101,7 @@ final class PDFReadingBridgeTests: XCTestCase {
         let text = "the rain sha- dow of stand- replacing, pre- and post Histori- cally non- lethal"
         let joins = ["sha- ", "stand- ", "pre- ", "Histori- ", "non- "].map { (text as NSString).range(of: $0).location + $0.utf16.count - 1 }
         let anchors: [PDFReadingAnchor?] = Array(text.utf16).enumerated().map { index, _ in
-            joins.contains(index) ? nil : Optional(PDFReadingAnchor(offset: index, bounds: CGRect(x: index * 6, y: 100, width: 6, height: 12), line: 0))
+            joins.contains(index) ? nil : Optional(PDFReadingAnchor(offset: index, bounds: CGRect(x: index * 6, y: 100, width: 6, height: 12), line: 0, page: 0))
         }
         let block = PDFReadingBlock(id: 0, text: text, heading: false, anchors: anchors, joins: joins)
             .joiningHyphenatedLines { ["shadow", "historically", "nonlethal"].contains($0) }

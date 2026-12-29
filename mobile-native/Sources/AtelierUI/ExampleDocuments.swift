@@ -297,15 +297,23 @@ extension ExampleWorkspace {
 
     private static func openArticle(_ scene: String, in workspace: WorkspaceModel) {
         guard let article = workspace.library.articles.first else { return }
-        let data = Self.article()
+        let published = scene.hasPrefix("pdf-text-real") ? paper : nil, data = published ?? Self.article()
         workspace.select(.articles)
-        do { try workspace.openArtifact(GalleryArtifact(id: LibraryModel.documentID(article.key), name: "albedo.pdf", data: data), data: data) }
+        do { try workspace.openArtifact(GalleryArtifact(id: LibraryModel.documentID(article.key), name: published == nil ? "albedo.pdf" : "article.pdf", data: data), data: data) }
         catch { return assertionFailure("Article illisible : \(error)") }
-        workspace.currentArticle = article; workspace.documentOrigin = .articles
+        workspace.documentOrigin = .articles
+        guard published == nil else { return }
+        workspace.currentArticle = article
         mark("Dust layers exposed late in the season lower the albedo of bare ice.", ink: .amber, in: workspace)
         mark("The decline is strongest where snow leaves first.", ink: .blue, note: "À comparer avec notre albédo de juillet", in: workspace)
         mark("Two summers carry most of the trend.", ink: .red, note: "Même constat que nous", in: workspace)
         workspace.pdfPassage = nil
+    }
+    /// A published article, given with `--paper <file>`: the simulator reads it on the Mac, the app does not carry it.
+    private static var paper: Data? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--paper"), arguments.indices.contains(index + 1) else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: arguments[index + 1]))
     }
     private static func mark(_ words: String, ink: AnnotationInk, note: String = "", in workspace: WorkspaceModel) {
         guard let found = find(words, in: workspace.pdfDocument), let passage = workspace.passage(of: found.words) else { return }
