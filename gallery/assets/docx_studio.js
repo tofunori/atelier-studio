@@ -11179,7 +11179,9 @@
     read: async (text, live) => (await api("/docx/references", { path: PATH, text, live })).references,
     open: (r, text) => {
       const cited = { cite: text.slice(r.start, r.end), claim: r.claim, before: r.before || "", page: r.page || "" };
-      if (parent !== window) parent.postMessage({ type: "atelier-zotero-item", nonce: LANE_NONCE, action: "open", ref: r.item .ref, cited }, "*");
+      // L'app refuse un message trop long : l'article s'ouvre alors sans chercher la phrase.
+      const fits = cited.cite.length <= 200 && cited.claim.length <= 4000 && cited.page.length <= 100;
+      if (parent !== window) parent.postMessage({ type: "atelier-zotero-item", nonce: LANE_NONCE, action: "open", ref: r.item .ref, ...(fits && { cited }) }, "*");
       else status("L'article s'ouvre depuis Atelier.");
     },
     link: openLink,

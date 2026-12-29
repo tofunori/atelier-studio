@@ -1,4 +1,5 @@
 import { t } from "../../lib/i18n";
+import type { CitedPassage } from "../../lib/ipc";
 import { setPendingPassageOpen } from "../../lib/pendingPassageOpen";
 
 /** « Williamson et al. - 2025 - Temperature… .pdf » → « Williamson et al. 2025 » ; sinon nom court. */
@@ -25,6 +26,8 @@ export type ZoteroPassageRef = {
   section: string;
   /** Une annotation à montrer : jamais dans un lien, seulement depuis le lecteur PDF. */
   annot?: string;
+  /** Ce que dit le Word qui cite l'article : sa phrase est à chercher. */
+  cited?: CitedPassage;
 };
 
 const ZOTERO_PASSAGE = "#atelier-zotero-passage?";

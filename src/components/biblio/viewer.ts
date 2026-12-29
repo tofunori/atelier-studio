@@ -21,6 +21,7 @@ export function pdfViewerUrl(item: Pick<LibraryItem, "key" | "pdf">, galleryUrl:
   if (aimed?.quote) params.set("quote", aimed.quote.slice(0, 900));
   if (aimed?.section) params.set("section", aimed.section);
   if (aimed?.annot) params.set("annot", aimed.annot);
+  if (aimed?.sentence) params.set("sentence", aimed.sentence);
   url.hash = hash;
   return url.toString();
 }

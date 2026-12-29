@@ -134,6 +134,100 @@ test('la même règle en mode Lecture', async ({page}) => {
   await expect(status(page)).toHaveText('Passage introuvable dans ce PDF');
 });
 
+// ---- la phrase que cite un Word ---------------------------------------------
+/** Le lecteur dans l'app, et ce que dit son pied. */
+async function inApp(page: Page, query: string) {
+  await page.goto(await serveHostPage(page, port, `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style><iframe src="${url(query)}"></iframe>`));
+  const frame = page.frames()[1];
+  return {frame, foot: page.frameLocator('iframe').locator('.doc-foot .pdf-passage-state'),
+    aim: (target: object) => page.evaluate(target => document.querySelector('iframe')!.contentWindow!.postMessage({type: 'atelier-pdf-passage', page: null, quote: '', ...target}, '*'), target),
+    at: () => frame.evaluate(() => scrollY), chosen: () => frame.evaluate(() => hlText())};
+}
+
+test('l’article s’ouvre où on le lisait pendant que la phrase se cherche, puis la montre', async ({page}) => {
+  await routes(page, {place: {page: 7, pages: 12, y: 0.4, when: 1}});
+  const {frame, foot, aim, at, chosen} = await inApp(page, '&sentence=seeking');
+  await expect(foot).toHaveText('Recherche de la phrase…');
+  await expect(frame.locator('#pgCurN')).toHaveText('7');
+  // lire en attendant ne fait pas oublier la recherche
+  await frame.locator('.pg[data-page="7"]').click({position: {x: 20, y: 300}});
+  await expect(foot).toHaveText('Recherche de la phrase…');
+  const before = await at();
+  await aim({page: 4, quote: albedo('30'), sentence: 'found'});
+  await expect(foot).toHaveText('Phrase retrouvée · p. 4');
+  await expect(frame.locator('.pg[data-page="4"] .pdfsel').first()).toBeInViewport();
+  expect(await chosen()).toBe(albedo('30').replace(/\.$/, ''));
+  // vue : le pied se tait, et « Retour » ramène à la lecture
+  await frame.locator('.pg[data-page="4"]').click({position: {x: 20, y: 300}});
+  await expect(foot).toHaveText('');
+  await frame.locator('body').press('Alt+ArrowLeft');
+  await expect.poll(at).toBeCloseTo(before, -1);
+});
+
+test('sans phrase claire, le pied le dit et l’article reste où il est', async ({page}) => {
+  await routes(page, {place: {page: 7, pages: 12, y: 0.4, when: 1}});
+  const {frame, foot, aim, at, chosen} = await inApp(page, '&sentence=seeking');
+  await expect(foot).toHaveText('Recherche de la phrase…');
+  await expect(frame.locator('#pgCurN')).toHaveText('7');
+  const before = await at();
+  await aim({sentence: 'none'});
+  await expect(foot).toHaveText('Aucune phrase claire');
+  expect([await at(), await chosen()]).toEqual([before, '']);
+  await aim({sentence: 'failed'});
+  await expect(foot).toHaveText('La phrase n’a pas pu être cherchée');
+  expect(await at()).toBe(before);
+  // la référence donne une page : l'article y va
+  await aim({page: 3, sentence: 'none'});
+  await expect(frame.locator('#pgCurN')).toHaveText('3');
+  await expect(foot).toHaveText('Aucune phrase claire');
+  // un passage du chat garde ses mots
+  await aim({page: 4, quote: albedo('30')});
+  await expect(foot).toHaveText('Passage retrouvé · p. 4');
+});
+
+test('une phrase trouvée avant les pages les attend', async ({page}) => {
+  await routes(page);
+  let send = () => {};
+  const ready = new Promise<void>(done => { send = done; });
+  await page.route('**/zotero/ABCD1234/**', async route => { await ready; await route.continue(); });
+  const {foot, aim, chosen, frame} = await inApp(page, '&sentence=seeking');
+  await expect(frame.locator('.doc-foot')).toBeAttached();
+  await aim({page: 4, quote: albedo('30'), sentence: 'found'});
+  send();
+  await expect(foot).toHaveText('Phrase retrouvée · p. 4', {timeout: 15_000});
+  expect(await chosen()).toBe(albedo('30').replace(/\.$/, ''));
+});
+
+test('trouvée pendant qu’on est retourné au Word, la phrase est à l’écran quand on revient', async ({page}) => {
+  await routes(page, {place: {page: 7, pages: 12, y: 0.4, when: 1}});
+  const {frame, foot, aim, chosen} = await inApp(page, '&sentence=seeking');
+  await expect(frame.locator('#pgCurN')).toHaveText('7');
+  const show = (visible: boolean) => page.locator('iframe').evaluate((el: HTMLIFrameElement, visible) => {
+    el.style.display = visible ? '' : 'none';
+    el.contentWindow!.postMessage({type: 'atelier-tab-visibility', visible}, '*');
+  }, visible);
+  await show(false);
+  await aim({page: 4, quote: albedo('30'), sentence: 'found'});
+  await page.waitForTimeout(800);
+  await show(true);
+  await expect(frame.locator('.pg[data-page="4"] .pdfsel').first()).toBeInViewport();
+  await expect(foot).toHaveText('Phrase retrouvée · p. 4');
+  expect(await chosen()).toBe(albedo('30').replace(/\.$/, ''));
+});
+
+test('ce qu’on a choisi pendant la recherche reste choisi', async ({page}) => {
+  await routes(page);
+  const {frame, foot, aim, chosen} = await inApp(page, '&sentence=seeking');
+  await expect(foot).toHaveText('Recherche de la phrase…');
+  await frame.locator('.pg[data-page="1"] .textLayer span', {hasText: 'reflect'}).first().dblclick();
+  await expect.poll(chosen).not.toBe('');
+  const mine = await chosen();
+  await aim({page: 4, quote: albedo('30'), sentence: 'found'});
+  await expect(foot).toHaveText('Phrase retrouvée · p. 4');
+  await expect(frame.locator('.pg[data-page="4"] .auto-hl').first()).toBeInViewport();
+  expect(await chosen()).toBe(mine);
+});
+
 // ---- 2. rouvrir où on l'a laissé -------------------------------------------
 /** Chaque page peinte ou montrée avant l'arrivée se retrouve ici. */
 const watchFirst = (page: Page) => page.addInitScript(() => {

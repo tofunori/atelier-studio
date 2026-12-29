@@ -34,7 +34,7 @@ function Reader({ tab: { item, target }, galleryUrl, active, track }: {
     // Le même PDF est déjà là : le lecteur va au passage sans se recharger.
     if (before.pdf === pdf && (src === url || (loaded.current && !target?.section))) {
       if (target && before.target !== target) {
-        frame.current?.contentWindow?.postMessage({ type: "atelier-pdf-passage", page: target.page ?? null, quote: target.quote ?? "", annot: target.annot }, new URL(url).origin);
+        frame.current?.contentWindow?.postMessage({ type: "atelier-pdf-passage", page: target.page ?? null, quote: target.quote ?? "", annot: target.annot, sentence: target.sentence }, new URL(url).origin);
       }
       return;
     }
