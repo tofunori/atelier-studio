@@ -56,6 +56,9 @@ struct ChatResumeSnapshot: Codable, Sendable {
 
 actor ChatResumeStore {
     let directory: URL
+    /// The attachments of the last save and the names of their contents: a
+    /// draft saved at each pause must not read every one of them again.
+    private var named: [String: (bytes: Data, name: String)] = [:]
     init(directory: URL) { self.directory = directory }
     static func live() -> ChatResumeStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -68,6 +71,12 @@ actor ChatResumeStore {
     private static func isRegularFile(_ file: URL) throws -> Bool {
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         return values.isRegularFile == true && values.isSymbolicLink != true
+    }
+    /// The same buffer, most of the time: nothing to compare then.
+    private static func same(_ one: Data, _ other: Data) -> Bool {
+        guard one.count == other.count else { return false }
+        let shared = one.withUnsafeBytes { left in other.withUnsafeBytes { right in left.baseAddress == right.baseAddress } }
+        return shared || one == other
     }
     func load() throws -> ChatResumeSnapshot? {
         let file = directory.appendingPathComponent("session.json")
@@ -119,6 +128,7 @@ actor ChatResumeStore {
         // An attachment can be in several drafts or sent messages. Reuse a
         // digest only for identical bytes, never on the file ID alone.
         var archived: [String: (bytes: Data, name: String)] = [:]
+        let before = named
         func archive(_ items: [GalleryArtifact]) throws -> [GalleryArtifact] {
             try items.map { item in
                 var copy = item
@@ -127,7 +137,8 @@ actor ChatResumeStore {
                     if let previous = archived[key], previous.bytes == data {
                         copy.storedDataName = previous.name
                     } else {
-                        let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + ".bin"
+                        let name = before[key].flatMap { Self.same($0.bytes, data) ? $0.name : nil }
+                            ?? SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + ".bin"
                         let file = directory.appendingPathComponent(name)
                         if fm.fileExists(atPath: file.path) {
                             guard try Self.isRegularFile(file) else { throw CocoaError(.fileReadInvalidFileName) }
@@ -158,6 +169,8 @@ actor ChatResumeStore {
             let files = snapshot.prepared?[index].files ?? []
             snapshot.prepared?[index].files = try archive(files)
         }
+        // Only those still in use are kept in memory, where the chat already holds them.
+        named = archived
         try JSONEncoder().encode(snapshot).write(to: directory.appendingPathComponent("session.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         // Only unreferenced files owned by this store are removed after the atomic save.
         for file in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {

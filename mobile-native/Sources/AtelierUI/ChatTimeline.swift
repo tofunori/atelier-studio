@@ -43,7 +43,7 @@ struct ChatTimelineItem: Identifiable {
     static func group(_ rows: [RemoteChatModel.Row]) -> [Self] {
         var items: [Self] = []
         for row in rows {
-            if row.kind == "text" && row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            if row.kind == "text" && row.text.isBlank { continue }
             if ChatActivityPresentation(row: row, turnRunning: false).isEmptyThinkingMarker { continue }
             if row.generatedImageEventID == nil, activityKinds.contains(row.kind), let last = items.indices.last, items[last].isActivity, items[last].rows.last?.turn == row.turn {
                 items[last].rows.append(row)
@@ -66,9 +66,9 @@ struct ChatActivityPresentation {
     var completed: Bool { ["completed", "success", "succeeded"].contains(row.toolStatus.lowercased()) }
     var interrupted: Bool { ["cancelled", "canceled", "interrupted"].contains(row.toolStatus.lowercased()) }
     var isEmptyThinkingMarker: Bool {
-        let noContent = row.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && row.changes.isEmpty
-        return noContent && ((row.kind == "thinking" && row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            || (["__thinking", "__thinking-step"].contains(row.toolName) && (row.text == row.toolName || row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
+        let named = row.toolName == "__thinking" || row.toolName == "__thinking-step"
+        guard named || row.kind == "thinking", row.changes.isEmpty, row.detail.isBlank else { return false }
+        return row.text.isBlank || (named && row.text == row.toolName)
     }
     var hasDetails: Bool { !row.detail.isEmpty || !row.text.isEmpty || !row.changes.isEmpty }
     var inProgress: Bool { turnRunning && (row.isStreaming || ["inprogress", "in_progress", "running", "pending"].contains(row.toolStatus.lowercased())) }
@@ -125,4 +125,10 @@ struct ChatActivityPresentation {
         default: return first
         }
     }
+}
+
+extension String {
+    /// Nothing but spaces and line feeds. Stops at the first letter: a long
+    /// message is not read to its end each time the chat is laid out.
+    var isBlank: Bool { unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) } }
 }

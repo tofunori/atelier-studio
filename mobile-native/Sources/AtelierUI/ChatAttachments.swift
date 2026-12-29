@@ -117,8 +117,10 @@ struct ChatHistoryFiles: View {
 private struct ChatAttachmentPreview: View {
     let item: GalleryArtifact
     let gallery: GalleryModel
-    @State private var image: UIImage?
+    @State private var decoded: UIImage?
     @State private var failed = false
+    /// Its size depends on it: known at once, the messages below do not move.
+    private var image: UIImage? { decoded ?? DecodedPictures.shared.picture(item.contentKey) }
     private var size: CGSize {
         let ratio = image.map { $0.size.width / max(1, $0.size.height) } ?? 1.5
         let width = min(220, 300 * ratio)
@@ -148,12 +150,14 @@ private struct ChatAttachmentPreview: View {
         }
         .task(id: "\(item.id):\(gallery.connectionRevision)") {
             guard item.isImage else { return }
-            image = nil; failed = false
+            decoded = nil; failed = false
+            if let known = image { decoded = known; return }
             do {
                 let data = try await gallery.contents(item)
                 let rendered = await ArtifactPreviewRenderer.shared.render(data, pdf: false, maxPixelSize: 900)
                 guard !Task.isCancelled else { return }
-                image = rendered; failed = rendered == nil
+                DecodedPictures.shared.keep(rendered, for: item.contentKey)
+                decoded = rendered; failed = rendered == nil
             } catch { if !Task.isCancelled { failed = true } }
         }
     }

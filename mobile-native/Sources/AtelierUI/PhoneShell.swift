@@ -84,7 +84,7 @@ struct PhoneShell: View {
         }
         .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 2)
     }
-    private var waiting: Int { workspace.feed().waiting.count }
+    private var waiting: Int { workspace.waiting.count }
 }
 
 /// The app before it knows a Mac.

@@ -85,3 +85,55 @@ for (const ink of ['amber','green','blue','red','orange','violet']) {
 }
 console.log('Annotation palette: independent style/color and removed ranges passed.');
 dom.window.close();
+
+// A long answer that grows: every step looks like the same message painted at
+// once, and a word costs one block, not the whole answer.
+const pages: any[] = [];
+function openPage() {
+  const page: any = new JSDOM(html, {runScripts:'outside-only'}).window;
+  const later: (() => void)[] = [];
+  page.webkit = {messageHandlers:{chat:{postMessage() {}}}};
+  page.requestAnimationFrame = () => 0; page.cancelAnimationFrame = () => {};
+  page.ResizeObserver = class {observe(..._args) {}};
+  page.document.fonts = {ready:Promise.resolve()};
+  // The stream is painted at once here; what waits for the text to rest is run by hand.
+  page.setTimeout = (run, delay) => { if (delay <= 60) run(); else later.push(run); return later.length; };
+  page.clearTimeout = () => { later.length = 0; };
+  page.eval(script); pages.push(page);
+  return {page, text: () => page.document.getElementById('content').innerHTML.trimEnd(), rest: () => { for (const run of later.splice(0)) run(); }};
+}
+const answer = [
+  '# Bilan', 'La **pente** baisse avec `x` et \\(a_1\\).', '- un\n- deux\n\n  suite de deux\n\n- trois', 'Retour à la marge.',
+  '1. Fais :\n   ```bash\n   echo a\n\n   echo b\n   ```\n2. Puis', '```python\nx = 1\n\ny = 2\n```', '\\[\nx^2\n\n+ 1\n\\]',
+  '| A | B |\n|---|---|\n| 1 | 2 |', '> cité\n\n> autre', '    code indenté\n\n    suite', '~~~\n```\n~~~', '---', 'Titre\n===', 'Fin.',
+].join('\n\n');
+const growing = openPage();
+for (let end = 1; end <= answer.length; end += 7) {
+  const once = openPage();
+  growing.page.updateMessage(answer.slice(0, end)); once.page.updateMessage(answer.slice(0, end));
+  assert.equal(growing.text(), once.text(), `après ${end} caractères`);
+}
+// What is defined further down changes what is above it.
+for (const late of ['Voir [le site][a].\n\nPuis.\n\n[a]: https://example.com', 'Un fait[^1].\n\nPuis.\n\n[^1]: Sa source.', '<!--\n\ncaché\n\n-->\n\nVisible.']) {
+  const slow = openPage(), once = openPage();
+  for (let end = 1; end < late.length; end += 5) slow.page.updateMessage(late.slice(0, end));
+  slow.page.updateMessage(late); once.page.updateMessage(late);
+  assert.equal(slow.text(), once.text());
+}
+const long = openPage(), body = Array.from({length: 200}, (_, index) => `Paragraphe **${index}** avec \\(a_{${index}}\\).\n\n`).join('');
+long.page.updateMessage(body); long.page.updateMessage(body + 'Un');
+const setter = Object.getOwnPropertyDescriptor(long.page.Element.prototype, 'innerHTML')!;
+let written = 0;
+Object.defineProperty(long.page.Element.prototype, 'innerHTML', {...setter, set(value) { written += value.length; setter.set!.call(this, value); }});
+const early = long.page.document.querySelector('p');
+long.page.updateMessage(body + 'Un mot');
+assert(written < 200, `un mot récrit ${written} caractères`);
+assert.equal(long.page.document.querySelector('p'), early);
+assert(long.text().endsWith('<p>Un mot</p>'));
+// Once the text rests, it is painted whole one last time, and nothing moves.
+const before = long.text(); written = 0; long.rest();
+assert(written > body.length); assert.equal(long.text(), before);
+written = 0; long.page.updateMessage(body + 'Un mot de plus');
+assert(written < 200, 'le texte au repos garde ses blocs');
+for (const page of pages) page.close();
+console.log('Growing answer: same as painted at once, one block per word.');

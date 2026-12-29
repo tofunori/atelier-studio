@@ -324,7 +324,7 @@ struct FigureCell: View {
         VStack(alignment: .leading, spacing: 6) {
             Color.clear.aspectRatio(3 / 2, contentMode: .fit)
                 .overlay {
-                    if let image { Image(uiImage: image).resizable().scaledToFill() }
+                    if let image = image ?? gallery.knownMiniature(of: item, side: 190) { Image(uiImage: image).resizable().scaledToFill() }
                     else {
                         AtelierTheme.control
                         if tried { Image(systemName: item.symbol).font(.system(size: 22)).foregroundStyle(AtelierTheme.secondaryText) }
@@ -363,7 +363,7 @@ struct ArticlePicker: View {
         let shown = library.articles.filter { $0.hasPdf && (query.isEmpty || $0.matches(query)) }
         VStack(alignment: .leading, spacing: 0) {
             SheetSearchField(prompt: "Titre, auteur, année", text: $query)
-            if library.articles.isEmpty && library.busy { WorkRing().frame(maxWidth: .infinity).padding(.top, 40) }
+            if library.articles.isEmpty && (library.busy || library.opening) { WorkRing().frame(maxWidth: .infinity).padding(.top, 40) }
             else if shown.isEmpty { EmptyNote(title: query.isEmpty ? "Aucun article avec un PDF" : "Rien à ce nom", detail: library.error).padding(.top, 24) }
             LazyVStack(spacing: 0) {
                 ForEach(shown) { article in

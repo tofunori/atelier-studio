@@ -60,9 +60,13 @@ struct NativeChatView: View {
         let concluding = ChatTimelineItem.finalTextIDs(in: chat.rows)
         let latest = chat.rows.last { ["text", "error"].contains($0.kind) }?.id
         let items = ChatTimelineItem.displayItems(chat.rows, running: chat.running)
-        let states = items.map { chat.isTurnRunning($0.rows[0].turn) ? "1" : "0" }
-        let revision = [concluding.sorted().joined(separator: ":"), latest ?? "", states.joined()].joined(separator: "|")
-        return NativeChatList(items: items, renderRevision: revision, threadID: chat.selected?.id ?? "",
+        let active = chat.runningTurns
+        // What a row shows of the others: where answers end, and what still runs.
+        var revision = Hasher()
+        for row in chat.rows where row.kind == "text" && concluding.contains(row.id) { revision.combine(row.id) }
+        revision.combine(latest)
+        for item in items { revision.combine(active.contains(item.rows[0].turn)) }
+        return NativeChatList(items: items, renderRevision: String(revision.finalize()), threadID: chat.selected?.id ?? "",
                               followsTail: followsResponse && followPreference, animateReturn: !reduceMotion, returnRequest: returnRequest,
                               bookmark: chat.selected.flatMap { chat.bookmarks[$0.id] },
                               row: { AnyView(row($0, concluding: concluding, latest: latest)) },
@@ -74,7 +78,7 @@ struct NativeChatView: View {
                                   chat.rememberPosition(rowID: id, followsTail: followsResponse, offsetY: offset, contentHeight: height, rowOffsetY: rowOffset)
                               },
                               onTopRow: { id in reading.moved(to: id, in: chat.rows) },
-                              jump: jump, bottomInset: dockHeight)
+                              jump: jump, bottomInset: dockHeight, heights: chat.heights)
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay(alignment: .top) { Fade(edge: .top).frame(height: 18) }
             .onChange(of: chat.selected?.id, initial: true) { _, _ in

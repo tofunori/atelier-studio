@@ -90,21 +90,13 @@ private struct RichMessageWebView: UIViewRepresentable {
     let onQuote: (String) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
     func makeUIView(context: Context) -> QuotingWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = RichWebSession.dataStore
-        config.userContentController.add(context.coordinator, name: "chat")
-        let view = QuotingWebView(frame: .zero, configuration: config)
-        view.isOpaque = false; view.backgroundColor = .clear
-        view.scrollView.backgroundColor = .clear; view.scrollView.isScrollEnabled = false
-        view.navigationDelegate = context.coordinator
+        let page = MessagePages.shared.take()
+        let view = page.view
         view.onQuote = onQuote; view.quoteTitle = quoteTitle
         view.onSelection = onSelection; view.onAnnotate = onAnnotate
-        context.coordinator.view = view
+        context.coordinator.adopt(page)
         continuity.attach(to: view, text: text, fontSize: fontSize)
         context.coordinator.observeLifecycle()
-        if let folder = Bundle.module.url(forResource: "ChatRenderer", withExtension: nil) {
-            view.loadFileURL(folder.appendingPathComponent("index.html"), allowingReadAccessTo: folder)
-        }
         return view
     }
     func updateUIView(_ view: QuotingWebView, context: Context) {
@@ -119,19 +111,28 @@ private struct RichMessageWebView: UIViewRepresentable {
     }
     static func dismantleUIView(_ view: QuotingWebView, coordinator: Coordinator) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "chat")
+        view.onPlace = nil
+        if view.bounds.width > 1 { MessagePages.shared.width = view.bounds.width }
         NotificationCenter.default.removeObserver(coordinator)
         coordinator.parent.continuity.detach()
         view.stopLoading()
     }
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    final class Coordinator: NSObject, MessagePageReader, WKNavigationDelegate {
         var parent: RichMessageWebView
         weak var view: QuotingWebView?
         var ready = false
+        /// The page was loaded before this message existed.
+        private var prepared = false
         var sent: String?
         var sentStyle = ""
         var sentHighlights: [RichTextHighlight]?
         var sentFontSize: CGFloat?
         init(parent: RichMessageWebView) { self.parent = parent }
+        func adopt(_ page: MessagePage) {
+            view = page.view; ready = page.relay.ready; prepared = page.prepared
+            page.relay.reader = self
+            page.view.navigationDelegate = self
+        }
         func observeLifecycle() {
             NotificationCenter.default.addObserver(self, selector: #selector(pauseRendering), name: UIApplication.willResignActiveNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(resumeRendering), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -145,6 +146,8 @@ private struct RichMessageWebView: UIViewRepresentable {
         }
         func render() {
             guard ready, let view else { return }
+            // Drawn before it has its width, the message would be measured wrong.
+            guard !prepared || view.isPlaced else { view.onPlace = { [weak self] in self?.render() }; return }
             if sentFontSize != parent.fontSize {
                 sentFontSize = parent.fontSize
                 view.callAsyncJavaScript("window.setFontSize(size)", arguments: ["size": parent.fontSize], in: nil, in: .page, completionHandler: nil)
@@ -163,7 +166,7 @@ private struct RichMessageWebView: UIViewRepresentable {
             sent = parent.text
             view.callAsyncJavaScript("window.updateMessage(text)", arguments: ["text": parent.text], in: nil, in: .page, completionHandler: { [weak self] result in if case .failure = result { self?.parent.failed = true } })
         }
-        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        func pageSaid(_ message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
             switch kind {
             case "ready":
@@ -199,7 +202,7 @@ private struct RichMessageWebView: UIViewRepresentable {
         }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             parent.continuity.show()
-            ready = false; sent = nil; sentStyle = ""; sentHighlights = nil; sentFontSize = nil
+            ready = false; prepared = false; sent = nil; sentStyle = ""; sentHighlights = nil; sentFontSize = nil
             if let folder = Bundle.module.url(forResource: "ChatRenderer", withExtension: nil) {
                 webView.loadFileURL(folder.appendingPathComponent("index.html"), allowingReadAccessTo: folder)
             } else { parent.failed = true }
@@ -221,6 +224,15 @@ final class QuotingWebView: WKWebView {
     var selectedDetail = RichTextSelection(text: "")
     var onSelection: ((RichTextSelection) -> Void)?
     var onAnnotate: ((RichTextSelection) -> Void)?
+    /// Said once, when the view is on screen with its width.
+    var onPlace: (() -> Void)?
+    var isPlaced: Bool { window != nil && bounds.width > 1 }
+    override func layoutSubviews() { super.layoutSubviews(); place() }
+    override func didMoveToWindow() { super.didMoveToWindow(); place() }
+    private func place() {
+        guard isPlaced, let action = onPlace else { return }
+        onPlace = nil; action()
+    }
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         let detail = selectedDetail.text.isEmpty ? RichTextSelection(text: selectedPassage) : selectedDetail

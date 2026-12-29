@@ -48,3 +48,25 @@ actor ArtifactPreviewRenderer {
         }
     }
 }
+
+/// Pictures already decoded, so that a list one comes back to shows them in its
+/// first image. The system empties it when memory runs short.
+@MainActor final class DecodedPictures {
+    static let shared = DecodedPictures()
+    private let cache = NSCache<NSString, UIImage>()
+    init(limit: Int = 64 * 1024 * 1024) { cache.totalCostLimit = limit }
+    func picture(_ key: String?) -> UIImage? { key.flatMap { cache.object(forKey: $0 as NSString) } }
+    func keep(_ picture: UIImage?, for key: String?) {
+        guard let picture, let key else { return }
+        let cost = picture.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(picture, forKey: key as NSString, cost: cost)
+    }
+}
+
+extension GalleryArtifact {
+    /// Names these very bytes: an edited picture keeps its identifier, not its content.
+    var contentKey: String? {
+        guard let data else { return nil }
+        return "\(id):\(data.count):\(data.prefix(64).hashValue):\(data.suffix(64).hashValue)"
+    }
+}
