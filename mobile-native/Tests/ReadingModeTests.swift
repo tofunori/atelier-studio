@@ -98,7 +98,7 @@ final class ReadingModeTests: XCTestCase {
     // MARK: The parts of a page
 
     /// Words at their places on a line: a gap between two of them is a gap on the page.
-    private func line(_ parts: [(text: String, x: Double)], y: Double, index: Int, step: Double = 4.4, height: Double = 10) -> Line {
+    private func line(_ parts: [(text: String, x: Double)], y: Double, index: Int, step: Double = 4.4, height: Double = 10, size: Double = 9.4) -> Line {
         var text = "", anchors: [PDFReadingAnchor?] = [], box = CGRect.null
         for part in parts {
             if !text.isEmpty { text += " "; anchors.append(nil) }
@@ -108,7 +108,7 @@ final class ReadingModeTests: XCTestCase {
             }
             text += part.text
         }
-        return Line(text: text, bounds: box, anchors: anchors, size: 9.4)
+        return Line(text: text, bounds: box, anchors: anchors, size: size)
     }
     private func prose(x: Double, from top: Double, count: Int, index: Int, step: Double = 4) -> [Line] {
         (0..<count).map { line([("the albedo of the ice falls as dust layers show", x)], y: top - Double($0) * 11.6, index: index + $0, step: step) }
@@ -134,6 +134,10 @@ final class ReadingModeTests: XCTestCase {
         XCTAssertLessThan(under.bounds.maxY, 401); XCTAssertGreaterThan(under.bounds.minY, 329)
         let over = try XCTUnwrap(PDFReadingExtractor.visualRegions(rows(from: 450, index: 1) + [caption] + prose(x: 36, from: 370, count: 5, index: 9, step: 5.6), pageBounds: sheet).first)
         XCTAssertFalse(over.below); XCTAssertGreaterThan(over.bounds.minY, 409)
+        // The head of a table right under a paragraph is not the end of it.
+        let head = line([("Site", 36), ("Elevation", 60), ("Albedo", 105), ("Dust", 138), ("Melt", 160), ("Snow-free", 182)], y: 462, index: 20, step: 4, height: 9, size: 8)
+        let whole = try XCTUnwrap(PDFReadingExtractor.visualRegions(prose(x: 36, from: 520, count: 5, index: 30) + [head] + rows(from: 450, index: 1) + [caption], pageBounds: sheet).first)
+        XCTAssertGreaterThanOrEqual(whole.bounds.maxY, 471); XCTAssertLessThan(whole.bounds.maxY, 474)
         // A caption with a paragraph under it holds no table.
         XCTAssertTrue(PDFReadingExtractor.visualRegions([caption] + prose(x: 36, from: 384, count: 6, index: 1, step: 5.6), pageBounds: sheet).isEmpty)
     }
@@ -145,6 +149,9 @@ final class ReadingModeTests: XCTestCase {
         let apart = [line([("Q = m c T", 60)], y: 432, index: 5), line([("(4)", 210)], y: 432, index: 6)]
         let other = try XCTUnwrap(PDFReadingExtractor.visualRegions(around + apart, pageBounds: sheet).first)
         XCTAssertEqual(other.number, "(4)"); XCTAssertEqual(other.taken, [9]); XCTAssertLessThan(other.bounds.maxX, 200)
+        let close = [line([("Q = m c T", 60)], y: 432, index: 5), line([("(4)", 108)], y: 432, index: 6)]
+        let third = try XCTUnwrap(PDFReadingExtractor.visualRegions(around + close, pageBounds: sheet).first)
+        XCTAssertEqual(third.number, "(4)"); XCTAssertEqual(third.taken, [9]); XCTAssertLessThan(third.bounds.maxX, 108)
         // « f(2) » is a part of the equation.
         let call = line([("Q = m c f(2)", 60)], y: 432, index: 5)
         XCTAssertNil(try XCTUnwrap(PDFReadingExtractor.visualRegions(around + [call], pageBounds: sheet).first).number)

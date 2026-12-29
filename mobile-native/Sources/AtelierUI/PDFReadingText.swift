@@ -371,8 +371,8 @@ actor PDFReadingExtractor {
             let source = (page.string ?? "") as NSString
             var lines = selections.enumerated().compactMap { lineIndex, selection -> Line? in
                 var text = "", anchors: [PDFReadingAnchor?] = [], styles: [Style?] = []
-                for index in 0..<selection.numberOfTextRanges(on: page) {
-                    let range = selection.range(at: index, on: page)
+                for part in 0..<selection.numberOfTextRanges(on: page) {
+                    let range = selection.range(at: part, on: page)
                     guard range.location != NSNotFound, range.location >= 0, range.length > 0,
                           range.location <= source.length, range.length <= source.length - range.location else { continue }
                     if !text.isEmpty { text += " "; anchors.append(nil); styles.append(nil) }

@@ -74,8 +74,10 @@ extension PDFReadingExtractor {
             columns = [range(left), range(right)]
         }
         let measure = columns.map { $0.upperBound - $0.lowerBound }.min()! * (columns.count > 1 ? 1 : 0.7)
+        // Two lines of one paragraph are set in the same size: the head of a table right under it is not.
         func under(_ upper: Int, _ lower: Int) -> Bool {
             let above = lines[upper].bounds, below = lines[lower].bounds
+            if lines[upper].size > 0, lines[lower].size > 0, abs(lines[upper].size - lines[lower].size) > 0.6 { return false }
             let gap = above.minY - below.maxY
             return gap < height * 0.9 && gap > -height * 0.6 && above.midY > below.midY && min(above.maxX, below.maxX) - max(above.minX, below.minX) > 0
         }
@@ -248,35 +250,39 @@ extension PDFReadingExtractor {
         let own = ending(line)
         var core = line.bounds
         if let own { core.size.width = own.edge - core.minX }
+        // Or it stands alone further on, in the same column.
+        let column = ground.columns.first { $0.contains(line.bounds.midX) } ?? ground.columns[0]
+        let apart = own != nil ? nil : lines.indices.first { other in
+            let there = lines[other].bounds
+            return other != index && matches(lines[other].text, #"^\(\s*[A-Z]?\d+[a-z]?\s*\)$"#) && there.minX > core.maxX
+                && there.midX <= column.upperBound + 6 && abs(there.midY - core.midY) < max(there.height, core.height)
+        }
         // Include nearby superscripts, subscripts and fractions, but not adjacent prose.
         let band = core.insetBy(dx: -12, dy: -max(8, line.bounds.height))
         let near = lines.indices.filter { other in
             let text = lines[other].text
-            return other != index && lines[other].bounds.intersects(band) && text.count < 80 && !ground.walls.contains(other)
+            return other != index && other != apart && lines[other].bounds.intersects(band) && text.count < 80 && !ground.walls.contains(other)
                 && words(text) < 3 && !text.hasSuffix(":")
         }
         let box = near.reduce(core) { $0.union(lines[$1].bounds) }
-        let bounds = box.insetBy(dx: -6, dy: -5).intersection(ground.page)
+        var bounds = box.insetBy(dx: -6, dy: -5).intersection(ground.page)
+        // The picture stops before the number.
+        if let start = own?.start ?? apart.map({ lines[$0].bounds.minX }), start - 1 > box.maxX { bounds.size.width = min(bounds.width, start - 1 - bounds.minX) }
         guard !taken.contains(where: { $0.bounds.intersects(bounds) }) else { return nil }
         var region = VisualRegion(bounds: bounds, label: "Équation · originale", kind: .equation, type: wordSize([line]), line: index)
-        if let own { region.number = own.text; region.taken = [index]; return region }
-        // Or it stands alone further on, in the same column.
-        let column = ground.columns.first { $0.contains(line.bounds.midX) } ?? ground.columns[0]
-        if let end = lines.indices.first(where: { other in
-            matches(lines[other].text, #"^\(\s*[A-Z]?\d+[a-z]?\s*\)$"#) && lines[other].bounds.minX > box.maxX && lines[other].bounds.midX <= column.upperBound + 6
-                && lines[other].bounds.midY > box.minY - 2 && lines[other].bounds.midY < box.maxY + 2
-        }) { region.number = lines[end].text; region.taken = [end] }
+        if let own { region.number = own.text; region.taken = [index] }
+        else if let apart { region.number = lines[apart].text; region.taken = [apart] }
         return region
     }
 
-    /// « (3) » at the end of an equation, set apart from it, and where the equation itself ends.
-    private static func ending(_ line: Line) -> (text: String, edge: CGFloat)? {
+    /// « (3) » at the end of an equation, set apart from it, where the equation itself ends and where the number begins.
+    private static func ending(_ line: Line) -> (text: String, edge: CGFloat, start: CGFloat)? {
         guard let range = line.text.range(of: #"\(\s*[A-Z]?\d+[a-z]?\s*\)\s*$"#, options: .regularExpression) else { return nil }
         let units = Array(line.text.utf16), at = line.text.utf16.distance(from: line.text.startIndex, to: range.lowerBound)
         guard line.anchors.count == units.count, let start = line.anchors[at]?.bounds,
               let last = (0..<at).last(where: { units[$0] != 0x20 && units[$0] != 0xA0 && line.anchors[$0] != nil }),
-              let end = line.anchors[last]?.bounds.maxX, start.minX - end > max(10, line.bounds.height) else { return nil }
-        return (line.text[range].trimmingCharacters(in: .whitespaces), end)
+              let end = line.anchors[last]?.bounds.maxX, start.minX - end > max(6, line.bounds.height * 0.6) else { return nil }
+        return (line.text[range].trimmingCharacters(in: .whitespaces), end, start.minX)
     }
 
     func visualBlocks(_ lines: [Line], page: PDFPage, firstPage: Bool) throws -> [PDFReadingBlock] {

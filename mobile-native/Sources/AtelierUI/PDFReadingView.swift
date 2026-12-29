@@ -433,7 +433,7 @@ struct PDFReadingView: View {
     }
 
     /// The caption of a figure, « 9 », or of a table, « t2 », at the start of a line of the PDF.
-    static func caption(of number: String) -> NSRegularExpression? {
+    nonisolated static func caption(of number: String) -> NSRegularExpression? {
         let table = number.hasPrefix("t"), digits = NSRegularExpression.escapedPattern(for: table ? String(number.dropFirst()) : number)
         return try? NSRegularExpression(pattern: #"(?mi)^\s*(?:"# + (table ? "Table|Tableau|Tab\\." : "Figure|Fig\\.") + #")\s*"# + digits + #"\s*(?:[.:|]|$)"#)
     }

@@ -176,7 +176,7 @@ import XCTest
         chat.choose(.edits)
         XCTAssertEqual(chat.effectivePermissionMode, .edits)
         XCTAssertTrue(chat.planning.isEmpty)
-        let request = try XCTUnwrap(ChatRequest(event: ["kind": "interaction", "requestId": "r", "interactionType": "approval", "title": "Plan", "markdown": "1. Lire", "choices": [["optionId": "oui", "name": "Oui", "kind": "allow_once"], ["optionId": "non", "name": "Non", "kind": "reject_once"]]]))
+        let request = try XCTUnwrap(ChatRequest(event: ["kind": "interaction", "requestId": "r", "interactionType": "approval", "title": "Plan", "markdown": "1. Lire", "choices": [["optionId": "oui", "label": "Oui", "kind": "allow_once"], ["optionId": "non", "label": "Non", "kind": "reject_once"]]]))
         XCTAssertTrue(request.isPlan)
         XCTAssertTrue(request.approves(["optionId": "oui"]))
         XCTAssertFalse(request.approves(["optionId": "non"]))

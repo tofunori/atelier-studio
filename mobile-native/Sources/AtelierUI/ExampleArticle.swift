@@ -141,7 +141,7 @@ final class ExampleArticle {
     }
     private func equation(_ context: UIGraphicsPDFRendererContext) {
         need(34, context); top += 6
-        var x = left + 20
+        var x = left + 10
         // Upright signs, slanted letters, and what hangs under them.
         let parts: [(String, String, CGFloat)] = [("Q", Self.italic, 0), ("M", Self.italic, 3), (" = (1 − ", "TimesNewRomanPSMT", 0), ("α", Self.italic, 0), (") ", "TimesNewRomanPSMT", 0),
             ("S", Self.italic, 0), ("in", Self.italic, 3), (" + ", "TimesNewRomanPSMT", 0), ("L", Self.italic, 0), ("in", Self.italic, 3), (" − ", "TimesNewRomanPSMT", 0),
