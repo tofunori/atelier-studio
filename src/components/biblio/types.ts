@@ -1,13 +1,17 @@
 // Types de la surface Bibliothèque. La forme des messages : zoteroLibrary,
 // zoteroArticle, zoteroFind (rust/crates/atelier-zotero, reponse.rs et cherche.rs).
 
+import type { CitedPassage } from "../../lib/ipc";
+
 export type SortBy = "added" | "year" | "author" | "title";
 
 /** Un PDF de Zotero : la clé de la pièce jointe et son nom de fichier. */
 export type PdfRef = { key: string; file: string };
 
 /** Où aller dans le lecteur. `key` : la référence. `pdfKey` et `pdfFile` : le
- *  PDF visé, sinon celui que la rangée ouvre. `annot` : une annotation. */
+ *  PDF visé, sinon celui que la rangée ouvre. `annot` : une annotation. `cited` :
+ *  ce que dit le Word qui cite l'article ; `sentence` : où en est la recherche
+ *  de sa phrase, qui devient `quote` une fois trouvée. */
 export type PassageTarget = {
   key: string;
   pdfKey?: string;
@@ -16,6 +20,8 @@ export type PassageTarget = {
   quote?: string;
   section?: string;
   annot?: string;
+  cited?: CitedPassage;
+  sentence?: "seeking" | "found" | "none" | "failed";
 };
 
 export type ZoteroAddResult = {

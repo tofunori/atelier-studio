@@ -15,8 +15,10 @@ use std::ops::Range;
 const REF: &str = "{renvoi ";
 const NUMBER: &str = "{numéro ";
 const CITE: &str = "{citation ";
+const PAGE: &str = "{page ";
 
 const NO_NUMBER: &str = "le numéro d'une légende ne se tape pas : action caption pour légender une figure ou un tableau";
+const NO_PAGE: &str = "un numéro de page est tenu par le document : garder {page p14 : 3} là où il est, ou citer la légende par {renvoi p14 : Figure 2}";
 const NO_CITE: &str = "une citation ne s'écrit pas à la main : action cite (clés de cite_search)";
 
 fn refuse<T>(why: impl Into<String>) -> Result<T> {
@@ -31,7 +33,7 @@ fn next<'t>(text: &'t str) -> Option<(&'static str, Range<usize>, &'t str)> {
         let inside = &inside[..inside.find('}')?];
         Some((open, at..at + open.len() + inside.len() + 1, inside))
     };
-    [REF, NUMBER, CITE].into_iter().filter_map(read).min_by_key(|(_, at, _)| at.start)
+    [REF, NUMBER, CITE, PAGE].into_iter().filter_map(read).min_by_key(|(_, at, _)| at.start)
 }
 
 /// Ce que montre une notation, après ses deux points.
@@ -107,7 +109,11 @@ impl Written {
                 out.refs.push(Ref { at: from..out.text.len(), to, form });
             } else {
                 out.text.extend(shown(open, inside).chars());
-                out.copied.push((from..out.text.len(), if open == NUMBER { NO_NUMBER } else { NO_CITE }));
+                out.copied.push((from..out.text.len(), match open {
+                    NUMBER => NO_NUMBER,
+                    PAGE => NO_PAGE,
+                    _ => NO_CITE,
+                }));
             }
             rest = &rest[at.end..];
         }
@@ -144,7 +150,7 @@ impl Written {
             at -= until - r.at.end;
             until = r.at.start;
             let to = format!("p{}", if r.to >= first { r.to + more } else { r.to });
-            let done = ops::apply(d, &Op::InsertRef { paragraph: paragraph.to_string(), at, to, form: r.form, over: None }, true, sig)?;
+            let done = ops::apply(d, &Op::InsertRef { paragraph: paragraph.to_string(), at, to, form: r.form, page: None, over: None }, true, sig)?;
             // Les numéros étaient tapés à la main : ils ne le sont plus.
             if let Some(told) = done.get("numbered") {
                 new["numbered"] = told.clone();
@@ -160,7 +166,8 @@ pub(super) fn rank(paragraph: &str) -> Option<usize> {
 }
 
 /// La légende que nomme `to`, elle-même ou ce qu'elle légende ; l'écriture que
-/// demande `said` (« Figure 2 », « Fig. 2 » ou « 2 »), et comment elle se lira.
+/// demande `said` (« Figure 2 », « Fig. 2 », « 2 » ou « ci-dessus »), et comment elle
+/// se lira.
 fn cited(model: &DocModel, to: &str, said: &str) -> Result<(usize, Form, String)> {
     let Some(p) = rank(to).and_then(|k| model.paragraphs.get(k)) else {
         return refuse(format!("renvoi : « {to} » n'est pas le paragraphe d'une légende (écrire {{renvoi p14 : Figure 2}}, avec le paragraphe que donne read)"));
@@ -172,10 +179,16 @@ fn cited(model: &DocModel, to: &str, said: &str) -> Result<(usize, Form, String)
     let letters = |s: &str| s.chars().filter(|c| c.is_alphabetic()).collect::<String>().to_lowercase();
     let cite = &legend.cite;
     Ok(match (letters(said), cite.short.as_ref()) {
+        _ if aside(model, said) => (own, Form::Above, said.to_string()),
         (w, _) if w.is_empty() && !said.is_empty() => (own, Form::Number, cite.number.clone()),
         (w, Some(short)) if letters(short) == w => (own, Form::Short, short.clone()),
         _ => (own, Form::Full, cite.full.clone()),
     })
+}
+
+/// `said` dit-il seulement où est ce qu'il cite, « ci-dessus » ?
+fn aside(model: &DocModel, said: &str) -> bool {
+    [model.words.above, model.words.below].contains(&said.to_lowercase().as_str())
 }
 
 // ---------------------------------------------------- un passage réécrit
@@ -195,9 +208,10 @@ struct Held {
     said: Vec<char>,
     /// Une citation : son identifiant.
     cite: Option<String>,
-    /// Un renvoi : le rang de la légende qu'il cite, et les mots qui la nomment
-    /// quand il n'en montre que le numéro (« figure », « fig »).
+    /// Un renvoi : le rang de la légende qu'il cite, comment il l'écrit, et les mots
+    /// qui la nomment quand il n'en montre que le numéro (« figure », « fig »).
     to: Option<usize>,
+    form: Form,
     after: Option<Vec<String>>,
 }
 
@@ -219,12 +233,14 @@ impl Held {
                 last.said.extend(seg.text.chars());
                 continue;
             }
-            let name = seg.refers.as_deref().map(str::to_lowercase);
+            // Une page reste où elle est : elle ne se cite pas ailleurs.
+            let name = seg.refers.as_deref().filter(|_| seg.label.as_deref() != Some("pageref")).map(str::to_lowercase);
             let to = name.and_then(|name| model.paragraphs.iter().position(|p| p.anchors.iter().any(|a| a.to_lowercase() == name)));
             let cite = to.and_then(|k| model.paragraphs[k].legend.as_ref()).map(|l| &l.cite).filter(|c| c.number == seg.text);
             let word = |s: &String| s.split(|c: char| !c.is_alphabetic()).find(|w| !w.is_empty()).map(str::to_lowercase);
+            let form = if aside(model, &seg.text) { Form::Above } else if cite.is_some() { Form::Number } else { Form::Full };
             let after = cite.map(|c| [Some(&c.full), c.short.as_ref()].into_iter().flatten().filter_map(word).collect());
-            out.push(Held { at: own, said: seg.text.chars().collect(), cite: seg.cite.clone(), to, after });
+            out.push(Held { at: own, said: seg.text.chars().collect(), cite: seg.cite.clone(), to, form, after });
         }
         out
     }
@@ -281,7 +297,7 @@ fn kept(fields: &[Held], old: &[char], own: usize, new: &mut Written) -> Result<
     for (h, to) in moved {
         let free = |at: &Range<usize>| new.refs.iter().map(|r| &r.at).chain(out.iter().map(|[_, n]| n)).all(|taken| apart(taken, at));
         let found = (0..new.text.len()).filter(|k| h.told(&new.text, *k)).map(|k| k..k + h.said.len()).find(free);
-        new.refs.extend(found.map(|at| Ref { at, to, form: if h.after.is_some() { Form::Number } else { Form::Full } }));
+        new.refs.extend(found.map(|at| Ref { at, to, form: h.form }));
     }
     new.refs.sort_by_key(|r| r.at.start);
     match new.copied.iter().find(|(at, _)| !out.iter().any(|[_, n]| within(at, n))) {
@@ -539,5 +555,35 @@ mod tests {
         let told = json!({"with": "{numéro 2}", "text": "la {renvoi p14 : Figure 2}"});
         assert_eq!(as_shown("insert_paragraph", &told), told);
         assert_eq!(as_shown("comment", &told)["text"], "la Figure 2");
+    }
+
+    /// « ci-dessous » et « page 3 » dans une phrase que l'agent réécrit : ils restent
+    /// vivants, et une page ne s'écrit pas à la main.
+    #[test]
+    fn un_passage_reecrit_garde_ou_est_ce_qu_il_cite() {
+        let dir = tempfile::tempdir().unwrap();
+        let act = typed(dir.path());
+        let path = dir.path().join("article.docx");
+        let mut d = Docx::open(&path).unwrap();
+        let sig = Signature::now("Thierry");
+        for (at, form, page) in [(5, Form::Page, Some("3")), (5, Form::Above, None)] {
+            ops::apply(&mut d, &Op::InsertRef { paragraph: "p0".into(), at, to: "p3".into(), form, page: page.map(str::to_string), over: None }, false, &sig).unwrap();
+        }
+        std::fs::write(&path, d.to_bytes().unwrap()).unwrap();
+        let live = || {
+            let m = Docx::open(&path).unwrap().model().unwrap();
+            let p = &m.paragraphs[0];
+            (p.text.clone(), p.segments.iter().filter(|s| s.refers.is_some() && s.rev != Some("del")).map(|s| s.text.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(live(), ("Débutci-dessouspage\u{a0}3.".into(), vec!["ci-dessous".to_string(), "3".into()]));
+        let read = act("read", json!({})).unwrap().to_string();
+        assert!(read.contains("Début{renvoi p3 : ci-dessous}page\u{a0}{page p3 : 3}."), "{read}");
+        act("edit", json!({"paragraph": "p0", "find": "Début{renvoi p3 : ci-dessous}page\u{a0}{page p3 : 3}.", "with": "Plus {renvoi p3 : ci-dessous}, à la page\u{a0}{page p3 : 3}, la fonte."})).unwrap();
+        assert_eq!(live(), ("Plus ci-dessous, à la page\u{a0}3, la fonte.".into(), vec!["ci-dessous".to_string(), "3".into()]));
+        // Ailleurs, « ci-dessus » se place de lui-même ; une page, non.
+        act("insert_paragraph", json!({"after": "p4", "text": "La figure {renvoi p1 : ci-dessous} le dit."})).unwrap();
+        assert_eq!(texts(dir.path())[5], "La figure ci-dessus le dit.");
+        let e = act("insert_paragraph", json!({"after": "p4", "text": "Voir page {page p3 : 3}."})).unwrap_err();
+        assert!(e.contains("numéro de page est tenu"), "{e}");
     }
 }

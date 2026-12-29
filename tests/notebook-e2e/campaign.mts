@@ -196,7 +196,7 @@ async function campagneAnnotations(browser: import("@playwright/test").Browser, 
     const note = page.locator(".nb-note-editor textarea.atelier-note-input");
     await note.waitFor({ timeout: 3000 });
     await note.fill("pourquoi doubler ?");
-    await note.press("Enter");
+    await note.press("ControlOrMeta+Enter");
     const store = path.join(project, ".fig_thumbs", "pdf_annots.json");
     const saved = await until(async () => fs.readFileSync(store, "utf8").includes("pourquoi doubler ?"), 5000);
     check("note : enregistrée dans le store partagé", saved && !fs.readFileSync(path.join(project, "essai.ipynb"), "utf8").includes("pourquoi"));

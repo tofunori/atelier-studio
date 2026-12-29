@@ -9,7 +9,7 @@ use crate::failure_text::{exited, working_dir};
 use crate::traits::{
     prompts_reformulation_with_options, Provider, ProviderCaps, ReviewError, ReviewRequest,
     ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_SERVER,
-    REVIEW_PROVIDER_TIMEOUT, REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
+    REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -144,7 +144,6 @@ impl CodexProvider {
     async fn run_structured_review(
         &self,
         req: ReviewRequest,
-        delai: Duration,
     ) -> Result<ReviewResponse, ReviewError> {
         if let Some(access) = &req.access {
             let root = std::path::Path::new(&access.project_root);
@@ -189,7 +188,7 @@ impl CodexProvider {
             }
         };
 
-        let recu = tokio::time::timeout(delai, rx).await;
+        let recu = tokio::time::timeout(req.timeout, rx).await;
         self.server.clear_handler(&codex_id).await;
         match recu {
             Err(_) => {
@@ -251,7 +250,7 @@ fn review_thread_opts(req: &ReviewRequest) -> Value {
 /// Codex lit les fichiers par son shell : on le cantonne à la lecture.
 fn review_preamble(req: &ReviewRequest) -> String {
     if req.access.is_none() {
-        return REVIEW_SYSTEM_PROMPT.to_string();
+        return req.system.unwrap_or(REVIEW_SYSTEM_PROMPT).to_string();
     }
     format!(
         "{REVIEW_TOOLS_SYSTEM_PROMPT} Ton bac à sable est en lecture seule : n'utilise le shell que pour lire (cat, rg, ls, sed -n), sans rien écrire ni joindre le réseau."
@@ -1332,7 +1331,7 @@ impl Provider for CodexProvider {
     }
 
     async fn review(&self, req: ReviewRequest) -> Result<ReviewResponse, ReviewError> {
-        self.run_structured_review(req, REVIEW_PROVIDER_TIMEOUT).await
+        self.run_structured_review(req).await
     }
 
     async fn native_command(&self, name: &str, params: Value) -> Result<Value, String> {

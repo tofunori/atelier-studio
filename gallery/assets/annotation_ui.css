@@ -47,8 +47,8 @@
 .atelier-note .atelier-note-actions button[hidden]{display:none}
 .atelier-note .atelier-note-actions button:hover{background:color-mix(in srgb,var(--text-primary,var(--txt,#dadee3)) 8%,transparent);color:var(--text-primary,var(--txt,#dadee3))}
 /* La sortie d'Entrée garde un fond au repos : on voit ce que fera la touche. */
-.atelier-note .atelier-note-actions button:last-child{background:color-mix(in srgb,var(--text-primary,var(--txt,#dadee3)) 8%,transparent);color:var(--text-primary,var(--txt,#dadee3))}
-.atelier-note .atelier-note-actions button:last-child:hover{background:color-mix(in srgb,var(--text-primary,var(--txt,#dadee3)) 14%,transparent)}
+.atelier-note .atelier-note-actions button.note-enter{background:color-mix(in srgb,var(--text-primary,var(--txt,#dadee3)) 8%,transparent);color:var(--text-primary,var(--txt,#dadee3))}
+.atelier-note .atelier-note-actions button.note-enter:hover{background:color-mix(in srgb,var(--text-primary,var(--txt,#dadee3)) 14%,transparent)}
 .atelier-note .atelier-note-actions .delete-note:hover{color:var(--status-error,#e06c75)}
 /* Ce qui précède le champ quand on rouvre une annotation : style, codes, fil. */
 .atelier-note>:not(.atelier-note-row,.annotation-status){margin:8px 8px 8px 0}

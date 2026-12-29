@@ -54,6 +54,7 @@ mod ws_connection;
 mod zotero_extension;
 mod zotero_file;
 mod zotero_pdfs;
+mod zotero_phrase;
 pub mod zotero_watch;
 
 pub use atomic::write_file_atomic;

@@ -54,7 +54,7 @@ async function annotate(page: Page, line: number, from: number, text: string, no
   }), [line, from, text] as const);
   const saved = page.waitForResponse(r => r.url().includes('/pdfannot') && r.request().method() === 'POST');
   await page.locator('#texcPop textarea').fill(note);
-  await page.locator('#texcPop textarea').press('Enter');
+  await page.locator('#texcPop textarea').press('ControlOrMeta+Enter');
   expect((await saved).ok()).toBe(true);
   await expect(page.locator('#texcPop')).toBeHidden();
 }
@@ -143,7 +143,7 @@ test('annotation round: notes wait, the agent proposes in place, accept replaces
     const passage = 'Wildfire smoke lowers glacier albedo and enhances melt.';
     await annotate(page, 1, 0, passage, 'Commencer par le résultat.');
     await annotate(page, 4, 0, 'Glaciers retreat quickly', 'Combien, et depuis quand ?');
-    // Entrée garde les notes : rien n'est parti au chat.
+    // ⌘↩ garde les notes : rien n'est parti au chat.
     expect(await page.evaluate(() => (window as any).__chat.length)).toBe(0);
 
     // Annotations a son icône dans la barre (2026-11-08).
@@ -192,6 +192,12 @@ test('annotation round: notes wait, the agent proposes in place, accept replaces
     await page.keyboard.type('Depuis 2000');
     await expect(page.locator('.texr-question .texr-input')).toHaveValue('Depuis 2000');
     expect(await page.evaluate(() => (window as any).cm.getValue())).toBe(TEX);
+
+    // Dans la boîte d'une autre note, ⌘↩ garde la note : la proposition attend toujours.
+    await annotate(page, 4, 28, 'western Canada', 'Préciser les chaînes.');
+    await expect(block).toBeVisible();
+    expect(await page.evaluate(() => (window as any).cm.getValue())).toBe(TEX);
+    expect(await page.evaluate(() => (window as any).__chat.length)).toBe(1);
 
     // Accepter (⌘↩) remplace le passage et lui seul, puis l'historique est écrit.
     const history = page.waitForResponse(r => r.url().includes('/pdfannot') && r.request().method() === 'POST'

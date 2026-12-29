@@ -11,18 +11,18 @@ use crate::edit::{self, END, target};
 use crate::erase::neighbour;
 use crate::field::{self, Code, fields};
 use crate::float::{self, Way, Wrap};
-use crate::format::{Child, ParaProps, apply_para, children_of, rewrite_paragraphs, set, set_style};
+use crate::format::{Child, ParaProps, apply_para, rewrite_paragraphs, set};
 use crate::model::{DocModel, Para, Segment};
 use crate::moving::{Picked, Thing, move_blocks, own_addition};
-use crate::objects::{new_style, nth_figure, style_id};
+use crate::objects::nth_figure;
 use crate::place::{self, Place, Shift, fill, fresh, lost};
 use crate::story::ranked;
 use crate::structure::{has_section, split};
 use crate::table_move::caption_of;
 use crate::tables::cell_of;
-use crate::walk::{self, Piece, mark_rpr, plain_rpr};
+use crate::walk::{self, Piece, plain_rpr};
 use crate::xml::{self, is_w, w_child};
-use crate::{Docx, Result, Signature, crossref, err, recount, typed};
+use crate::{Docx, Result, Signature, caption_style, crossref, err, hidden, recount, typed};
 use roxmltree::Node;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -85,7 +85,12 @@ fn write(docx: &mut Docx, paragraph: &str, k: usize, ask: &Ask, tracked: bool, s
     let id = format!("p{own}");
     let (_, src) = docx.story_src(&id)?;
     let at = target(&src, &xml::parse(&src)?, &id)?.text.chars().count();
-    Ok(numbered.tell(json!({"paragraph": id, "of": format!("p{of}"), "at": at, "changes": changes})))
+    let mut out = json!({"paragraph": id, "of": format!("p{of}"), "at": at, "changes": changes});
+    let others = caption_style::others(docx, own)?;
+    if others > 0 {
+        out["others"] = json!(others);
+    }
+    Ok(numbered.tell(out))
 }
 
 /// Le rang du paragraphe dans le corps du texte.
@@ -150,10 +155,6 @@ fn beside(docx: &mut Docx, host: usize, pattern: &Pattern, tracked: bool, sig: &
     // Une cellule ne se coupe pas : rien à y retenir.
     let kept = ParaProps { keep_next: cell_of(p).is_none().then_some(true), ..ParaProps::default() };
     let mut props = pattern.props.clone();
-    if pattern.plain {
-        let align = sheet.paragraph(p).align.filter(|a| a == "center" || a == "right");
-        apply_para(&mut props, &ParaProps { align, ..ParaProps::default() }, &sheet.styles, None);
-    }
     // Le cadre qui tient l'image à côté du texte tient aussi sa légende.
     set(&mut props, "framePr", w_child(p, "pPr").and_then(|n| w_child(n, "framePr")).map(|n| src[n.range()].to_string()));
     if pattern.side == Side::Above {
@@ -244,6 +245,7 @@ pub fn relabel(docx: &mut Docx, paragraph: &str, label: &str, tracked: bool, sig
     let mut changes = recounted(&mut trial, &p.id, &l.digits(), &id, tracked, sig)?;
     let from = blank(&p.text.chars().collect::<Vec<_>>(), 0);
     changes.extend(edit::replace_range(&mut trial, &p.id, from, from + l.label.chars().count(), &label, tracked, sig)?.changes);
+    hidden::renew(&mut trial, &[k])?;
     recount::settle(&mut trial)?;
     changes.sort_unstable();
     out["changes"] = json!(changes);
@@ -349,29 +351,31 @@ struct Pattern {
     props: Vec<Child>,
     /// Ses runs : le mot, le champ du numéro, puis ce qu'elle dit.
     body: String,
-    /// Le document n'en avait pas : elle s'aligne comme son image.
-    plain: bool,
 }
 
 /// Un morceau de l'en-tête d'une légende : des mots, ou un champ (`code`) et ce
 /// qu'il montre.
-struct Bit {
-    text: String,
-    rpr: String,
-    code: Option<String>,
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Bit {
+    pub text: String,
+    pub rpr: String,
+    pub code: Option<String>,
 }
 
-/// Ce qu'une légende du document donne en exemple.
-struct Example {
-    props: Vec<Child>,
-    bits: Vec<Bit>,
-    /// Ce qui sépare le numéro de la suite, et la mise en forme de la suite.
-    gap: String,
-    said: String,
+impl Bit {
+    pub(crate) fn words(text: &str) -> Bit {
+        Bit { text: text.into(), rpr: String::new(), code: None }
+    }
+
+    fn field(text: &str, code: String) -> Bit {
+        Bit { text: text.into(), rpr: String::new(), code: Some(code) }
+    }
 }
 
 impl Pattern {
-    /// Celle d'un objet de cette sorte, au paragraphe de rang `home`.
+    /// Celle d'un objet de cette sorte, au paragraphe de rang `home`. Ses voisines
+    /// donnent les mots, le numéro du chapitre et le côté ; l'allure est la même
+    /// pour toutes ([`caption_style`]).
     fn find(docx: &mut Docx, model: &DocModel, home: usize, kind: Kind, ask: &Ask) -> Result<Pattern> {
         let held = held(model);
         let legend = |i: usize| model.paragraphs[i].legend.as_ref();
@@ -387,127 +391,87 @@ impl Pattern {
         let asked = ask.label.as_deref().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty());
         let own = nearest(model, home, &|i, l| asked.as_ref().map_or_else(|| same(i, l), |a| a.to_lowercase() == l.label.to_lowercase()));
         let like = own.or_else(|| nearest(model, home, &same)).or_else(|| nearest(model, home, &|_, l| l.kind != Kind::Equation));
-        let like = like.and_then(|i| Some((&model.paragraphs[i].id, legend(i)?)));
+        let like = like.and_then(|i| Some((i, legend(i)?)));
         let label = match asked {
             _ if own.is_some() => None,
             None => Some(word(model, kind, like.map(|(_, l)| l.label.as_str()))),
             asked => asked,
         };
-        let plain = like.is_none();
-        let own = match like {
-            Some((id, l)) => Example::read(docx, id, l, label.as_deref())?,
-            None => Example::plain(docx, label.as_deref().unwrap_or("Figure"))?,
+        let head = match like {
+            Some((i, l)) => example(docx, &model.paragraphs[i].id, l, label.as_deref(), caption_style::moved_chapter(&model.paragraphs, i, home))?,
+            None => {
+                let label = label.as_deref().unwrap_or("Figure");
+                vec![Bit::words(&format!("{label} ")), Bit::field("1", format!(r"SEQ {} \* ARABIC", series(label, "")))]
+            }
         };
-        Ok(Pattern { side, body: own.body(said(&ask.text, ask.label.as_deref())), props: own.props, plain })
+        // Une liste des figures bâtie sur des entrées cachées la veut aussi.
+        let named = label.as_deref().or(like.map(|(_, l)| l.label.as_str())).unwrap_or_default().to_lowercase();
+        let listed = hidden::model_of(docx, model, home, &|_, l| l.label.to_lowercase() == named)?;
+        let (look, after) = caption_style::fresh(docx, model)?;
+        let text = said(&ask.text, ask.label.as_deref());
+        let mut body: String = head.iter().map(|b| {
+            let run = field::run(&b.text, &look.label);
+            match &b.code {
+                Some(code) => field::write(code, &run, &look.label),
+                None => run,
+            }
+        }).collect();
+        body.push_str(&field::run(after, &look.label));
+        if !text.is_empty() {
+            body.push_str(&field::run(text, &look.text));
+        }
+        if let Some(entry) = listed {
+            body.push_str(&entry.like(head, text));
+        }
+        Ok(Pattern { side, props: look.props, body })
     }
 }
 
-impl Example {
-    /// La légende `l` du paragraphe `id`, sans ce qui ne vaut que pour elle ;
-    /// `label` : un autre mot que le sien.
-    fn read(docx: &mut Docx, id: &str, l: &Legend, label: Option<&str>) -> Result<Example> {
-        let (_, src) = docx.story_src(id)?;
-        let doc = xml::parse(&src)?;
-        let t = target(&src, &doc, id)?;
-        let p = t.node_in(&doc)?;
-        let root = xml::open_tag(&src, doc.root_element());
-        let (mut props, _) = children_of(&root, w_child(p, "pPr").map_or("", |n| &src[n.range()]))?;
-        props.retain(|k| !(k.2 && ["sectPr", "framePr", "pageBreakBefore", "keepNext", "rPr"].contains(&k.0.as_str())));
-        let mark = mark_rpr(&src, p);
-        set(&mut props, "rPr", Some(mark).filter(|m| !m.is_empty()));
-        let text: Vec<char> = t.text.chars().collect();
-        let word = blank(&text, 0)..blank(&text, 0) + l.label.chars().count();
-        let digits = l.digits();
-        let prefix: String = text[l.at..digits.start].iter().collect();
-        // Le même mot autrement écrit (« Fig. ») compte dans la même suite.
-        let id = label.map(|w| series(w, &prefix)).filter(|id| *id != series(&l.label, &prefix));
-        let runs: HashMap<usize, Node> = p.descendants().filter(|n| is_w(*n, "r")).map(|n| (n.range().start, n)).collect();
-        let look = |r: Option<&Node>| r.map(|r| plain_rpr(&src, *r)).unwrap_or_default();
-        let (mut bits, mut said, mut named, mut counted): (Vec<Bit>, Option<String>, bool, bool) = Default::default();
-        let mut push = |text: String, rpr: String, code: Option<String>| match bits.last_mut().filter(|b| b.code.is_none() && code.is_none() && b.rpr == rpr) {
-            Some(last) => last.text.push_str(&text),
-            None if text.is_empty() => {}
-            None => bits.push(Bit { text, rpr, code }),
+/// Le mot et le numéro de la légende `l` du paragraphe `id`, sans ce qui ne vaut que
+/// pour elle. `label` : un autre mot que le sien ; `chapter` : un autre chapitre que
+/// celui qui y est tapé.
+fn example(docx: &mut Docx, id: &str, l: &Legend, label: Option<&str>, chapter: Option<String>) -> Result<Vec<Bit>> {
+    let (_, src) = docx.story_src(id)?;
+    let doc = xml::parse(&src)?;
+    let t = target(&src, &doc, id)?;
+    let text: Vec<char> = t.text.chars().collect();
+    let from = blank(&text, 0);
+    let digits = l.tally(&t);
+    let part = |r: Range<usize>| text[r].iter().collect::<String>();
+    let prefix = part(l.at..digits.start);
+    // Le même mot autrement écrit (« Fig. ») compte dans la même suite.
+    let id = label.map(|w| series(w, &prefix)).filter(|id| *id != series(&l.label, &prefix));
+    let word = label.unwrap_or(&l.label);
+    let mut bits = vec![Bit::words(&(word.to_string() + &part(from + l.label.chars().count()..l.at)))];
+    let mut push = |b: Bit| match bits.last_mut().filter(|last| last.code.is_none() && b.code.is_none()) {
+        Some(last) => last.text.push_str(&b.text),
+        None if b.code.is_none() && b.text.is_empty() => {}
+        None => bits.push(b),
+    };
+    let mut counted = false;
+    let mut typed = String::new();
+    for (piece, span) in t.inline.pieces.iter().zip(&t.spans) {
+        let Some((from, to)) = span.filter(|(a, b)| *a < digits.end && *b > l.at) else { continue };
+        let Some(code) = &piece.code else {
+            typed.push_str(&part(from.max(l.at)..to.min(digits.start).max(from.max(l.at))));
+            continue;
         };
-        for (piece, span) in t.inline.pieces.iter().zip(&t.spans) {
-            let Some((from, to)) = *span else { continue };
-            if let Some(code) = piece.code.as_ref().filter(|_| from < l.text) {
-                let rpr = shown_rpr(&src, p, piece);
-                let read = Code::read(code);
-                let code = match read.name() {
-                    "SEQ" => anew(&read, id.as_deref()),
-                    _ => code.trim().to_string(),
-                };
-                counted |= read.name() == "SEQ";
-                push(piece.text.clone(), rpr, Some(code));
-                continue;
-            }
-            let Some((run, _)) = piece.run else { continue };
-            let rpr = look(runs.get(&t.inline.runs[run].range.start));
-            if from >= l.text {
-                if !piece.text.trim().is_empty() {
-                    said = Some(rpr);
-                    break;
-                }
-                continue;
-            }
-            let part = |r: Range<usize>| text[r.start.clamp(from, to)..r.end.clamp(from, to)].iter().collect::<String>();
-            // Le mot, tel quel ou remplacé.
-            push(part(0..word.start), rpr.clone(), None);
-            match label {
-                Some(label) if from < word.end && to > word.start => {
-                    push(if named { String::new() } else { label.to_string() }, rpr.clone(), None);
-                    named = true;
-                }
-                Some(_) => {}
-                None => push(part(word.clone()), rpr.clone(), None),
-            }
-            // Un numéro tapé devient un champ ; la lettre qui le suivait était à lui.
-            push(part(word.end..digits.start), rpr.clone(), None);
-            if !counted && !l.auto && from < digits.end && to > digits.start {
-                push("1".into(), rpr.clone(), Some(format!(r"SEQ {} \* ARABIC", series(label.unwrap_or(&l.label), &prefix))));
-                counted = true;
-            }
-            push(part(l.at + l.number.chars().count()..l.text), rpr, None);
-        }
-        let gap = if text.get(l.text) == Some(&'\n') { "\n" } else { " " }.to_string();
-        let mut rpr = String::new();
-        if let Some(last) = bits.last_mut() {
-            rpr = last.rpr.clone();
-            if last.code.is_none() {
-                last.text.truncate(last.text.trim_end().len());
-            }
-        }
-        Ok(Example { props, bits, gap, said: said.unwrap_or(rpr) })
+        let read = Code::read(code);
+        push(Bit::words(&std::mem::take(&mut typed)));
+        let count = read.name() == "SEQ";
+        push(Bit::field(&piece.text, if count { anew(&read, id.as_deref()) } else { code.trim().to_string() }));
+        counted |= count;
     }
-
-    /// Sans exemple : « Figure 1. », dans le style des légendes de Word.
-    fn plain(docx: &mut Docx, label: &str) -> Result<Example> {
-        let mut props = Vec::new();
-        set_style(&mut props, style(docx)?.as_deref());
-        apply_para(&mut props, &ParaProps { first: Some(0.0), ..ParaProps::default() }, &docx.sheet()?.styles, None);
-        let bit = |text: &str, code: Option<String>| Bit { text: text.into(), rpr: String::new(), code };
-        let bits = vec![bit(&format!("{label} "), None), bit("1", Some(format!(r"SEQ {} \* ARABIC", series(label, "")))), bit(".", None)];
-        Ok(Example { props, bits, gap: " ".into(), said: String::new() })
+    // Un numéro tapé devient un champ.
+    push(Bit::words(&typed));
+    if !counted {
+        push(Bit::field("1", format!(r"SEQ {} \* ARABIC", series(word, &prefix))));
     }
-
-    /// Les runs d'une légende pareille, qui dit `text`.
-    fn body(&self, text: &str) -> String {
-        let mut out = String::new();
-        for b in &self.bits {
-            let run = field::run(&b.text, &b.rpr);
-            out.push_str(&match &b.code {
-                Some(code) => field::write(code, &run, &b.rpr),
-                None => run,
-            });
-        }
-        // L'espace a déjà l'allure de ce qui va s'écrire après.
-        if self.gap == "\n" {
-            out.push_str(&format!("<w:r>{}<w:br/></w:r>", self.said));
-            return if text.is_empty() { out } else { out + &field::run(text, &self.said) };
-        }
-        out + &field::run(&format!("{}{text}", self.gap), &self.said)
+    if let (Some(chapter), Some(last)) = (chapter, bits.iter_mut().rev().find(|b| b.code.is_none()).filter(|b| b.text.ends_with(&prefix) && !prefix.is_empty())) {
+        last.text.truncate(last.text.len() - prefix.len());
+        last.text.push_str(&chapter);
     }
+    Ok(bits)
 }
 
 /// Le même champ `SEQ`, sans ce qui ne vaut que pour son numéro : l'ordre d'en
@@ -583,18 +547,4 @@ fn word(model: &DocModel, kind: Kind, like: Option<&str>) -> String {
     };
     let loud = like.chars().filter(|c| c.is_alphabetic()).count() > 1 && like.chars().all(|c| !c.is_lowercase());
     if loud { name.to_uppercase() } else { name.to_string() }
-}
-
-/// Le style des légendes. Un document qui n'en a jamais eu n'en porte pas :
-/// celui de Word s'y ajoute, comme Word le fait lui-même.
-fn style(docx: &mut Docx) -> Result<Option<String>> {
-    if let Some(id) = style_id(docx, "caption")? {
-        return Ok(Some(id));
-    }
-    let sheet = docx.sheet()?;
-    if let Some(id) = sheet.captions.iter().min() {
-        return Ok(Some(id.clone()));
-    }
-    let look = r#"<w:uiPriority w:val="35"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:spacing w:after="200" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="44546A" w:themeColor="text2"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>"#;
-    new_style(docx, "caption", "Caption", None, look)
 }

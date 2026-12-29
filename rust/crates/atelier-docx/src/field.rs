@@ -158,6 +158,9 @@ pub(crate) struct Field<'a, 'i> {
     /// Dans la copie de secours d'un dessin (`mc:Fallback`), que Word tient
     /// pareille à l'autre : à écrire comme elle, à ne compter qu'une fois.
     pub spare: bool,
+    /// Ce qu'il montre fait partie du code d'un autre (le numéro d'une entrée
+    /// cachée, `TC "Figure {SEQ Figure \c}"`) : Word l'y écrit comme du code.
+    pub coded: bool,
     /// Les éléments qui l'ouvrent, le séparent et le ferment ; `w:fldSimple`
     /// fait les trois.
     open: Node<'a, 'i>,
@@ -222,8 +225,11 @@ impl<'a, 'i> Reader<'a, 'i> {
                 }
                 // Un champ ne sort pas de sa note ni de sa zone de texte.
                 "footnote" | "endnote" | "comment" | "txbxContent" => self.apart(c, struck, spare, None),
+                // Du code, ou ce que montre un champ dans le code d'un autre.
                 "instrText" | "delInstrText" => {
-                    self.coded(c);
+                    if !self.coded(c) && self.open.iter().any(|o| !o.told) {
+                        self.tell(c, c.text().unwrap_or_default(), struck);
+                    }
                 }
                 _ => match said(c) {
                     Some(text) => self.tell(c, text, struck),
@@ -268,6 +274,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             struck,
             locked: matches!(w_attr(n, "fldLock"), Some("1" | "true" | "on")),
             spare,
+            coded: self.open.iter().any(|o| !o.told),
             open: n,
             separate: None,
             shut: n,
@@ -440,7 +447,7 @@ fn content(text: &str) -> String {
 /// champ montrait, ou celle de son code s'il ne montrait rien.
 pub(crate) fn show(src: &str, f: &Field, text: &str) -> Vec<(Range<usize>, String)> {
     let (head, rest) = match f.texts.split_first() {
-        Some((first, rest)) if !text.is_empty() => (vec![(first.range(), if is_m(*first, "t") { signs(text) } else { content(text) })], rest),
+        Some((first, rest)) if !text.is_empty() => (vec![(first.range(), if is_m(*first, "t") { signs(text) } else { shown_in(f, text) })], rest),
         None if !text.is_empty() => return vec![told(src, f, text)],
         _ => (Vec::new(), &f.texts[..]),
     };
@@ -463,15 +470,21 @@ pub(crate) fn show(src: &str, f: &Field, text: &str) -> Vec<(Range<usize>, Strin
     kept.map(|n| (n.range(), String::new())).chain(head).collect()
 }
 
+/// `text` tel que `f` l'écrit : du texte, ou du code s'il est dans celui d'un autre.
+fn shown_in(f: &Field, text: &str) -> String {
+    if f.coded { format!("<w:instrText xml:space=\"preserve\">{}</w:instrText>", escape_text(text)) } else { content(text) }
+}
+
 /// La retouche qui donne un premier texte à un champ qui n'en montrait pas.
 fn told(src: &str, f: &Field, text: &str) -> (Range<usize>, String) {
     let simple = is_w(f.open, "fldSimple");
     let model = if simple { f.open.children().find(|c| is_w(*c, "r")) } else { Some(run_of(f.separate.unwrap_or(f.open))) };
     let look = Look::of(src, model);
+    let said = if look.math { signs(text) } else { shown_in(f, text) };
     if simple {
         return match inner_range(f.open) {
-            Some(r) => (r.end..r.end, look.run(&look.said(text))),
-            None => (f.open.range(), format!("{}{}</w:fldSimple>", open_tag(src, f.open), look.run(&look.said(text)))),
+            Some(r) => (r.end..r.end, look.run(&said)),
+            None => (f.open.range(), format!("{}{}</w:fldSimple>", open_tag(src, f.open), look.run(&said))),
         };
     }
     let at = before(f.shut);
@@ -481,7 +494,7 @@ fn told(src: &str, f: &Field, text: &str) -> (Range<usize>, String) {
         (None, true) => look.run(SEPARATE),
         (None, false) => SEPARATE.to_string(),
     };
-    (at..at, format!("{sign}{}", if own { look.run(&look.said(text)) } else { look.said(text) }))
+    (at..at, format!("{sign}{}", if own { look.run(&said) } else { said }))
 }
 
 /// L'allure d'un run, ou d'un signe d'équation, sans ses suivis.
@@ -504,10 +517,6 @@ impl Look {
     fn run(&self, inside: &str) -> String {
         let tag = if self.math { "m:r" } else { "w:r" };
         format!("<{tag}>{}{inside}</{tag}>", self.props)
-    }
-
-    fn said(&self, text: &str) -> String {
-        if self.math { signs(text) } else { content(text) }
     }
 }
 

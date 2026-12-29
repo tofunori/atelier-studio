@@ -229,6 +229,10 @@
       "output": "gallery/assets/docx_captions.js"
     },
     {
+      "source": "gallery/src/browser/docx_references.ts",
+      "output": "gallery/assets/docx_references.js"
+    },
+    {
       "source": "gallery/src/browser/docx_page.ts",
       "output": "gallery/assets/docx_page.js"
     },

@@ -41,8 +41,8 @@ export const float = ({x = 0, y, w, h, way = 'square', align}: {x?: number; y: n
 };
 export {run};
 
-/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. `mode` : 15 depuis Word 2013 ; sans `named`, ses paragraphes n'ont pas le paraId que Word leur donne ; `styles` : les siens, en plus de Normal ; `edges` : les paragraphes de son en-tête et de son pied. */
-export function pack(body: string[], notes: string[] = [], mode = 15, named = true, styles = '', edges: {header?: string; footer?: string} = {}): Buffer {
+/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. `mode` : 15 depuis Word 2013 ; sans `named`, ses paragraphes n'ont pas le paraId que Word leur donne ; `styles` : les siens, en plus de Normal ; `edges` : les paragraphes de son en-tête et de son pied ; `lists` : ses numérotations. */
+export function pack(body: string[], notes: string[] = [], mode = 15, named = true, styles = '', edges: {header?: string; footer?: string} = {}, lists = ''): Buffer {
   let ids = 0;
   const own = (xml: string) => xml.replace(/<w:p>/g, (p) => (named ? `<w:p w14:paraId="${(++ids).toString(16).padStart(8, '0').toUpperCase()}">` : p)).replace(/<wp:docPr id="0"/g, () => `<wp:docPr id="${++ids}"`);
   const edge = (['header', 'footer'] as const).filter((kind) => edges[kind]);
@@ -52,10 +52,11 @@ export function pack(body: string[], notes: string[] = [], mode = 15, named = tr
     ['word/settings.xml', `<w:settings ${NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`],
   ];
   if (notes.length) parts.push(['word/footnotes.xml', `<w:footnotes ${NS}>${own(notes.map((n, k) => `<w:footnote w:id="${k + 1}">${n}</w:footnote>`).join(''))}</w:footnotes>`]);
+  if (lists) parts.push(['word/numbering.xml', `<w:numbering ${NS}>${lists}</w:numbering>`]);
   for (const kind of edge) { const tag = kind === 'header' ? 'hdr' : 'ftr'; parts.push([`word/${kind}1.xml`, `<w:${tag} ${NS}>${own(edges[kind]!)}</w:${tag}>`]); }
-  const rels = [['rId1', 'styles', 'styles.xml'], ['rId2', 'settings', 'settings.xml'], ['rId9', 'image', 'media/i.png'], ...(notes.length ? [['rId3', 'footnotes', 'footnotes.xml']] : []), ...edge.map((kind) => [kind, kind, `${kind}1.xml`])]
+  const rels = [['rId1', 'styles', 'styles.xml'], ['rId2', 'settings', 'settings.xml'], ['rId9', 'image', 'media/i.png'], ...(notes.length ? [['rId3', 'footnotes', 'footnotes.xml']] : []), ...(lists ? [['rId4', 'numbering', 'numbering.xml']] : []), ...edge.map((kind) => [kind, kind, `${kind}1.xml`])]
     .map(([id, kind, to]) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`).join('');
-  const kinds: Record<string, string> = {'word/document.xml': 'document.main', 'word/styles.xml': 'styles', 'word/settings.xml': 'settings', 'word/footnotes.xml': 'footnotes', 'word/header1.xml': 'header', 'word/footer1.xml': 'footer'};
+  const kinds: Record<string, string> = {'word/document.xml': 'document.main', 'word/styles.xml': 'styles', 'word/settings.xml': 'settings', 'word/footnotes.xml': 'footnotes', 'word/numbering.xml': 'numbering', 'word/header1.xml': 'header', 'word/footer1.xml': 'footer'};
   const file = (name: string, xml: string): [string, Buffer] => [name, Buffer.from(HEAD + xml)];
   return zip([
     file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'

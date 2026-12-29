@@ -4,6 +4,8 @@ const MAX_NONCE_LENGTH = 128;
 const MAX_URL_LENGTH = 4096;
 const MAX_TITLE_LENGTH = 200;
 const MAX_WORD_LENGTH = 100;
+/** Une phrase d'un Word, et celle d'avant. */
+const MAX_CLAIM_LENGTH = 4000;
 const MAX_TEXT_LENGTH = 100_000;
 /** Les 48 Mo que le serveur accepte (`imageSaves.ts`), une fois codés en texte. */
 const MAX_IMAGE_LENGTH = 65 << 20;
@@ -68,14 +70,20 @@ export type AtelierOpenUrlMessage = {
 /** Dans le lecteur PDF : ouvrir l'article d'une référence dans la Bibliothèque
  *  ou le citer (`ref` = `KEY`, ou `<groupe>/KEY`) ; montrer dans Zotero
  *  l'article qu'on lit (`ref` = la clé de son PDF). `annot` : ouvrir un article
- *  à une de ses annotations, `ref` est alors aussi la clé de son PDF. */
+ *  à une de ses annotations, `ref` est alors aussi la clé de son PDF. `cited` :
+ *  l'ouvrir depuis un Word, à la phrase que cite le texte. */
 export type AtelierZoteroItemMessage = {
   type: "atelier-zotero-item";
   nonce: string;
   action: "open" | "cite" | "reveal";
   ref: string;
   annot?: string;
+  cited?: CitedPassage;
 };
+
+/** La référence telle qu'écrite (`cite`), la phrase du texte où elle est, celle
+ *  d'avant, et la page qu'elle donne. */
+export type CitedPassage = { cite: string; claim: string; before: string; page: string };
 
 /** « Coller » d'un menu du panneau Word : une page ne lit pas le
  *  presse-papiers d'elle-même, l'app fait coller le système là où est le clavier. */
@@ -265,6 +273,12 @@ function isOptionalBoundedString(value: unknown, maxLength: number): value is st
   return value === undefined || isBoundedString(value, maxLength);
 }
 
+function isCitedPassage(value: unknown): value is CitedPassage {
+  const text = (part: unknown, max: number) => typeof part === "string" && part.length <= max;
+  return isRecord(value) && hasOnlyKeys(value, ["cite", "claim", "before", "page"])
+    && text(value.cite, MAX_TITLE_LENGTH) && text(value.claim, MAX_CLAIM_LENGTH) && text(value.before, MAX_CLAIM_LENGTH) && text(value.page, MAX_WORD_LENGTH);
+}
+
 function isValidMessageUrl(value: unknown): value is string {
   if (!isBoundedString(value, MAX_URL_LENGTH)) return false;
   try {
@@ -386,8 +400,9 @@ export function isTrustedAtelierMessage(
     case "atelier-open-url":
       return hasOnlyKeys(data, ["type", "nonce", "url"]) && isOutsideUrl(data.url);
     case "atelier-zotero-item":
-      return hasOnlyKeys(data, ["type", "nonce", "action", "ref", "annot"]) && ["open", "cite", "reveal"].includes(data.action as string)
+      return hasOnlyKeys(data, ["type", "nonce", "action", "ref", "annot", "cited"]) && ["open", "cite", "reveal"].includes(data.action as string)
         && typeof data.ref === "string" && /^(\d{1,20}\/)?[A-Z0-9]{8}$/.test(data.ref)
+        && (data.cited === undefined || (data.action === "open" && data.annot === undefined && isCitedPassage(data.cited)))
         && (data.annot === undefined || (data.action === "open" && isBoundedString(data.annot, MAX_NONCE_LENGTH)));
     case "atelier-open-file":
       return (

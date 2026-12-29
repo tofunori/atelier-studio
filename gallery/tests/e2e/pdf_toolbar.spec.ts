@@ -421,7 +421,7 @@ test('outils de la barre : note unique et personnelle, tampon, zone de texte, ra
   });
 
   // Note : un clic = une pastille centrée sur le point, puis retour à la lecture ;
-  // Entrée garde la note pour soi, rien ne part au chat.
+  // ⌘Entrée garde la note pour soi, rien ne part au chat.
   const note = reader.locator('.pdf-mark-tools [data-tool="note"]');
   await note.click();
   await page.mouse.click(box.x + box.width * 0.5, box.y + 120);
@@ -429,7 +429,7 @@ test('outils de la barre : note unique et personnelle, tampon, zone de texte, ra
   const editor = reader.locator('#annotPop textarea.atelier-note-input');
   await expect(editor).toBeVisible();
   await editor.fill('Revoir la figure');
-  await editor.press('Enter');
+  await editor.press('ControlOrMeta+Enter');
   const pin = reader.locator('.pdfnote');
   await expect(pin).toHaveCount(1);
   const pinBox = await boxOf(pin);

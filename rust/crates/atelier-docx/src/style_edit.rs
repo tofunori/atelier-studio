@@ -173,7 +173,7 @@ fn shed(here: &Here, rpr: Node, taken: &[Child]) -> Result<Option<String>> {
 /// Réécrit un style : `change(bloc, caractères, ce qu'il reçoit de ses parents)`.
 /// Son jumeau de caractère (« Titre 1 Car »), que Word tient à la même allure,
 /// le suit.
-fn rewrite(docx: &mut Docx, style: &str, change: impl FnOnce(&mut Vec<Child>, &mut Vec<Child>, &Look)) -> Result<bool> {
+pub(crate) fn rewrite(docx: &mut Docx, style: &str, change: impl FnOnce(&mut Vec<Child>, &mut Vec<Child>, &Look)) -> Result<bool> {
     let missing = || DocxError(format!("style absent du document : {style}"));
     let src = docx.part(STYLES)?.ok_or_else(missing)?;
     let sheet = docx.sheet()?;

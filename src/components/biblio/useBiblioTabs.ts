@@ -11,6 +11,8 @@ type BiblioTabsState = { tabs: readonly BiblioTab[]; active: string | null };
 
 export type BiblioTabsAction =
   | { type: "open"; item: LibraryItem; target?: PassageTarget | null }
+  /** La phrase que cite un Word, une fois cherchée. */
+  | { type: "sentence"; target: PassageTarget }
   | { type: "activate"; key: string | null }
   | { type: "close"; key: string };
 
@@ -29,6 +31,12 @@ export function reduceTabs(state: BiblioTabsState, action: BiblioTabsAction): Bi
     const wanted = action.target === undefined ? before?.target ?? null : action.target;
     const tab = { key, item, target: wanted && { ...wanted, key: item.key } };
     return { tabs: before ? tabs.map((one) => (one === before ? tab : one)) : [...tabs, tab], active: key };
+  }
+  if (action.type === "sentence") {
+    // L'article a pu se fermer, ou être mené ailleurs, pendant la recherche.
+    const { target } = action;
+    const sought = tabs.find((tab) => tab.target?.key === target.key && tab.target.cited === target.cited);
+    return sought ? { tabs: tabs.map((tab) => (tab === sought ? { ...tab, target } : tab)), active } : state;
   }
   const { key } = action;
   if (action.type === "activate") {

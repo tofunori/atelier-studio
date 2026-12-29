@@ -16,7 +16,7 @@ use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
 use crate::typed::{self, Automated};
-use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, sections, structure, style_edit, toc};
+use crate::{Docx, Result, Signature, caption_edit, caption_style, comments, crossref, edit, equation, err, hidden, link, recount, sections, structure, style_edit, toc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -176,10 +176,14 @@ pub enum Op {
     CaptionLabel { paragraph: String, label: String },
     /// Une légende au-dessus de son image ou de son tableau, ou au-dessous.
     CaptionSide { paragraph: String, side: caption_edit::Side },
+    /// La même allure et la même forme à toutes les légendes du document : celles de
+    /// Word, ou de son gabarit. Jamais en suivi, comme un style.
+    CaptionStyle { #[serde(flatten)] rule: caption_style::Rule },
     /// Renvoi à la légende du paragraphe `to`, à la position `at` : « Figure 2 »,
-    /// « Fig. 2 » ou « 2 », qui reste au bon numéro. `over` : à la place du texte
-    /// qui va de `at` jusque-là.
-    InsertRef { paragraph: String, at: usize, to: String, #[serde(default)] form: crossref::Form, #[serde(default)] over: Option<Until> },
+    /// « Fig. 2 » ou « 2 », qui reste au bon numéro ; « page 3 » (`page`, que donne la
+    /// page de l'éditeur) ou « ci-dessus », qui la suivent. `over` : à la place du
+    /// texte qui va de `at` jusque-là.
+    InsertRef { paragraph: String, at: usize, to: String, #[serde(default)] form: crossref::Form, #[serde(default)] page: Option<String>, #[serde(default)] over: Option<Until> },
     /// Table des matières, ou liste des figures ou des tableaux, à la position `at` :
     /// une ligne par titre jusqu'au niveau `levels`, ou par légende. Jamais en suivi.
     InsertToc { paragraph: String, at: usize, #[serde(default)] of: toc::Of, #[serde(default)] levels: Option<u8> },
@@ -284,6 +288,7 @@ impl Op {
             Op::ResizeImage { .. } => "taille d'image",
             Op::WrapImage { .. } => "habillage d'image",
             Op::InsertCaption { .. } | Op::CaptionLabel { .. } | Op::CaptionSide { .. } => "légende",
+            Op::CaptionStyle { .. } => "style des légendes",
             Op::InsertRef { .. } => "renvoi",
             Op::InsertToc { .. } | Op::UpdateToc { .. } | Op::DeleteToc { .. } | Op::TocPages { .. } => "table des matières",
             Op::SetImageAlt { .. } => "texte de remplacement",
@@ -419,7 +424,9 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         return play(docx, op, tracked, sig);
     }
     let (listed, bare) = (toc::trace(docx), if op.takes_away() { sections::hollow(docx) } else { 0 });
+    let entries = hidden::seen(docx);
     let mut result = counted(docx, op, tracked, sig)?;
+    hidden::follow(docx, &entries)?;
     // Ce qu'une page couchée montrait est parti : elle aussi.
     if op.takes_away() && sections::hollow(docx) > bare {
         sections::tidy(docx)?.into_iter().for_each(|shift| tell(&mut result, shift));
@@ -594,7 +601,8 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
         Op::InsertCaption { paragraph, ask } => caption_edit::insert(docx, paragraph, ask, tracked, sig)?,
         Op::CaptionLabel { paragraph, label } => caption_edit::relabel(docx, paragraph, label, tracked, sig)?,
         Op::CaptionSide { paragraph, side } => caption_edit::turn(docx, paragraph, *side, tracked, sig)?,
-        Op::InsertRef { paragraph, at, to, form, over } => crossref::insert(docx, paragraph, *at, over.as_ref(), to, *form, tracked, sig)?,
+        Op::CaptionStyle { rule } => caption_style::unify(docx, rule, sig)?,
+        Op::InsertRef { paragraph, at, to, form, page, over } => crossref::insert(docx, paragraph, *at, over.as_ref(), to, *form, page.as_deref(), tracked, sig)?,
         Op::InsertToc { paragraph, at, of, levels } => toc::insert(docx, paragraph, *at, *of, *levels, sig)?,
         Op::UpdateToc { paragraph, levels } => toc::update(docx, paragraph, *levels, sig)?,
         Op::DeleteToc { paragraph } => toc::remove(docx, paragraph)?,
@@ -701,7 +709,8 @@ fn para_line(p: &crate::model::Para, held: &HashMap<String, &str>) -> String {
                 // Un renvoi, et la légende qu'il cite.
                 _ if s.refers.is_some() => {
                     let to = s.refers.as_ref().and_then(|name| held.get(&name.to_lowercase())).copied().unwrap_or("perdu");
-                    format!("{{renvoi {to} : {}}}", s.text)
+                    let kind = if s.label.as_deref() == Some("pageref") { "page" } else { "renvoi" };
+                    format!("{{{kind} {to} : {}}}", s.text)
                 }
                 Some("seq") => format!("{{numéro {}}}", s.text),
                 Some(l) => format!("{{champ {l} : {}}}", s.text),

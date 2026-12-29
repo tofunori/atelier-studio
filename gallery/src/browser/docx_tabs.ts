@@ -130,6 +130,11 @@ function createDocxTabsApi() {
       }
     }
   }
+  /** Écarte de `by` points chaque espace de la première ligne d'un paragraphe (`--fw`). */
+  function loosen(el: HTMLElement, by: number) {
+    el.classList.toggle("d-fw", by > 0);
+    if (by > 0) el.style.setProperty("--fw", css(by)); else el.style.removeProperty("--fw");
+  }
   const tabsIn = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>(".d-tb"));
   /** Les paragraphes posés : la clé sous laquelle ils l'ont été, et leur allure alors. */
   const done = new WeakMap<HTMLElement, { key: string; form: number[] }>();
@@ -148,6 +153,7 @@ function createDocxTabsApi() {
     done.delete(el);
     el.classList.add("d-t0");
     el.classList.remove("d-far");
+    loosen(el, 0);
     for (const x of Array.from(el.querySelectorAll<HTMLElement>(".d-ov"))) { x.classList.remove("d-ov"); x.style.removeProperty("--ov"); }
     for (const tab of tabsIn(el)) {
       sizes.delete(tab);
@@ -322,29 +328,56 @@ function createDocxTabsApi() {
     }
     return moves;
   }
+  /** Les espaces de la première ligne, d'où finit `bottom`, que le navigateur étire
+   *  avec celles d'une tabulation : toutes, ou celles qui suivent `after`. */
+  function gaps(el: HTMLElement, bottom: number, after?: HTMLElement): number {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
+    let n = 0, held = 0;
+    for (let t = walk.nextNode() as Text | null; t; t = walk.nextNode() as Text | null) {
+      if (after?.contains(t)) { n = held = 0; continue; }
+      for (const word of t.data.matchAll(/[ \u00a0]|[^ \u00a0]+/g)) {
+        if (word[0] === " " || word[0] === "\u00a0") { held++; continue; }
+        range.setStart(t, word.index);
+        range.setEnd(t, word.index + 1);
+        // En tête de ligne, WebKit donne d'abord un rectangle vide au bout de la ligne d'avant.
+        const all = range.getClientRects(), q = all[all.length - 1];
+        if (!q) continue;
+        if ((q.top + q.bottom) / 2 > bottom) return n;
+        n += held;
+        held = 0;
+      }
+    }
+    return n;
+  }
   /** Les lignes d'un paragraphe justifié vont jusqu'au bord : le navigateur étire aussi les
    *  espaces d'avant une tabulation, et la tabulation elle-même. Rend ce qu'il faut lui ôter
-   *  pour qu'elle finisse encore à sa place. */
+   *  pour qu'elle finisse encore à sa place. La place ainsi gagnée ferait monter un mot :
+   *  les espaces de la première ligne la reprennent, elles qui s'étirent de toute façon. */
   function level(job: Job, host: DocxTabHost): (() => void)[] {
     const { el, goal, even } = job, { pt } = host, box = el.getBoundingClientRect(), rows = host.lines(el), moves: (() => void)[] = [], { grows } = engine();
     if (even!.turns++ > 8) return moves;
     if (foldsOf(rows) !== even!.lines) {
-      // La place gagnée a fait monter un mot : mieux vaut un taquet manqué d'un cheveu qu'une autre ligne.
+      // Un mot est monté quand même : mieux vaut un taquet manqué d'un cheveu qu'une autre ligne.
       even!.turns = 9;
-      return even!.sizes.map(([tab, size]) => () => write(tab, size));
+      return [() => loosen(el, 0), ...even!.sizes.map(([tab, size]) => () => write(tab, size))];
     }
     job.ink = [];
-    for (const { parts } of rows) {
-      let gone = 0;
+    for (const { parts, bottom, more } of rows) {
+      let gone = 0, freed = 0, from: HTMLElement | undefined;
       for (const p of parts) {
         const tab = tabOf(p), to = tab && goal.get(tab);
         if (!tab || !to) continue;
         const { q } = p, had = sizes.get(tab)!, size = parseFloat(getComputedStyle(tab).fontSize) / pt, end = q.right + (grows ? 0 : had.m * pt);
-        const off = to.at - (end - box.left) / pt;
-        if (Math.abs(off - (had.n ? 0 : gone)) > NEAR && to.at - (q.left - box.left) / pt > size / 2) moves.push(() => write(tab, had.n ? { ...had, n: had.n + off } : { ...had, m: had.m + off - gone }));
+        // Lu ici : `gone` aura changé quand ces écritures se feront.
+        const off = to.at - (end - box.left) / pt, by = off - (had.n ? 0 : gone);
+        const now = Math.abs(by) > NEAR && to.at - (q.left - box.left) / pt > size / 2 ? { ...had, ...(had.n ? { n: had.n + by } : { m: had.m + by }) } : had;
+        if (now !== had) moves.push(() => write(tab, now));
         gone = off;
+        const was = even!.sizes.find(([x]) => x === tab)?.[1] || now;
+        if (now.n) { freed = was.n - now.n; from = tab; } else freed += was.m - now.m;
         job.ink.push(lead(tab, to.leader, (q.left - host.sheet) / pt, (end - host.sheet) / pt + had.o, (q.right - host.sheet) / pt, size, pt));
       }
+      if (moves.length && more && parts === rows[0].parts) { const n = gaps(el, bottom, from); moves.push(() => loosen(el, n ? freed / n : 0)); }
     }
     return moves;
   }

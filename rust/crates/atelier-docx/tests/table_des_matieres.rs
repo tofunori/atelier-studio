@@ -222,9 +222,9 @@ fn les_listes_des_figures_et_des_tableaux() {
     let home = told["paragraph"].as_str().unwrap().to_string();
     let cap = play(&mut d, json!({"op": "insert_caption", "paragraph": home, "label": "Figure", "text": "La glace."}), false, "Thierry");
     let all = lines(&mut d);
-    assert_eq!(all[..3], ["Figure 1. Le glacier.|1", "Figure 2. La glace.|1", "Figure 3. La neige.|1"], "{all:?}");
+    assert_eq!(all[..3], ["Figure 1. Le glacier.|1", "Figure 2\u{a0}: La glace.|1", "Figure 3. La neige.|1"], "{all:?}");
     let at: usize = cap["paragraph"].as_str().unwrap()[1..].parse().unwrap();
-    assert_eq!(texts(&mut d)[at], "Figure 2. La glace.", "le résultat vise la légende, la liste grandie comprise : {cap}");
+    assert_eq!(texts(&mut d)[at], "Figure 2\u{a0}: La glace.", "le résultat vise la légende, la liste grandie comprise : {cap}");
     sound(&d);
 }
 

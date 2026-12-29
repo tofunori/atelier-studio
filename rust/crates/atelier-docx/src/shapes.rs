@@ -199,7 +199,7 @@ impl Shape {
 
 /// Couleurs et épaisseurs de trait du thème du document.
 pub(crate) struct Palette {
-    colors: crate::chart::Theme,
+    pub(crate) colors: crate::chart::Theme,
     /// Épaisseurs des trois traits du thème (`a:lnStyleLst`), en points.
     line_w: [f32; 3],
 }

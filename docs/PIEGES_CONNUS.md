@@ -916,10 +916,11 @@ au-dessus poussait donc la ligne lue), ou l'on corrigeait deux images trop tard.
   (`shownLines`). Écrire `scrollTop`, même à sa propre valeur, arrête un
   défilement doux en cours.
 - En Lecture, la page qui défile vers un passage compte pour ce passage (`heading`),
-  tant qu'elle s'en approche. Deux pièges. Le défilement d'avant court encore une
+  tant qu'elle s'en approche. Trois pièges. Le défilement d'avant court encore une
   image ou deux après qu'on en a demandé un autre : s'éloigner au départ ne veut pas
-  dire qu'on a emmené la page ailleurs. Et un passage déjà à l'écran n'arrête pas une
-  page qui s'en va : il faut l'y rappeler. Chromium sous Linux ne montre pas le
+  dire qu'on a emmené la page ailleurs. Un passage déjà à l'écran n'arrête pas une
+  page qui s'en va : il faut l'y rappeler. Et une page qui se recale puis repart
+  (`resume`) garde ce qu'elle savait de sa route. Chromium sous Linux ne montre pas le
   premier, sauf avec `--disable-lcd-text --enable-prefer-compositing-to-lcd-text`,
   qui le font défiler à part de la page, comme sur le Mac.
 - Une ligne de plus de 20 000 caractères n'est pas dessinée en entier et sa
@@ -1433,6 +1434,14 @@ tables ; `docx_toc.ts` lit où tombe chaque titre et montre la ligne sous la mai
   taquets tiennent le texte par sa fin, son milieu ou sa virgule. `seat` lit donc la ligne
   affichée, écrit la fin de chacune, puis relit ; à refaire dès que le texte change de largeur.
 - Un paragraphe redessiné sans passer par `seat` montre ses tabulations à rien.
+- Une ligne justifiée se pose à gauche (`d-tl`), puis `level` la reprend étirée : le navigateur
+  élargit aussi la tabulation et les espaces d'avant elle. Ce qu'on leur ôte ferait monter un
+  mot de la ligne suivante ; les espaces de la première ligne le reprennent (`--fw`).
+- `--fw` tient dans `::first-line`, et WebKit ne remesure rien quand seule cette règle change :
+  il garde des lignes fausses. Le millième posé sur le paragraphe (`.d-fw`) l'y oblige.
+- En tête de ligne, WebKit donne d'abord à une lettre un rectangle vide, au bout de la ligne
+  d'avant : lire le dernier de `getClientRects()`, pas le premier.
+- L'alignement peut venir du style : la règle le dit aux tabulations (`tabRule`).
 - Les points de suite sont dessinés (`::after`), pas écrits : ils ne sont ni dans le texte ni
   dans la copie, et un clic sur eux ne doit rien toucher.
 
@@ -1552,8 +1561,8 @@ demandes `dry` (`Desk.sent`).
   pas. Le texte de remplacement est dans `img.alt` et dans « Texte de remplacement… ».
 
 **L'annoter** (`figNote`, `figSend`) : la boîte de note des passages, sur une sélection d'un
-seul caractère, U+FFFC, celui de l'image (`figOf`). ✓ ou Entrée la garde en commentaire Word,
-la bulle ou ⌘Entrée joint la figure et la note au chat.
+seul caractère, U+FFFC, celui de l'image (`figOf`). ✓ ou ⌘Entrée la garde en commentaire Word,
+la bulle ou Entrée joint la figure et la note au chat.
 
 - Une figure ne prend jamais la teinte d'une note (`tints`) : `::highlight` se peint par-dessus
   l'image dans Chromium et en fausse les couleurs. Elle a un contour (`ringFigs`, `.cmt`,
@@ -1567,6 +1576,37 @@ la bulle ou ⌘Entrée joint la figure et la note au chat.
 
 Pour vérifier : `docx_legendes.spec.ts` et `docx_images.spec.ts` (Chromium et WebKit),
 `src/App.images.test.tsx`, `src/components/chat/FigureAnnotationCard.test.tsx`.
+
+## 47. Les légendes ont une seule allure, et une liste peut les lire dans un champ caché (2026-12-29)
+
+`caption_style.rs` tient l'allure commune (`caption_style`), `hidden.rs` les entrées `TC`,
+`crossref.rs` les renvois ; `docx_studio.ts` montre « Style des légendes… » (`askCaptions`).
+
+**L'allure**
+- Une légende neuve ne copie PAS sa voisine : elle prend l'allure choisie pour le document, celle
+  de Word sans choix (« Figure 2.1 : texte », petit italique). Décision de Thierry, 2026-12-29.
+- Le choix vit dans le fichier (`w:docVars`, `AtelierLegendes`, dans `settings.xml`), avec le
+  gabarit d'avant : c'est lui qui permet d'y revenir.
+- Rien de tout cela n'est suivi, comme un style changé dans Word : ⌘Z le défait, ✕ ne le
+  refuse pas. La fenêtre et le bandeau n'écrivent qu'un geste, quel que soit le nombre de légendes.
+- La ponctuation suit la langue du document : « Figure 1 : » en français, « Figure 1: » en anglais.
+- « Tout uniformiser » n'est offert qu'après une légende posée, si d'autres ont une autre allure.
+
+**La liste des figures d'un gabarit de thèse**
+- Elle peut se bâtir sur des champs `TC` cachés (`TOC \f F`) et non sur les numéros (`TOC \c`).
+  Sans son entrée, une figure y manque même après F9. Une légende neuve prend donc une entrée
+  comme celles de ses voisines, et son titre suit le texte tant qu'il en est le début.
+- Une entrée répète le numéro : tout ce qui recompte (`recount.rs`) doit la recompter aussi.
+- Uniformiser n'ajoute pas les entrées qui manquaient déjà.
+
+**Les renvois à la page et « ci-dessus »**
+- « ci-dessus » est un `REF \p` : le moteur sait l'ordre du texte, et l'écrit seul.
+- « page 1 » est un `PAGEREF` : le moteur ignore les pages, l'écran les lui dit comme pour une
+  table des matières (`toc_pages`, §43), donc jamais à l'ouverture. Seuls les nôtres suivent
+  (signet `_Ref` et `\* MERGEFORMAT`) ; un `PAGEREF` reçu de Word attend son F9.
+
+Pour vérifier : `cargo test -p atelier-docx --test style_des_legendes --test entrees_cachees
+--test renvoyer`, `docx_captions.test.mts` et `docx_legendes.spec.ts` (Chromium).
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
@@ -1643,3 +1683,13 @@ Pour vérifier : `pdf_menus.spec.ts`.
 - **Un bouton de `.doc-foot` ignore `hidden`** (`display:inline-flex`) : écrire la règle `[hidden]` (voir § 13).
 
 Pour vérifier : `pdf_page`, `pdf_links`, `pdf_nav`, `pdf_find`, `pdf_refs` et `pdf_outline` (`.test.mts`), et `pdf_{links,back,find,reference,outline}.spec.ts`.
+
+## Word et lecteur PDF : une référence mène à la phrase citée (2026-12-29)
+- **Le chemin** : `docx_references.ts` souligne et ouvre ; `POST /docx/references` relie le texte à la liste de références puis à Zotero ; l'app ouvre l'article (`atelier-zotero-item` avec `cited`), demande la phrase (`zoteroPhrase`) et mène le lecteur (`atelier-pdf-passage` avec `sentence`). Au survol, rien ne part à l'agent : la phrase ne se cherche qu'au clic.
+- **Une référence se relie par la liste du document**, pas par les noms : les mêmes auteurs et la même année désignent souvent deux articles. Sans entrée unique, rien n'est proposé.
+- **L'agent rend un numéro, jamais une phrase** : le texte montré vient de l'article. Au moindre doute il rend 0 et le pied dit « Aucune phrase claire » ; un passage voisin aurait l'air juste. Une panne n'est pas gardée, une phrase trouvée l'est (`zotero-phrases.json`).
+- **Des polices de PDF ne disent pas leurs lettres** : PDFium rend alors des signes, sans erreur. `lisible` (`library.rs`) passe au texte que Zotero en garde ; il n'a pas de pages, `page` est nul et le lecteur cherche dans tout le PDF.
+- **Une cible peut arriver avant les pages** : `goToLinkedPassage` la garde jusqu'à `pdf-document-changed`. Elle se perdait.
+- **La phrase arrive plus tard que le clic.** L'onglet ne bouge que s'il attend encore cette référence (`cited`, le même objet), et ce qui a été choisi dans l'article entre-temps reste choisi.
+
+Pour vérifier : `docx_references.spec.ts`, `pdf_zotero.spec.ts`, `BiblioSurface.test.tsx`, `cargo test -p atelier-zotero`, `library::phrase` (atelier-kb), `zotero_phrase` (atelier-runtime).

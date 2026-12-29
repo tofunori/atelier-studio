@@ -341,6 +341,10 @@ body.fig-drag :is(#figui,#selbar){visibility:hidden}
 .d-tb{letter-spacing:0}
 .d-t0 .d-tb{tab-size:0}
 .d-p.d-tl{text-align:left}
+/* WebKit ne remesure pas ses lignes quand seule la première change : le millième posé sur
+   le paragraphe l'y oblige. */
+.d-p.d-fw{word-spacing:calc(var(--fw) / 1000)}
+.d-p.d-fw::first-line{word-spacing:var(--fw)}
 .d-tb.d-tn::before{content:"\A";white-space:pre}
 /* Points de suite : dessinés à côté du fil, ils ne déplacent rien. */
 .d-tb[data-ld]::after{content:attr(data-ld);display:inline-block;width:0;white-space:pre;line-height:0;text-indent:var(--ld-x);letter-spacing:var(--ld-g);pointer-events:none}
@@ -424,7 +428,7 @@ body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srg
 /* Le passage où agit une petite fenêtre, pendant qu'elle a le clavier. */
 ::highlight(docx-held){background-color:color-mix(in srgb,var(--doc-sel) 30%,transparent)}
 /* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien ou un renvoi le suit. */
-body.d-follow #paper :is([data-link],[data-refers]){cursor:pointer}
+body.d-follow #paper :is([data-link],[data-refers]),body.d-follow.cx-on #paper .d-p{cursor:pointer}
 .chip{--tint:color-mix(in srgb,currentColor 7%,transparent);border-radius:6px;padding:0 4px;background:var(--tint);white-space:nowrap}
 .chip.fld{white-space:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 /* Un champ ou un appel de note n'occupe que son texte, comme chez Word : sa pastille déborde sur les blancs voisins sans déplacer une lettre. */
@@ -753,7 +757,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 
 /* ---- menus (modèle commun d'Atelier : sans bordure, ombre douce) ---- */
 /* En sombre, un fond de contrôle plein se confond avec une surface élevée : filets et fonds y sont translucides, comme sur la barre. */
-.menu,.pop,.find,#selbar{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
+.menu,.pop,.find,.toast,#selbar{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
 .menu{position:fixed;z-index:var(--z-popover,120);min-width:180px;max-height:60vh;overflow:auto;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);opacity:0;transform:translateY(-4px);transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none}
 .menu.show{opacity:1;transform:none;pointer-events:auto}
 .mi{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;font-weight:400;color:var(--text-primary);text-align:left;cursor:pointer;white-space:nowrap}
@@ -858,6 +862,7 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .p-seg{display:flex;gap:2px;height:28px;padding:2px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset))}
 .p-seg button{flex:1 1 auto;min-width:0;padding:0 4px;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);white-space:nowrap;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
 .p-seg button:hover{color:var(--text-primary)}
+.p-seg button:disabled{color:var(--text-disabled,var(--text-muted));pointer-events:none}
 .p-seg button[aria-checked="true"]{background:var(--press);color:var(--text-primary);font-weight:500}
 .p-seg button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
 .pop .p-chk{grid-column:1/-1;display:flex;align-items:center;gap:8px;color:var(--text-primary)}
@@ -871,6 +876,10 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .p-list:is(:hover,.open){background:var(--press)}
 .p-list span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .p-list svg{flex:none;color:var(--text-muted)}
+.p-list:disabled{color:var(--text-disabled,var(--text-muted));pointer-events:none}
+.p-list:disabled svg{color:inherit}
+.pop .c-foot [data-x="font"]{margin-right:auto;padding-left:0}
+.c-foot [data-x="font"]:hover{background:transparent}
 .p-gis{display:flex;align-items:center;gap:2px}
 .p-gis .p-al{width:136px;margin-left:auto}
 .p-al button{display:grid;place-items:center}
@@ -980,6 +989,17 @@ body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
 .refcard .rf-v img{max-width:240px;max-height:120px}
 .refcard p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden;margin:0 4px}
 .refcard p>b:first-child{font-weight:500;color:var(--text-primary)}
+/* La fiche d'une référence : l'article cité, et le bouton qui y mène. */
+.cxcard{display:flex;flex-direction:column;gap:4px;box-sizing:border-box;width:360px;padding:12px;line-height:16px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.cxcard.live{cursor:pointer}
+.cxcard.show{pointer-events:auto}
+.cxcard>b{font-size:13px;line-height:18px;font-weight:500;color:var(--text-primary);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.cxcard>p{margin:0;color:var(--text-secondary);overflow-wrap:anywhere}
+.cx-foot{display:flex;align-items:center;min-height:28px;margin:4px -4px -4px 0}
+.cx-none{font-size:11px}
+.cxcard .cx-go{margin-left:auto;padding:0 8px 0 12px;background:var(--press)}
+.cxcard.live:hover .cx-go{background:color-mix(in srgb,var(--text-primary) 16%,transparent)}
+::highlight(docx-cited){text-decoration:underline 1px color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:.22em}
 .rf-p{display:flex;justify-content:space-between;gap:12px;margin:4px 4px 0;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .citepal .cdet{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 12px;padding:12px}
 .citepal .cdet>label{font-size:12px;color:var(--text-muted)}
@@ -1014,6 +1034,8 @@ body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
 .toast.err{color:var(--status-error)}
 .toast.act.show{pointer-events:auto}
 .toast .ub{margin-left:8px;padding:0;border:0;background:none;font:inherit;font-weight:500;color:var(--text-primary);cursor:pointer}
+.toast.ask{padding-right:4px}
+.toast .btn{height:24px;margin-left:8px;border-radius:999px}
 .toast .ub kbd{margin-left:6px;font:inherit;font-weight:400;color:var(--text-muted)}
 
 /* ---- barre d'état ---- */

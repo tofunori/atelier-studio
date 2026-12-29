@@ -973,7 +973,8 @@ fn balanced(src: &str, n: Node, marks: &str) -> String {
 }
 
 /// Les pages que montre maintenant chaque titre (`_Toc…` → « 12 »), dans nos tables et
-/// dans celle où est `paragraph`. Hors suivi, comme Word qui met à jour un champ.
+/// dans celle où est `paragraph`, et chaque légende (`_Ref…`) dans nos renvois « page 3 »
+/// ([`crate::crossref::turns`]). Hors suivi, comme Word qui met à jour un champ.
 pub fn turn_pages(docx: &mut Docx, paragraph: Option<&str>, pages: &HashMap<String, String>) -> Result<Value> {
     let asked = paragraph.map(|p| holding(docx, p)).transpose()?;
     let sheet = docx.sheet()?;
@@ -986,19 +987,38 @@ pub fn turn_pages(docx: &mut Docx, paragraph: Option<&str>, pages: &HashMap<Stri
     let mut edits = Vec::new();
     for f in all.iter().filter(|f| !f.locked && spans.iter().any(|s| s.start < f.at.start && f.at.end <= s.end)) {
         let code = Code::read(&f.code);
-        let page = code.arg(0).filter(|_| code.name() == "PAGEREF").and_then(|m| pages.get(m)).filter(|p| (1..=12).contains(&p.len()) && p.chars().all(char::is_alphanumeric));
-        if let Some(page) = page.filter(|p| **p != f.text) {
+        if let Some(page) = turned(&code, pages).filter(|p| **p != f.text) {
             edits.extend(crate::field::show(&src, f, page));
         }
     }
-    let changed = edits.len();
+    let mut changed = edits.len();
     let out = xml::splice(&src, edits)?;
     drop((found, all, paras));
     drop(doc);
     if changed > 0 {
         docx.set_part(DOCUMENT, out);
     }
+    for part in docx.story_parts() {
+        let Some(src) = docx.part(&part)?.filter(|s| s.contains("PAGEREF _Ref")) else { continue };
+        let doc = xml::parse(&src)?;
+        let mut edits = Vec::new();
+        for f in fields(doc.root()).iter().filter(|f| !f.locked && !f.struck) {
+            let code = Code::read(&f.code);
+            if let Some(page) = turned(&code, pages).filter(|p| crate::crossref::turns(&code) && **p != f.text) {
+                edits.extend(crate::field::show(&src, f, page));
+            }
+        }
+        changed += edits.len();
+        if !edits.is_empty() {
+            docx.set_part(&part, xml::splice(&src, edits)?);
+        }
+    }
     Ok(json!({"changed": changed, "tracked": false}))
+}
+
+/// La page que `pages` donne à ce que vise le champ `code`.
+fn turned<'p>(code: &Code, pages: &'p HashMap<String, String>) -> Option<&'p String> {
+    code.arg(0).filter(|_| code.name() == "PAGEREF").and_then(|m| pages.get(m)).filter(|p| crate::crossref::is_page(p))
 }
 
 // ---------------------------------------------------------------------------

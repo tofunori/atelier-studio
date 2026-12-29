@@ -24,6 +24,7 @@ import { usePdfSearch } from "./biblio/pdfSearch";
 import type { Folder, Place } from "./biblio/places";
 import type { ItemRow } from "./biblio/rows";
 import { click, only } from "./biblio/selection";
+import { aimSentence } from "./biblio/sentence";
 import { connectLibrary, followCollection, markItems, useLibrary } from "./biblio/store";
 import type { Hit, LibraryItem, PassageTarget } from "./biblio/types";
 import { useAddPdfs } from "./biblio/useAddPdfs";
@@ -126,7 +127,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   usePassages(library, (one, target) => {
     if (!view.itemRows.some((row) => row.item.id === one.id)) view.showEverything();
     picked.choose(one);
-    read(one, target ?? { key: one.key });
+    read(one, aimSentence(one, target ?? { key: one.key }, (found) => dispatch({ type: "sentence", target: found })));
     requestAnimationFrame(() => list.current?.reveal(String(one.id)));
   });
 

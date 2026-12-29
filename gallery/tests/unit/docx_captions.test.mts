@@ -7,7 +7,7 @@ import type {DocxCaptionsApi, DocxLegend} from "../../src/browser/docx_captions.
 const source = await readFile(new URL("../../assets/docx_captions.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxCaptionsApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {}, Array, Math}, {filename: "docx_captions.js"});
-const {named, captioned, spanOf, list, near, tagAt, nextTag, homes, recounted, older, told} = module.exports;
+const {named, captioned, spanOf, list, near, tagAt, nextTag, homes, recounted, older, told, sample, ways} = module.exports;
 const plain = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
 
 type Model = Parameters<typeof list>[0];
@@ -165,4 +165,23 @@ test("ce qu'un geste a rendu automatique se dit comme on le dirait", () => {
   assert.equal(say(0, 3), "3 renvois se numérotent maintenant tout seuls.");
   assert.equal(say(1, 1), "1 légende et 1 renvoi se numérotent maintenant tout seuls.");
   assert.equal(say(7, 12), "7 légendes et 12 renvois se numérotent maintenant tout seuls.");
+});
+
+test("un numéro et ce qui le suit se montrent comme la page les écrira", () => {
+  const french = {figure: "Figure", table: "Tableau", equation: "Équation", above: "ci-dessus", below: "ci-dessous"}, english = {...french, table: "Table"};
+  const all = (chapter: string | null, words = french) => (["colon", "dot", "tab", "space"] as const).map((after) => sample({chapter, after}, words).replace(/\u00a0/g, "~"));
+  assert.deepEqual(all(null), ["Figure~1~:", "Figure~1.", "Figure~1~→", "Figure~1"]);
+  assert.deepEqual(all("-"), ["Figure~2-1~:", "Figure~2-1.", "Figure~2-1~→", "Figure~2-1"]);
+  assert.equal(all(null, english)[0], "Figure~1:", "pas d'espace devant les deux-points en anglais");
+});
+
+test("un renvoi dit aussi la page de ce qu'il cite, et s'il est plus haut ou plus bas", () => {
+  const words = {figure: "Figure", table: "Tableau", equation: "Équation", above: "ci-dessus", below: "ci-dessous"};
+  const m = doc([text("a"), caption("Figure", "1", "Une."), text("b"), text("note", {story: "n1"})], {words}), [c] = list(m);
+  const from = (at: number, page = "3") => plain(ways(m, c, at, page));
+  assert.deepEqual(from(0), {full: "Figure 1", number: "1", page: "page\u00a03", above: "ci-dessous"});
+  assert.equal(from(2).above, "ci-dessus");
+  assert.equal(from(1).above, undefined, "elle-même");
+  assert.equal(from(3).above, undefined, "une note n'est ni plus haut ni plus bas");
+  assert.equal(from(2, "").page, undefined, "sa page n'est pas encore connue");
 });
