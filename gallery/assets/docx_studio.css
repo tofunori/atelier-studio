@@ -988,8 +988,8 @@ body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
 .cxcard>p{margin:0;color:var(--text-secondary);overflow-wrap:anywhere}
 .cx-foot{display:flex;align-items:center;min-height:28px;margin:4px -4px -4px 0}
 .cx-none{font-size:11px}
-.cx-go{margin-left:auto;padding:0 8px 0 12px}
-.cxcard.live:hover .cx-go{background:var(--press)}
+.cxcard .cx-go{margin-left:auto;padding:0 8px 0 12px;background:var(--press)}
+.cxcard.live:hover .cx-go{background:color-mix(in srgb,var(--text-primary) 16%,transparent)}
 ::highlight(docx-cited){text-decoration:underline 1px color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:.22em}
 .rf-p{display:flex;justify-content:space-between;gap:12px;margin:4px 4px 0;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .citepal .cdet{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 12px;padding:12px}

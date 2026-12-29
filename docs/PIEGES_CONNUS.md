@@ -1643,3 +1643,13 @@ Pour vérifier : `pdf_menus.spec.ts`.
 - **Un bouton de `.doc-foot` ignore `hidden`** (`display:inline-flex`) : écrire la règle `[hidden]` (voir § 13).
 
 Pour vérifier : `pdf_page`, `pdf_links`, `pdf_nav`, `pdf_find`, `pdf_refs` et `pdf_outline` (`.test.mts`), et `pdf_{links,back,find,reference,outline}.spec.ts`.
+
+## Word et lecteur PDF : une référence mène à la phrase citée (2026-12-29)
+- **Le chemin** : `docx_references.ts` souligne et ouvre ; `POST /docx/references` relie le texte à la liste de références puis à Zotero ; l'app ouvre l'article (`atelier-zotero-item` avec `cited`), demande la phrase (`zoteroPhrase`) et mène le lecteur (`atelier-pdf-passage` avec `sentence`). Au survol, rien ne part à l'agent : la phrase ne se cherche qu'au clic.
+- **Une référence se relie par la liste du document**, pas par les noms : les mêmes auteurs et la même année désignent souvent deux articles. Sans entrée unique, rien n'est proposé.
+- **L'agent rend un numéro, jamais une phrase** : le texte montré vient de l'article. Au moindre doute il rend 0 et le pied dit « Aucune phrase claire » ; un passage voisin aurait l'air juste. Une panne n'est pas gardée, une phrase trouvée l'est (`zotero-phrases.json`).
+- **Des polices de PDF ne disent pas leurs lettres** : PDFium rend alors des signes, sans erreur. `lisible` (`library.rs`) passe au texte que Zotero en garde ; il n'a pas de pages, `page` est nul et le lecteur cherche dans tout le PDF.
+- **Une cible peut arriver avant les pages** : `goToLinkedPassage` la garde jusqu'à `pdf-document-changed`. Elle se perdait.
+- **La phrase arrive plus tard que le clic.** L'onglet ne bouge que s'il attend encore cette référence (`cited`, le même objet), et ce qui a été choisi dans l'article entre-temps reste choisi.
+
+Pour vérifier : `docx_references.spec.ts`, `pdf_zotero.spec.ts`, `BiblioSurface.test.tsx`, `cargo test -p atelier-zotero`, `library::phrase` (atelier-kb), `zotero_phrase` (atelier-runtime).
