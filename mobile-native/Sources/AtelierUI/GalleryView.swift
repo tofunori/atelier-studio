@@ -104,8 +104,9 @@ struct GalleryView: View {
                         FilterChip(symbol: "xmark", label: "Effacer les filtres") { workspace.galleryFilter.clear() }
                     }
                     FilterChip(symbol: filter.favorites ? "star.fill" : "star", label: "Favoris seulement", selected: filter.favorites) { workspace.galleryFilter.favorites.toggle() }
+                    // A count says how many there are: it waits for the last files.
                     ForEach(content.formats) { entry in
-                        FilterChip(title: entry.format.name, count: entry.count, selected: filter.formats.contains(entry.id)) { workspace.galleryFilter.toggle(entry.id) }
+                        FilterChip(title: entry.format.name, count: workspace.gallery.partial ? nil : entry.count, selected: filter.formats.contains(entry.id)) { workspace.galleryFilter.toggle(entry.id) }
                     }
                 }
                 .padding(.horizontal, 14)

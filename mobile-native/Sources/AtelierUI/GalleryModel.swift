@@ -485,7 +485,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             offset = next
         }
     }
-    static let busyMac = "Ton Mac a beaucoup de demandes. L’app réessaie toute seule."
+    static let busyMac = "Ton Mac a beaucoup de demandes.\nL’app réessaie toute seule."
     /// Asks again on its own when the Mac has too much to do, or still reads the project.
     private func patientRequest(_ components: [String], query: [URLQueryItem], etag: String?, news: ((ListingNews) -> Void)?) async throws -> (status: Int, data: Data, etag: String?) {
         var left = pauses[...]
