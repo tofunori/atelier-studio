@@ -385,16 +385,37 @@ final class PDFFinder {
         guard !matches.isEmpty else { return }
         index = (index + by + matches.count) % matches.count
     }
-    /// The words as a page writes them: cut by a line, with or without accents.
+    /// The words as a page writes them: cut by a line, with or without accents, two or three letters set as one sign.
     static func pattern(_ words: String) -> String? {
         let accents: [Character: String] = ["a": "aàâäáãå", "c": "cç", "e": "eéèêë", "i": "iîïíì", "n": "nñ", "o": "oôöóòõ", "u": "uùûüú", "y": "yÿý"]
-        let parts = words.split(whereSeparator: \.isWhitespace).map { word in
-            word.lowercased().map { letter -> String in
+        let cut = "(?:-\\s*\\n\\s*)?"
+        let parts = words.split(whereSeparator: \.isWhitespace).map { word -> String in
+            let typed = Array(word.lowercased())
+            let letters = typed.map { letter -> String in
                 let plain = String(letter).folding(options: .diacriticInsensitive, locale: nil)
                 if let first = plain.first, plain.count == 1, let family = accents[first] { return "[\(family)]\\p{M}*" }
                 return letter == "’" || letter == "'" ? "['’]" : NSRegularExpression.escapedPattern(for: String(letter))
-            }.joined(separator: "(?:-\\s*\\n\\s*)?")
+            }
+            var pieces: [String] = [], place = 0
+            while place < typed.count {
+                let known = signs(String(typed[place...].prefix(3)), last: place + 3 >= typed.count, cut: cut)
+                let next = place + max(1, known.length), apart = letters[place..<next].joined(separator: cut)
+                pieces.append(known.signs.isEmpty ? apart : "(?:" + (known.signs + [apart]).joined(separator: "|") + ")")
+                place = next
+            }
+            return pieces.joined(separator: cut)
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\\s+")
+    }
+    /// « coeﬃcient », « ﬁre »: the signs a page may set for the first of these letters, and how many letters they stand for.
+    /// At the end of what is typed, a sign that goes on past it counts too.
+    private static func signs(_ next: String, last: Bool, cut: String) -> (length: Int, signs: [String]) {
+        if next == "ffi" { return (3, ["\u{FB03}", "\u{FB00}" + cut + "i", "f" + cut + "\u{FB01}"]) }
+        if next == "ffl" { return (3, ["\u{FB04}", "\u{FB00}" + cut + "l", "f" + cut + "\u{FB02}"]) }
+        if next.hasPrefix("ff") { return (2, last && next.count == 2 ? ["[\u{FB00}\u{FB03}\u{FB04}]"] : ["\u{FB00}"]) }
+        if next.hasPrefix("fi") { return (2, ["\u{FB01}"]) }
+        if next.hasPrefix("fl") { return (2, ["\u{FB02}"]) }
+        if next == "f", last { return (1, ["[\u{FB00}-\u{FB04}]"]) }
+        return (1, [])
     }
 }

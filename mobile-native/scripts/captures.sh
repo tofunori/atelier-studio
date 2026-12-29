@@ -4,9 +4,11 @@
 set -euo pipefail
 UDID="$1"; APP="$2"; OUT="$3"; shift 3
 SCENES=("$@")
-[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep home-tailscale chat chat-request chat-running chat-writing chat-asleep chat-notes chat-attach chat-settings chat-settings-old chat-models chat-panel new-chat new-chat-place new-chat-settings files files-filtered files-list files-filters files-folders files-projects web-page figure figure-zone figure-remarks figure-actions compare search attach-to-chat articles articles-collection articles-plan articles-favorites articles-sort articles-file articles-marks article articles-search word word-review word-changes word-comment word-outline word-look word-rephrase tex tex-review tex-write tex-pdf tex-fault tex-versions tex-find tex-look tex-notes tex-note markdown table table-row notebook code-review pdf pdf-pen pdf-ink pdf-look pdf-text pdf-text-figure pdf-text-table pdf-text-note pdf-text-select pdf-text-look pdf-text-plan pdf-find pdf-notes pdf-article pdf-note pdf-select calculations calculation calculation-stopped settings appearance)
+[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep home-tailscale chat chat-request chat-running chat-writing chat-asleep chat-notes chat-attach chat-settings chat-settings-old chat-models chat-panel new-chat new-chat-place new-chat-settings files files-filtered files-list files-filters files-folders files-projects web-page figure figure-zone figure-remarks figure-actions compare search attach-to-chat articles articles-collection articles-plan articles-favorites articles-sort articles-file articles-marks article articles-search word word-review word-changes word-comment word-outline word-look word-rephrase tex tex-review tex-write tex-pdf tex-fault tex-versions tex-find tex-look tex-notes tex-note markdown table table-row notebook code-review pdf pdf-pen pdf-ink pdf-look pdf-text pdf-text-figure pdf-text-table pdf-text-note pdf-text-select pdf-text-look pdf-text-plan pdf-text-real pdf-text-real-code pdf-text-real-note pdf-text-real-table pdf-text-real-list pdf-find pdf-notes pdf-article pdf-note pdf-select calculations calculation calculation-stopped settings appearance)
 # Le sombre se vérifie sur les écrans dont les couleurs diffèrent le plus.
 DARK=" home chat chat-request chat-notes chat-settings new-chat-settings files files-filters files-folders figure word word-review tex tex-review table-row notebook pdf pdf-text pdf-text-figure pdf-text-table pdf-text-select pdf-note articles articles-sort articles-marks calculations calculation-stopped settings "
+# Un article publié, pour le mode lecture : le simulateur le lit sur le Mac, l'app ne le contient pas.
+PAPER="$(cd "$(dirname "$0")/../.." && pwd)/scripts/public-demo/papers/brms-2017.pdf"
 ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
 mkdir -p "$OUT"
 xcrun simctl boot "$UDID" 2>/dev/null || true
@@ -21,7 +23,7 @@ for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
   for scene in "${SCENES[@]}"; do
     [ "$look" = light ] || [ $# -gt 0 ] || [[ "$DARK" == *" $scene "* ]] || continue
-    xcrun simctl launch --terminate-running-process "$UDID" "$ID" --example "$scene" >/dev/null
+    xcrun simctl launch --terminate-running-process "$UDID" "$ID" --example "$scene" --paper "$PAPER" >/dev/null
     # Un écran encore vide pèse presque rien : la machine n'a pas fini d'ouvrir l'app.
     # Celui de l'iPad a presque deux fois plus de points.
     [[ "$scene" == pad* ]] && least=200000 || least=110000

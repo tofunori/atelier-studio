@@ -156,6 +156,15 @@ final class DocumentTests: XCTestCase {
         XCTAssertNotNil(accented.range(of: pattern, options: [.regularExpression, .caseInsensitive]))
         XCTAssertNotNil("les gla-\nciers".range(of: try XCTUnwrap(PDFFinder.pattern("glaciers")), options: [.regularExpression, .caseInsensitive]))
         XCTAssertNil(PDFFinder.pattern("   "))
+        // Two or three letters set as one sign, whole or cut by the line.
+        func finds(_ typed: String, _ page: String) throws -> Bool {
+            page.range(of: try XCTUnwrap(PDFFinder.pattern(typed)), options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        for (typed, page) in [("coefficient", "the coeﬃcient of"), ("coefficient", "the coef-\nﬁcient of"), ("coefficient", "the coefficient of"), ("wildfire", "a wildﬁre near"), ("wildfire", "a wild-\nfire near"),
+                              ("effect", "an eﬀect on"), ("effect", "an ef-\nfect on"), ("snowflake", "a snowﬂake"), ("coeff", "the coeﬃcient"), ("coef", "the coeﬃcient"), ("eff", "effet"), ("off", "oﬀ")] {
+            XCTAssertTrue(try finds(typed, page), typed + " / " + page)
+        }
+        XCTAssertFalse(try finds("fire", "ﬂy")); XCTAssertFalse(try finds("effect", "affect"))
     }
     @MainActor func testThePlanOfAPdfNamesItsPages() throws {
         let headings = PDFHeading.all(in: try XCTUnwrap(PDFDocument(data: ExampleWorkspace.article())))
