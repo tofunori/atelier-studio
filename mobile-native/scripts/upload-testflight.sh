@@ -97,8 +97,10 @@ cat >"$work/ExportOptions.plist" <<PLIST
 </plist>
 PLIST
 
+# Xcode emballe l'app avec le rsync d'Apple, qu'il prend dans le PATH. Celui de
+# Homebrew ne connaît pas --extended-attributes : « exportArchive Copy failed ».
 log "Envoi sur App Store Connect"
-xcodebuild -exportArchive -archivePath "$archive" \
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$archive" \
   -exportOptionsPlist "$work/ExportOptions.plist" -exportPath "$work/export" \
   -allowProvisioningUpdates \
   || fail 5 "l'envoi a échoué. La fiche de l'app existe-t-elle dans App Store Connect pour $bundle_id ?"
