@@ -108,6 +108,7 @@ describe("settings defaults", () => {
       modelEfforts: { "claude:claude-sonnet-5": "low", "claude:claude-opus-5": "max", "claude:claude-opus-5-6": "high" },
       autoReview: { ...DEFAULT_SETTINGS.autoReview, provider: "claude", model: "claude-opus-4-8" },
       consignesAssist: { provider: "claude", model: "claude-haiku-4-5-20251001" },
+      phraseAssist: { provider: "claude", model: "claude-opus-4-8" },
     }));
     const s = loadSettings();
     expect(s.defaultModel).toEqual({ claude: "claude-opus-5-6[1m]", codex: "gpt-5.6-terra" });
@@ -117,6 +118,7 @@ describe("settings defaults", () => {
     expect(s.modelEfforts).toEqual({ "claude:claude-sonnet-5-6": "low", "claude:claude-opus-5-6": "high" });
     expect(s.autoReview.model).toBe("claude-opus-5-6");
     expect(s.consignesAssist.model).toBe("claude-haiku-5-5");
+    expect(s.phraseAssist.model).toBe("claude-opus-5-6");
     // Le miroir disque (antérieur) repasse par la même migration.
     expect(migrateRetired({ favoriteModels: { claude: ["claude-sonnet-5"] } }))
       .toEqual({ favoriteModels: { claude: ["claude-sonnet-5-6"] } });

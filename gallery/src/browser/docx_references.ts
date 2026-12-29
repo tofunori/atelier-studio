@@ -79,7 +79,7 @@ function createDocxReferencesApi() {
     return `${what}<div class="cx-foot">${none}${go || ""}</div>`;
   }
 
-  const WAIT = 280, GRACE = 260, FRESH = 15_000, KEPT = 200;
+  const WAIT = 280, GRACE = 260, FRESH = 15_000, RETRY = 1000, KEPT = 200;
 
   function mount(host: ReferenceHost) {
     const { paper } = host;
@@ -102,7 +102,7 @@ function createDocxReferencesApi() {
       }
       if (!read.asked && Date.now() - read.at > FRESH) {
         const mine = read;
-        mine.asked = host.read(text, cites).then((found) => { mine.found = found; }, () => undefined).then(() => { mine.at = Date.now(); mine.asked = undefined; then(); });
+        mine.asked = host.read(text, cites).then((found) => { mine.found = found; mine.at = Date.now(); }, () => { mine.at = Date.now() - FRESH + RETRY; }).then(() => { mine.asked = undefined; then(); });
       }
       return read.found;
     }

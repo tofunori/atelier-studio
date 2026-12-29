@@ -231,3 +231,21 @@ test('docx: de retour de l’article, le Word est où on l’a laissé', async (
   await expect(shown(word)).toHaveCount(0);
   expect(await underlined(word)).toEqual([]);
 });
+
+test('docx: la fiche vient au premier survol, même après une lecture ratée', async ({page, word}) => {
+  // un seul déplacement, sans clic dans le Word : le paragraphe n'est pas encore lu
+  const at = await word.place(FIRST);
+  await page.mouse.move(at.x, at.y);
+  await expect(shown(word)).toBeVisible();
+
+  let broken = 0;
+  await page.route('**/docx/references', (route) => (broken++ ? route.fallback() : route.fulfill({status: 422, json: {error: 'base occupée'}})));
+  const other = await word.place('Bergeron 2020');
+  await page.mouse.move(other.x, other.y);
+  await expect.poll(() => broken).toBe(1);
+  await expect(shown(word)).toHaveCount(0);
+  await page.waitForTimeout(1100);
+  await page.mouse.move(other.x + 2, other.y);
+  await expect(card(word).locator('b')).toHaveText('Ash on three invented glaciers');
+  await expect(shown(word)).toBeVisible();
+});

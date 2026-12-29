@@ -14,6 +14,7 @@ pub struct FakeProvider {
     delay_ms: u64,
     structured_review: bool,
     review_text: String,
+    review_error: Option<String>,
     /// Durée simulée d'une relecture : sert à montrer qu'elle ne retient ni
     /// la fin du tour ni le tour suivant.
     review_delay_ms: u64,
@@ -31,6 +32,7 @@ impl FakeProvider {
             delay_ms: 5,
             structured_review: false,
             review_text: String::new(),
+            review_error: None,
             review_delay_ms: 0,
             review_log: std::sync::Arc::default(),
             turn_events: Vec::new(),
@@ -51,6 +53,13 @@ impl FakeProvider {
     pub fn with_review_json(mut self, text: impl Into<String>) -> Self {
         self.structured_review = true;
         self.review_text = text.into();
+        self
+    }
+
+    /// Chaque relecture échoue, avec ce message.
+    pub fn with_review_error(mut self, message: impl Into<String>) -> Self {
+        self.structured_review = true;
+        self.review_error = Some(message.into());
         self
     }
 
@@ -155,9 +164,10 @@ impl Provider for FakeProvider {
         if self.review_delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(self.review_delay_ms)).await;
         }
-        Ok(ReviewResponse {
-            text: self.review_text.clone(),
-        })
+        match &self.review_error {
+            Some(message) => Err(ReviewError::Provider(message.clone())),
+            None => Ok(ReviewResponse { text: self.review_text.clone() }),
+        }
     }
 }
 

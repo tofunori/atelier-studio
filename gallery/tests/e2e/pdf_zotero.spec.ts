@@ -173,8 +173,10 @@ test('sans phrase claire, le pied le dit et l’article reste où il est', async
   await aim({sentence: 'none'});
   await expect(foot).toHaveText('Aucune phrase claire');
   expect([await at(), await chosen()]).toEqual([before, '']);
-  await aim({sentence: 'failed'});
+  await aim({sentence: 'failed', reason: 'Codex : modèle refusé'});
   await expect(foot).toHaveText('La phrase n’a pas pu être cherchée');
+  await foot.hover();
+  await expect(frame.locator('#atelierTooltip, .atelier-tooltip').first()).toHaveText('Codex : modèle refusé');
   expect(await at()).toBe(before);
   // la référence donne une page : l'article y va
   await aim({page: 3, sentence: 'none'});
