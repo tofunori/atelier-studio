@@ -198,3 +198,36 @@ test('docx: une citation de Zotero montre sa fiche au survol et se modifie au cl
   await expect(page.locator('.cxcard.show')).toHaveCount(0);
   expect(await chip.getAttribute('title')).toBe(title);
 });
+
+test('docx: de retour de l’article, le Word est où on l’a laissé', async ({page, word}) => {
+  const frame = page.locator('iframe');
+  const show = (visible: boolean) => frame.evaluate((el: HTMLIFrameElement, visible) => {
+    el.style.display = visible ? '' : 'none';
+    el.contentWindow!.postMessage({type: 'atelier-tab-visibility', visible}, '*');
+  }, visible);
+  await frame.evaluate((el) => { el.style.height = '420px'; });
+  await page.mouse.move(600, 300);
+  await page.mouse.wheel(0, 260);
+  await page.waitForTimeout(400);
+  const before = await word.place('Bergeron 2020');
+  await page.keyboard.down('ControlOrMeta');
+  await page.mouse.move(before.x, before.y, {steps: 3});
+  await expect.poll(() => underlined(word)).toEqual(['Bergeron 2020']);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.up('ControlOrMeta');
+  // l'article prend la place du Word, puis on revient
+  await show(false);
+  await page.waitForTimeout(500);
+  await show(true);
+  await expect.poll(() => word.place('Bergeron 2020')).toEqual(before);
+  await expect(shown(word)).toHaveCount(0);
+  // une fiche encore ouverte en partant ne l'est plus au retour
+  await hover(page, word, 'Bergeron 2020');
+  await expect(shown(word)).toBeVisible();
+  await show(false);
+  await page.mouse.move(5, 300);
+  await show(true);
+  await expect(shown(word)).toHaveCount(0);
+  expect(await underlined(word)).toEqual([]);
+});

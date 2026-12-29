@@ -227,6 +227,8 @@ function createDocxReferencesApi() {
     }, { passive: true });
     document.documentElement.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") { point = null; hide(); } });
     window.addEventListener("blur", hide);
+    // Un autre onglet a pris la place du Word : rien ne l'attend au retour.
+    document.addEventListener("visibilitychange", () => { if (document.hidden) { point = null; hide(); } });
     window.addEventListener("scroll", () => { point = null; hide(); }, { capture: true, passive: true });
     window.addEventListener("keydown", (e) => { if (!e.metaKey && !e.ctrlKey) { if (over) quiet = cited(over); hide(); } }, { capture: true, passive: true });
     paper.addEventListener("pointerdown", (e) => {
