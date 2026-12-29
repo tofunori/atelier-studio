@@ -154,6 +154,25 @@ start_fake_atelier
 check "arrêt : un processus étranger n'est pas touché" 'alive "$BYSTANDER"'
 kill -KILL "$BYSTANDER" 2>/dev/null
 
+# Un serveur MCP dont le CLI est mort : dans le groupe de l'app, sans parent.
+# L'app a ici son propre groupe, comme lancée par `open`.
+rm -f "$WORK/mcp"
+python3 -c '
+import os, subprocess, sys
+os.setpgrp()
+subprocess.run(["bash", "-c", "sleep 300 >/dev/null 2>&1 & echo $! >\"$1\"", "_", sys.argv[2]])
+os.execv(sys.argv[1], [sys.argv[1], "300"])
+' "$WORK/$RELANCE_NOM_APP" "$WORK/mcp" &
+APP_ALONE=$!
+echo "$APP_ALONE" >>"$PIDS_FILE"
+disown "$APP_ALONE"
+tries=0
+while { [ ! -s "$WORK/mcp" ] || [ -z "$(app_pids)" ]; } && [ "$tries" -lt 40 ]; do sleep 0.1; tries=$((tries + 1)); done
+MCP_PID="$(cat "$WORK/mcp")"
+check "orphelin : dans le groupe de l'app, hors de ses descendants" '[ "$(pgid_of "$MCP_PID")" = "$APP_ALONE" ] && ! descendants "$APP_ALONE" | grep -qx "$MCP_PID"'
+(stop_atelier) >"$WORK/stop4.out" 2>&1
+check "orphelin : arrêté avec l'app" '[ $? = 0 ] && ! alive "$APP_ALONE" && ! alive "$MCP_PID"'
+
 # --- Lancé depuis Atelier ? ---------------------------------------------
 
 cat >"$SERVERS/atelier-studio-server" <<'EOF2'

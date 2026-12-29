@@ -71,6 +71,16 @@ group_alive() {
 pgid_of() { ps -o pgid= -p "$1" 2>/dev/null | tr -d ' '; }
 
 app_pids() { pgrep -x "$APP_PROCESS" 2>/dev/null; }
+# Processus des groupes $1 (mots séparés par des espaces) dont le parent a
+# disparu : ils ne descendent plus de l'app, mais tournent toujours en son nom.
+orphans_of() {
+  local group pid
+  for group in $1; do
+    for pid in $(pgrep -g "$group" 2>/dev/null); do
+      [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = 1 ] && printf '%s\n' "$pid"
+    done
+  done
+}
 server_pids() { pgrep -f -- "$SERVERS_PATTERN" 2>/dev/null; }
 studio_pids() { pgrep -f -- "${SERVERS_PATTERN}atelier-studio-server" 2>/dev/null; }
 
@@ -126,8 +136,11 @@ in_list() {
 # détachés atelier-run, jobs nohup du terminal intégré, noyaux, outils),
 # que l'arrêt laisse vivre et liste. SIGTERM d'abord, SIGKILL après
 # GRACE_SECONDS.
+# Un serveur MCP dont le CLI est mort garde le groupe de l'app sans en
+# descendre. Oublié, il survit sous le nom Atelier.garde et macOS redemande
+# sans fin l'accès à Documents (2026-12-29) : les orphelins s'arrêtent aussi.
 stop_atelier() {
-  local own_pgid roots root_groups pids groups kept pid group waited survivors
+  local own_pgid roots orphans root_groups pids groups kept pid group waited survivors
   own_pgid="$(pgid_of $$)"
   roots="$(app_pids; server_pids)"
   roots="$(printf '%s\n' $roots | sort -un)"
@@ -141,10 +154,11 @@ stop_atelier() {
     [ -n "$group" ] && [ "$group" != "$own_pgid" ] && ! in_list "$group" "$root_groups" \
       && root_groups="$root_groups $group"
   done
-  pids="$roots"
+  orphans="$(orphans_of "$root_groups")"
+  pids="$roots $orphans"
   groups=""
   kept=""
-  for pid in $(descendants $roots | sort -un); do
+  for pid in $(descendants $roots $orphans | sort -un); do
     group="$(pgid_of "$pid")"
     [ -n "$group" ] || continue
     if in_list "$group" "$root_groups"; then
