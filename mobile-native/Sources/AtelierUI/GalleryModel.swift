@@ -309,6 +309,11 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     }
     /// What a Mac would have said, for the screens shown without one.
     func pretend(views: [SavedView], seen: [String: (count: Int, latest: Date?)]) { macViews = views; self.seen = seen }
+    /// A project still being read: its first files, or the reason for the wait.
+    func pretend(reading reason: String?) {
+        if reason != nil { remoteItems = [] }
+        busy = true; partial = reason == nil; delay = reason
+    }
     private func place(of item: GalleryArtifact) -> Int? {
         remoteItems.firstIndex { $0.fileID == item.fileID && $0.projectID == item.projectID }
     }
@@ -480,6 +485,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             offset = next
         }
     }
+    static let busyMac = "Ton Mac a beaucoup de demandes. L’app réessaie toute seule."
     /// Asks again on its own when the Mac has too much to do, or still reads the project.
     private func patientRequest(_ components: [String], query: [URLQueryItem], etag: String?, news: ((ListingNews) -> Void)?) async throws -> (status: Int, data: Data, etag: String?) {
         var left = pauses[...]
@@ -489,7 +495,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             let body = (try? JSONSerialization.jsonObject(with: answer.data)) as? [String: Any]
             let said = answer.status == 503 ? body?["error"] as? String : nil
             guard let pause = left.popFirst() else { throw GalleryError.message(said ?? "Ton Mac a trop de demandes en ce moment. Réessaie dans une minute.") }
-            news?(.waiting(said ?? "Ton Mac a beaucoup de demandes. L’app réessaie toute seule."))
+            news?(.waiting(said ?? Self.busyMac))
             try await Task.sleep(for: pause)
         }
     }

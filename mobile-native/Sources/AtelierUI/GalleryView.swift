@@ -54,7 +54,8 @@ struct GalleryView: View {
                 else if let problem = workspace.gallery.error { NoticeLine(text: problem, action: ("Réessayer", { Task { await workspace.gallery.refresh() } })) }
                 if files.all.isEmpty { nothing } else {
                     Section {
-                        if content.count == 0 { noMatch(filter) }
+                        // While the others arrive, nobody can say that no file answers.
+                        if content.count == 0 { if workspace.gallery.partial { nothing } else { noMatch(filter) } }
                         ForEach(content.sections) { section in
                             title(section, first: section.id == content.sections.first?.id)
                             if look == .grid { grid(section.items, reviews) } else { list(section.items, reviews) }
@@ -203,7 +204,7 @@ struct GalleryView: View {
         case "files-filters": workspace.galleryFilter.formats = ["png", "svg", "pdf"]; order = .recent; look = .grid; panel = .filters
         case "files-folders": workspace.galleryFilter.folder = "figures"; order = .recent; look = .grid; panel = .folders
         case "files-projects": order = .recent; look = .grid; panel = .projects
-        case "files": order = .recent; look = .grid
+        case "files", "files-partial": order = .recent; look = .grid
         default: break
         }
         #endif

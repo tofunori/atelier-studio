@@ -44,7 +44,7 @@
 | `POST /remote/v1/send` | chat:send | oui (ack ; stream live limité) |
 | `POST /remote/v1/interrupt` | chat:send | oui |
 | `POST /remote/v1/interaction` | chat:interact | oui |
-| `GET /remote/v1/gallery/{projectId}` | gallery:read | oui |
+| `GET /remote/v1/gallery/{projectId}` | gallery:read | oui (+ ETag ; `limit` jusqu’à 5 000, 500 par défaut ; les pages avec `snapshot` ont leur propre budget) |
 | `GET /remote/v1/file/{fileId}` | files:read | oui (+ ETag/Range) |
 | Admin `/remote/admin/*` | admin token + loopback | oui |
 
