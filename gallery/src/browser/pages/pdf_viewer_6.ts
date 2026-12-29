@@ -1393,6 +1393,8 @@ const SENTENCE_WORDS = {seeking: "Recherche de la phrase…", exact: "Phrase ret
 const SENTENCE_STATES: Record<string, string> = {seeking: SENTENCE_WORDS.seeking, none: "Aucune phrase claire", failed: "La phrase n’a pas pu être cherchée"};
 /** Où en est cette recherche : `seeking`, `found`, `none` ou `failed`. Vide : un passage du chat. */
 let linkedSentence = __passageParams.get("sentence") || "";
+/** Pourquoi elle a échoué, au survol du pied. */
+let linkedReason = __passageParams.get("reason") || "";
 /** État de la citation : #status (lecteur seul) et pied (dans Atelier). En mode
  *  lecture le pied dit ce mode : le message passe par l'avis habituel. */
 function showPassageState(text: string){
@@ -1444,7 +1446,7 @@ async function findLinkedPassage(shouldScroll = true){
     if (shouldScroll) spans[at.start].scrollIntoView({block:"center", behavior:pdfScrollBehavior()});
   } else offerLinkedPassage(tl, spans, at, shouldScroll);
 }
-type LinkedPassage = {page?: unknown; quote?: unknown; annot?: unknown; sentence?: unknown};
+type LinkedPassage = {page?: unknown; quote?: unknown; annot?: unknown; sentence?: unknown; reason?: unknown};
 /** Une cible reçue avant les pages les attend. */
 let pagesPlaced = false, earlyPassage: LinkedPassage | null = null;
 window.addEventListener("pdf-document-changed", () => {
@@ -1463,10 +1465,11 @@ document.getElementById("pages").addEventListener("pointerdown", restPassageStat
  *  phrase qui se cherche encore, ou qu'on n'a pas, laisse l'article où il est. */
 async function goToLinkedPassage(target: LinkedPassage){
   if(!pagesPlaced) { earlyPassage = target; return; }
-  const {page, quote, annot, sentence} = target;
+  const {page, quote, annot, sentence, reason} = target;
   // choisi pendant que la phrase se cherchait : ça reste à Thierry
   const theirs = linkedSentence === "seeking" && activeSelection;
   linkedSentence = typeof sentence === "string" ? sentence : "";
+  linkedReason = typeof reason === "string" ? reason : "";
   const paged = typeof page === "number" && Number.isInteger(page) && page >= 1;
   const stays = !!SENTENCE_STATES[linkedSentence] && !paged;
   if(!stays) {
@@ -4244,6 +4247,7 @@ function showFoot(){
   if(!foot) return;
   const said = penInHand() ? TOOL_HINTS[TOOL] : foot.dataset.said || "";
   if(foot.textContent !== said) foot.textContent = said;
+  foot.title = said === SENTENCE_STATES.failed ? linkedReason : "";
 }
 const ERASE_HINT = "Clique sur une annotation pour la retirer (Échap pour finir).";
 const toolWatchers: (() => void)[] = [];

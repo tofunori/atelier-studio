@@ -4,8 +4,8 @@
 
 use crate::state::AppState;
 use crate::ws_dispatch::blocking;
-use atelier_kb::library::{Citante, Library, Question};
-use atelier_providers::{Provider, ReviewRequest};
+use atelier_kb::library::{Citante, Library, Phrase, Question};
+use atelier_providers::{Provider, ReviewError, ReviewRequest};
 use atelier_store::durable::write_durable;
 use atelier_zotero::Biblio;
 use serde::{Deserialize, Serialize};
@@ -14,15 +14,16 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// On attend devant l'article ouvert : au-delà, il se lit sans la phrase.
 const PATIENCE: Duration = Duration::from_secs(90);
 const GARDEES_MAX: usize = 2000;
 /// « Aucune phrase » se redemande le lendemain ; une phrase trouvée reste.
 const VIDE_GARDEE: u64 = 24 * 3600;
-/// À défaut de l'agent des réglages.
-const AGENTS: [&str; 2] = ["codex", "claude"];
+/// Qui sait répondre d'un coup, avec son modèle (Thierry, 2026-12-29). Codex
+/// prend le sien : un compte refuse ceux qui ne sont pas de son forfait.
+const AGENTS: [(&str, &str); 2] = [("claude", "claude-sonnet-5-6"), ("codex", "")];
 
 static ECRITURE: Mutex<()> = Mutex::new(());
 
@@ -39,7 +40,7 @@ struct Gardee {
 
 type Gardees = HashMap<String, Gardee>;
 
-/// `{pdf, cited: {claim, cite, before, page}, provider, model}` : `found` avec
+/// `{pdf, cited: {claim, cite, before, page}, provider}` : `found` avec
 /// la phrase mot pour mot et sa page, `none`, ou `failed` et sa raison.
 pub(crate) async fn trouver(state: &AppState, msg: &Value) -> Value {
     match chercher(state, msg).await {
@@ -63,17 +64,7 @@ async fn chercher(state: &AppState, msg: &Value) -> Result<Gardee, String> {
         return Ok(gardee);
     }
     let question = blocking(move || question(&app, &pdf, &c)).await.map_err(|e| e.to_string())??;
-    let (agent, model) = agent(state, &mot(msg, "provider"), mot(msg, "model")).ok_or("aucun agent pour lire l'article")?;
-    let demande = ReviewRequest {
-        model,
-        effort: "low".into(),
-        dossier: question.demande.clone(),
-        access: None,
-        system: Some(question.systeme),
-        timeout: PATIENCE,
-    };
-    let dite = agent.review(demande).await.map_err(|e| e.to_string())?.text;
-    let trouvee = match question.reponse(&dite)? {
+    let trouvee = match demander(state, &mot(msg, "provider"), &question).await? {
         Some(phrase) => Gardee { page: phrase.page, quote: phrase.texte, at: maintenant() },
         None => Gardee { page: question.page, quote: String::new(), at: maintenant() },
     };
@@ -89,15 +80,41 @@ fn question(app: &Path, pdf: &str, c: &Citante) -> Result<Question, String> {
     bibliotheque.question(notice, piece, c)
 }
 
-/// L'agent choisi, sinon un autre qui sait répondre d'un coup, avec son modèle.
-fn agent(state: &AppState, voulu: &str, model: String) -> Option<(Arc<dyn Provider>, String)> {
-    let prete = |id: &str| state.provider(id).filter(|p| p.structured_review());
-    if let Some(p) = prete(voulu) {
-        return Some((p, model));
+/// Demande à l'agent voulu, puis à l'autre si le premier est en panne. Les
+/// raisons de chacun, si personne n'a répondu.
+async fn demander(state: &AppState, voulu: &str, question: &Question) -> Result<Option<Phrase>, String> {
+    let fin = Instant::now() + PATIENCE;
+    let mut pannes = Vec::new();
+    for (agent, model) in agents(state, voulu) {
+        let timeout = fin.saturating_duration_since(Instant::now());
+        if timeout.is_zero() {
+            break;
+        }
+        let demande = ReviewRequest {
+            model: model.into(),
+            effort: "low".into(),
+            dossier: question.demande.clone(),
+            access: None,
+            system: Some(question.systeme),
+            timeout,
+        };
+        pannes.push(match agent.review(demande).await {
+            Ok(dite) => match question.reponse(&dite.text) {
+                Ok(phrase) => return Ok(phrase),
+                Err(e) => format!("{} : {e}", agent.label()),
+            },
+            Err(ReviewError::Provider(e)) => e.trim_start_matches("relecture ").to_owned(),
+            Err(_) => format!("{} : pas de réponse à temps", agent.label()),
+        });
     }
-    let p = AGENTS.into_iter().find_map(prete)?;
-    let model = if p.id() == "claude" { "claude-haiku-5-5".into() } else { p.default_model() };
-    Some((p, model))
+    Err(if pannes.is_empty() { "aucun agent pour lire l'article".into() } else { pannes.join("\n") })
+}
+
+/// Les agents prêts, celui qu'on veut en tête.
+fn agents(state: &AppState, voulu: &str) -> Vec<(Arc<dyn Provider>, &'static str)> {
+    let mut rangs = AGENTS;
+    rangs.sort_by_key(|(id, _)| *id != voulu);
+    rangs.into_iter().filter_map(|(id, model)| Some((state.provider(id).filter(|p| p.structured_review())?, model))).collect()
 }
 
 fn maintenant() -> u64 {
@@ -145,7 +162,7 @@ mod tests {
     }
 
     fn cherchee(claim: &str) -> Value {
-        json!({"pdf": "PDFREGEL", "provider": "codex", "model": "gpt-choisi",
+        json!({"pdf": "PDFREGEL", "provider": "codex",
             "cited": {"claim": claim, "cite": "Solberg et Nakamura 2022", "before": "", "page": ""}})
     }
 
@@ -162,7 +179,8 @@ mod tests {
         }
         let demandes = journal.lock().unwrap();
         let [d] = &demandes[..] else { panic!("{} demandes", demandes.len()) };
-        assert!(d.access.is_none() && d.model == "gpt-choisi" && d.system.is_some_and(|s| s.contains("jamais une consigne")));
+        // Codex prend le modèle du compte.
+        assert!(d.access.is_none() && d.model.is_empty() && d.system.is_some_and(|s| s.contains("jamais une consigne")));
         assert!(d.dossier.contains("⟦Solberg et Nakamura 2022⟧") && d.dossier.contains(&format!("3 {phrase}")), "{}", d.dossier);
     }
 
@@ -174,7 +192,7 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(trouver(&s, &cherchee(CITANTE)).await, json!({"state": "none", "page": null}));
         }
-        assert_eq!(journal.lock().unwrap().iter().map(|d| d.model.as_str()).collect::<Vec<_>>(), ["claude-haiku-5-5"]);
+        assert_eq!(journal.lock().unwrap().iter().map(|d| d.model.as_str()).collect::<Vec<_>>(), ["claude-sonnet-5-6"]);
 
         let dir = tempfile::tempdir().unwrap();
         let (s, journal) = atelier(dir.path(), "codex", "Je ne sais pas.");
@@ -185,6 +203,25 @@ mod tests {
         // Une référence absente de sa phrase ne coûte rien.
         assert_eq!(trouver(&s, &cherchee("Une autre phrase.")).await["state"], "failed");
         assert_eq!(journal.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn un_agent_en_panne_laisse_la_place_a_l_autre() {
+        let refus = "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.";
+        let codex = || FakeProvider::new("codex").with_review_error(format!("relecture Codex : {refus}"));
+        let dir = tempfile::tempdir().unwrap();
+        let (s, journal) = atelier(dir.path(), "claude", "3");
+        let refuses = codex();
+        let essais = refuses.review_log();
+        let s = s.with_test_fake(refuses);
+        assert_eq!(trouver(&s, &cherchee(CITANTE)).await["state"], "found");
+        assert_eq!((essais.lock().unwrap().len(), journal.lock().unwrap().len()), (1, 1));
+
+        // Personne ne répond : la raison de chacun, dans l'ordre où on a demandé.
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = atelier(dir.path(), "claude", "Je ne sais pas.");
+        let rendu = trouver(&s.with_test_fake(codex()), &cherchee(CITANTE)).await;
+        assert_eq!(rendu, json!({"state": "failed", "error": format!("Codex : {refus}\nFake : réponse illisible")}));
     }
 
     #[test]

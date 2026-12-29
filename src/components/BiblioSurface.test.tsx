@@ -360,7 +360,7 @@ describe("lire un article", () => {
       open();
       follow("KEY1", "Le névé fond");
       expect([params().get("sentence"), params().get("quote")]).toEqual(["seeking", null]);
-      expect(server.last("zoteroPhrase")).toMatchObject({ pdf: "PDFKEY01", cited: cited("Le névé fond"), provider: "codex", model: "gpt-5.6-sol" });
+      expect(server.last("zoteroPhrase")).toMatchObject({ pdf: "PDFKEY01", cited: cited("Le névé fond"), provider: "claude" });
       const { src } = frame(), post = loaded();
       await answer({ state: "found", page: 4, quote: "Firn melts early." });
       expect(frame().src).toBe(src);
@@ -389,7 +389,7 @@ describe("lire un article", () => {
       follow("KEY1", "La neige noircit");
       expect(server.all("zoteroPhrase")).toHaveLength(2);
       await answer({ state: "failed", error: "agent absent" });
-      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ page: null, quote: "", sentence: "failed" }), "http://gallery");
+      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ page: null, quote: "", sentence: "failed", reason: "agent absent" }), "http://gallery");
     });
 
     it("une autre référence du même article prend la place de la première", async () => {

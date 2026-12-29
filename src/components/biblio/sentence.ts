@@ -7,16 +7,16 @@ import type { LibraryItem, PassageTarget } from "./types";
 /** Le serveur laisse 90 s à l'agent, une fois l'article lu. */
 const PATIENCE = 120_000;
 
-type Answer = Required<Pick<PassageTarget, "sentence">> & Pick<PassageTarget, "page" | "quote">;
+type Answer = Required<Pick<PassageTarget, "sentence">> & Pick<PassageTarget, "page" | "quote" | "reason">;
 
 /** Trouvée, une phrase ne se redemande plus ; le reste se redemande au clic. */
 const found = new Map<string, Answer>();
 const seeking = new Map<string, Promise<Answer>>();
 
 async function seek(pdf: string, cited: PassageTarget["cited"]): Promise<Answer> {
-  const { state, page, quote } = await ask({ type: "zoteroPhrase", pdf, cited, ...loadSettings().consignesAssist }, PATIENCE);
+  const { state, page, quote, error } = await ask({ type: "zoteroPhrase", pdf, cited, provider: loadSettings().defaultProvider }, PATIENCE);
   if (state === "found" && quote) return { sentence: "found", page, quote };
-  return state === "none" ? { sentence: "none", page } : { sentence: "failed" };
+  return state === "none" ? { sentence: "none", page } : { sentence: "failed", reason: error };
 }
 
 /** Où ouvrir l'article : à la phrase si on la connaît. Sinon `onAnswer` dira où. */

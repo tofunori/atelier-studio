@@ -11,7 +11,8 @@ export type PdfRef = { key: string; file: string };
 /** Où aller dans le lecteur. `key` : la référence. `pdfKey` et `pdfFile` : le
  *  PDF visé, sinon celui que la rangée ouvre. `annot` : une annotation. `cited` :
  *  ce que dit le Word qui cite l'article ; `sentence` : où en est la recherche
- *  de sa phrase, qui devient `quote` une fois trouvée. */
+ *  de sa phrase, qui devient `quote` une fois trouvée ; `reason` : pourquoi elle
+ *  a échoué. */
 export type PassageTarget = {
   key: string;
   pdfKey?: string;
@@ -22,6 +23,7 @@ export type PassageTarget = {
   annot?: string;
   cited?: CitedPassage;
   sentence?: "seeking" | "found" | "none" | "failed";
+  reason?: string;
 };
 
 export type ZoteroAddResult = {
