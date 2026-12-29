@@ -130,20 +130,12 @@ final class RedesignTests: XCTestCase {
         try model.openArtifact(reopened, data: Data("Texte".utf8))
         XCTAssertEqual(first, model.readingNoteKey)
     }
-    func testRevisionRefusesChangedOrAmbiguousSource() {
-        let target = SourceRevisionTarget(documentID: UUID(), threadID: "t", fileName: "a.tex", original: "Avant\nParagraphe\nAprès", passage: "Paragraphe")
-        XCTAssertEqual(target.applying("Révision", to: target.original), "Avant\nRévision\nAprès")
-        XCTAssertNil(target.applying("Révision", to: "Modification Mac"))
-        let ambiguous = SourceRevisionTarget(documentID: UUID(), threadID: "t", fileName: "a.tex", original: "Texte Texte", passage: "Texte")
-        XCTAssertNil(ambiguous.applying("Révision", to: ambiguous.original))
-        XCTAssertEqual(SourceRevisionTarget.replacement(in: "Proposition\n```latex\nUn \\emph{texte}.\n```"), "Un \\emph{texte}.")
-    }
-    @MainActor func testFigureRegionClampsToImageAndHandlesReverseDrag() throws {
-        let region = try XCTUnwrap(FigureAnnotationView.normalized(start: CGPoint(x: 90, y: 90), end: CGPoint(x: -20, y: 150), size: CGSize(width: 100, height: 100)))
+    func testFigureRegionClampsToImageAndHandlesReverseDrag() throws {
+        let region = try XCTUnwrap(FigureMark.zone(from: CGPoint(x: 90, y: 90), to: CGPoint(x: -20, y: 150), in: CGSize(width: 100, height: 100)))
         XCTAssertEqual(region.minX, 0)
         XCTAssertEqual(region.maxY, 1)
         XCTAssertEqual(region.width, 0.9, accuracy: 0.001)
-        XCTAssertNil(FigureAnnotationView.normalized(start: .zero, end: .zero, size: .zero))
+        XCTAssertNil(FigureMark.zone(from: .zero, to: .zero, in: .zero))
     }
     @MainActor func testLocalSaveUpdatesAttachmentAndConflictRecoveryKeepsDraft() async throws {
         let model = WorkspaceModel()
@@ -395,7 +387,9 @@ final class DocumentReviewTests: XCTestCase {
             ("début\nfin", "début\ninséré\nfin"),
             ("début\nretirer\nfin", "début\nfin"),
             ("", "ajout\n"),
-            ("ancien\n", "")
+            ("ancien\n", ""),
+            ("un\n\ntrois", "un, repris\n\ndeux\n\ntrois"),
+            ("un\n\ndeux", "un, repris\n\najout\n\nautre\n\ndeux")
         ]
 
         for (previous, current) in pairs {
@@ -405,6 +399,15 @@ final class DocumentReviewTests: XCTestCase {
             XCTAssertEqual(session.applying(.rejected, to: nil).renderedSource, previous,
                            "reject-all must restore the exact old source")
         }
+    }
+
+    func testARewrittenParagraphAndTheOneAddedAfterItAreTwoChanges() {
+        let session = DocumentReviewSession(previous: "début\n\nun\n\nfin", current: "début\n\nun, repris\n\najout\n\nfin")
+        XCTAssertEqual(session.chunks.map(\.before), ["un\n", ""])
+        XCTAssertEqual(session.chunks.map(\.after), ["un, repris\n", "ajout\n\n"])
+        let kept = session.applying(.rejected, to: 1)
+        XCTAssertEqual(kept.renderedSource, "début\n\nun, repris\n\nfin")
+        XCTAssertEqual(session.applying(.rejected, to: 0).renderedSource, "début\n\nun\n\najout\n\nfin")
     }
 
     func testAllDecisionTouchesPendingChunksOnlyAndUndoRestoresSnapshot() {

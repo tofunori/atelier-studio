@@ -248,7 +248,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(view.contentOffset.y, 200, accuracy: 0.5, "A layout update must not replay the old request over user scrolling")
     }
     @MainActor func testAdaptiveColorsCanResolveOnBackgroundRenderer() async {
-        let accent = UIColor(AtelierTheme.accent(named: "sage"))
+        let accent = UIColor(AtelierTheme.accent)
         let surface = UIColor(AtelierTheme.surface)
         let components = await Task.detached {
             let traits = UITraitCollection(userInterfaceStyle: .dark)
@@ -323,7 +323,7 @@ final class NavigationTests: XCTestCase {
                        RemoteChatModel.Thread(id: "b", title: "Question", provider: "codex", model: nil, projectId: nil, status: "idle")]
         let projects = [GalleryModel.Project(projectId: "p", name: "Albédo")]
         XCTAssertEqual(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "albédo").first?.threads.map(\.id), ["a"])
-        XCTAssertEqual(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "").last?.name, "Sans projet")
+        XCTAssertEqual(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "").last?.name, "Discussions libres")
         XCTAssertTrue(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "introuvable").isEmpty)
     }
 }
@@ -346,7 +346,45 @@ final class CalculationTests: XCTestCase {
         XCTAssertNotNil(snapshot.runs[0].startedAt?.date)
         XCTAssertEqual(snapshot.runs[0].progress!.fraction!, 7.0 / 12.0, accuracy: 0.0001)
         XCTAssertNil(snapshot.runs[1].progress?.fraction)
-        XCTAssertEqual(snapshot.runs[1].step, "Progression non fournie")
+        XCTAssertEqual(snapshot.runs[0].progress?.counts, "7 sur 12 mois")
+        XCTAssertNil(snapshot.runs[1].percent)
+    }
+    private func run(_ fields: String) throws -> CalculationRun {
+        try JSONDecoder().decode(CalculationRun.self, from: Data((#"{"id":"slurm:7","label":"Masque de nuages","host":"narval","# + fields + "}").utf8))
+    }
+    func testAStoppedRunSaysWhyAndWhatToAsk() throws {
+        let stopped = try run(#""state":"failed","cause":"memory","startedAt":1000,"endedAt":7720,"workDir":"/home/x/masques","command":"python masque.py","detail":{"kind":"slurm","cpus":8},"progress":{"current":41,"total":100,"unit":"tuiles"}"#)
+        XCTAssertEqual(stopped.headline, "Mémoire pleine")
+        XCTAssertEqual(stopped.subline(), "Arrêté à 41 %, après 1 h 52")
+        XCTAssertEqual(stopped.line(), "Arrêté à 41 %, mémoire pleine")
+        XCTAssertEqual(stopped.place, "Narval, 8 cœurs")
+        XCTAssertEqual(stopped.remedy, "Reprendre où il s’est arrêté, avec plus de mémoire")
+        let words = stopped.request("Reprends-le.", journal: ["tuile 41", "oom_kill"])
+        XCTAssertTrue(words.hasPrefix("Reprends-le.\n\nCalcul « Masque de nuages »"))
+        for fact in ["slurm:7", "/home/x/masques", "python masque.py", "41 %", "tuile 41\noom_kill"] { XCTAssertTrue(words.contains(fact), fact) }
+        // An older Mac says neither the cause nor the machine.
+        let bare = try run(#""state":"failed""#)
+        XCTAssertEqual([bare.headline, bare.line(), bare.place], ["Arrêté", "Arrêté", "Narval"])
+        XCTAssertEqual(bare.remedy, "Trouver pourquoi et corriger")
+    }
+    func testARunOutOfSightIsNotRunning() throws {
+        let lost = try run(#""state":"unknown""#)
+        XCTAssertFalse(lost.live)
+        XCTAssertNil(lost.remedy)
+        XCTAssertEqual(lost.line(), "Narval, sans nouvelles")
+        XCTAssertTrue(try run(#""state":"queued""#).live)
+        let done = try run(#""state":"completed","startedAt":1000,"endedAt":1360"#)
+        XCTAssertEqual(done.line(), "Narval, 6 min")
+    }
+    func testAJournalReadsAsInATerminal() {
+        XCTAssertEqual(CalculationLog.readable(["  1%|\r 50%|\r100%| fini", "\u{1B}[32mok\u{1B}[0m  ", "", "", "suite"]), ["100%| fini", "ok", "", "suite"])
+    }
+    @MainActor func testARunFindsItsProject() throws {
+        let workspace = WorkspaceModel()
+        workspace.gallery.projects = [.init(projectId: "p1", name: "Chapitre1"), .init(projectId: "p2", name: "masques")]
+        XCTAssertEqual(workspace.projectID(of: try run(#""state":"running","workDir":"/home/x/chapitre1/masques""#)), "p2")
+        XCTAssertEqual(workspace.projectID(of: try run(#""state":"running","workDir":"/home/x/chapitre1/code""#)), "p1")
+        XCTAssertNil(workspace.projectID(of: try run(#""state":"running","workDir":"/scratch""#)))
     }
     @MainActor func testOfflineRefreshRetainsLastSnapshotButAnotherHostClearsIt() async throws {
         CalculationTestProtocol.state.setOffline(false)
@@ -500,7 +538,7 @@ final class DeepLinkTests: XCTestCase {
         XCTAssertNil(AtelierLink(try XCTUnwrap(URL(string: "https://thread/abc"))))
     }
 
-    @MainActor func testThreadLinkOpensItsChatAfterLoadingTheCatalogOrShowsTheList() async {
+    @MainActor func testThreadLinkOpensItsChatAfterLoadingTheCatalogOrShowsTheHomeScreen() async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ThreadCatalogProtocol.self]
         let workspace = WorkspaceModel()
@@ -512,8 +550,8 @@ final class DeepLinkTests: XCTestCase {
         XCTAssertFalse(workspace.sidebarRequested)
         workspace.surface = .gallery
         await workspace.openThread(id: "unknown")
-        XCTAssertEqual(workspace.surface, .chat)
-        XCTAssertTrue(workspace.sidebarRequested)
+        XCTAssertEqual(workspace.surface, .home)
+        XCTAssertFalse(workspace.sidebarRequested)
         XCTAssertEqual(workspace.chat.selected?.id, "linked")
     }
 }

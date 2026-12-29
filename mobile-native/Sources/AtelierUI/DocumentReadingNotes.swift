@@ -67,7 +67,7 @@ final class DocumentReadingNotes {
         var errorDescription: String? {
             switch self {
             case .unavailable: return "Les annotations enregistrées sont illisibles. Le fichier a été conservé."
-            case .emptyNote: return "Ajoutez une remarque avant d’enregistrer."
+            case .emptyNote: return "Écris une remarque avant d’enregistrer."
             case .invalidAnchor: return "Le passage sélectionné ne correspond plus au document."
             case .missingNote: return "Cette annotation n’existe plus."
             }

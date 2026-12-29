@@ -220,38 +220,68 @@ jobs:
         run: brew install xcodegen
       - name: Generate Xcode project
         run: xcodegen generate --spec mobile-native/project.yml
-      - name: Pick an iPhone simulator
+      - name: Pick the simulators
         id: sim
         run: |
-          UDID="$(xcrun simctl list devices available -j | python3 -c '
+          xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
-          best = None
+          best = {}
           for runtime, devices in json.load(sys.stdin)["devices"].items():
               m = re.search(r"\.iOS-(\d+)-(\d+)", runtime)
               if not m or int(m.group(1)) < 26:
                   continue
               version = (int(m.group(1)), int(m.group(2)))
               for device in devices:
-                  if device.get("isAvailable", True) and device["name"].startswith("iPhone"):
-                      key = (version, device["name"])
-                      if best is None or key > best[0]:
-                          best = (key, device["udid"], device["name"], runtime)
-          if best is None:
+                  name = device["name"]
+                  if not device.get("isAvailable", True):
+                      continue
+                  for family, output in (("iPhone", "udid"), ("iPad", "ipad")):
+                      key = (version, "Pro 13" in name, name)
+                      if name.startswith(family) and (output not in best or key > best[output][0]):
+                          best[output] = (key, device["udid"], name, runtime)
+          if "udid" not in best:
               sys.exit("Aucun simulateur iPhone iOS 26+ disponible")
-          print(f"Simulateur : {best[2]} ({best[3]})", file=sys.stderr)
-          print(best[1])
-          ')"
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          for output, (_, udid, name, runtime) in best.items():
+              print(f"Simulateur : {name} ({runtime})", file=sys.stderr)
+              print(f"{output}={udid}")
+          ' >> "$GITHUB_OUTPUT"
       - name: Build and test (XCTest, simulateur)
         run: |
           echo "::add-matcher::.github/xcode-diagnostics.json"
-          xcodebuild \
+          # Toutes les erreurs en un passage, pas seulement le premier fichier.
+          xcodebuild -IDEBuildingContinueBuildingAfterErrors=YES \
             -project mobile-native/AtelierNative.xcodeproj \
             -scheme AtelierNative \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -resultBundlePath "$RUNNER_TEMP/AtelierNative.xcresult" \
             test CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+      # Les écrans tels que l'app les dessine, avec des données d'exemple.
+      - name: Photograph the screens
+        if: ${{ !cancelled() }}
+        run: |
+          APP="$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 2 -name AtelierNative.app | head -1)"
+          test -n "$APP" || { echo "Pas d'app construite, rien à photographier."; exit 0; }
+          bash mobile-native/scripts/captures.sh "${{ steps.sim.outputs.udid }}" "$APP" "$RUNNER_TEMP/captures"
+          IPAD="${{ steps.sim.outputs.ipad }}"
+          test -n "$IPAD" || { echo "Pas de simulateur iPad."; exit 0; }
+          xcrun simctl shutdown "${{ steps.sim.outputs.udid }}" || true
+          bash mobile-native/scripts/captures.sh "$IPAD" "$APP" "$RUNNER_TEMP/captures" pad pad-home pad-articles pad-article pad-calculation pad-portrait pad-column
+      # De petites images dans le journal, pour les relire sans l'artefact :
+      # mobile-native/scripts/previews.sh --read <journal> <dossier>.
+      - name: Small previews of the screens
+        if: ${{ !cancelled() }}
+        run: |
+          compgen -G "$RUNNER_TEMP/captures/*.png" >/dev/null || exit 0
+          bash mobile-native/scripts/previews.sh "$RUNNER_TEMP/captures"
+      - name: Upload the screens
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-native-captures
+          path: ${{ runner.temp }}/captures
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload xcresult on failure
         if: failure()
         uses: actions/upload-artifact@v4

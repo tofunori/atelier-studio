@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Photographie les écrans de l'app dans le simulateur, avec des données d'exemple.
+# Usage : captures.sh <udid du simulateur> <chemin de AtelierNative.app> <dossier> [écran…]
+set -euo pipefail
+UDID="$1"; APP="$2"; OUT="$3"; shift 3
+SCENES=("$@")
+[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep chat chat-request chat-running chat-writing chat-asleep chat-notes chat-attach chat-settings chat-panel new-chat new-chat-place files gallery folder documents figure figure-zone figure-remarks figure-actions compare search attach-to-chat articles articles-marks article articles-search word word-review word-changes word-comment word-outline word-look word-rephrase tex tex-review tex-write tex-pdf tex-fault tex-versions tex-find tex-look tex-notes tex-note markdown table table-row notebook code-review pdf pdf-pen pdf-ink pdf-look pdf-text pdf-find pdf-notes pdf-article pdf-note pdf-select calculations calculation calculation-stopped settings appearance)
+# Le sombre se vérifie sur les écrans dont les couleurs diffèrent le plus.
+DARK=" home chat chat-request chat-notes files figure word word-review tex tex-review table-row notebook pdf pdf-text pdf-note articles-marks calculations calculation-stopped settings "
+ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+mkdir -p "$OUT"
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b >/dev/null
+# La leçon du clavier (« Speed up your typing ») couvrirait les écrans où l'on écrit.
+for prefs in com.apple.keyboard.preferences com.apple.Preferences; do
+  xcrun simctl spawn "$UDID" defaults write "$prefs" DidShowContinuousPathIntroduction -bool true || true
+done
+xcrun simctl install "$UDID" "$APP"
+xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+for look in light dark; do
+  xcrun simctl ui "$UDID" appearance "$look"
+  for scene in "${SCENES[@]}"; do
+    [ "$look" = light ] || [ $# -gt 0 ] || [[ "$DARK" == *" $scene "* ]] || continue
+    xcrun simctl launch --terminate-running-process "$UDID" "$ID" --example "$scene" >/dev/null
+    # Un écran encore vide pèse presque rien : la machine n'a pas fini d'ouvrir l'app.
+    # Celui de l'iPad a presque deux fois plus de points.
+    [[ "$scene" == pad* ]] && least=200000 || least=110000
+    for _ in 1 2 3 4 5; do
+      sleep 4
+      xcrun simctl io "$UDID" screenshot --type=png "$OUT/$scene-$look.png" >/dev/null 2>&1
+      [ "$(stat -f %z "$OUT/$scene-$look.png")" -lt "$least" ] || break
+    done
+  done
+done
+xcrun simctl terminate "$UDID" "$ID" || true
+ls "$OUT"

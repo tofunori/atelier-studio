@@ -19,10 +19,13 @@ struct PDFReadingSelectableText: UIViewRepresentable {
     var levels: [Int8] = []
     /// Where the paragraph moves on to the next PDF page, with the label shown in the margin.
     var pageBreaks: [(offset: Int, label: String)] = []
+    var onHighlight: (NSRange) -> Void = { _ in }
     let onAnnotate: (NSRange) -> Void
     let onQuote: (NSRange) -> Void
     var onOpenMark: (String) -> Void = { _ in }
     var onFigure: (String) -> Void = { _ in }
+    /// A touch on plain text, that nothing else takes.
+    var onTap: () -> Void = {}
 
     static let figureScheme = "atelier-figure"
 
@@ -41,6 +44,9 @@ struct PDFReadingSelectableText: UIViewRepresentable {
     func updateUIView(_ view: PDFReadingTextView, context: Context) {
         context.coordinator.parent = self
         let content = Self.attributed(text, font: font, levels: levels, highlights: highlights)
+        // The paper one reads on may be darker or lighter than the phone.
+        let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
+        if view.overrideUserInterfaceStyle != style { view.overrideUserInterfaceStyle = style }
         view.linkTextAttributes = [.foregroundColor: UIColor(AtelierTheme.accent),
                                    .underlineStyle: NSUnderlineStyle.single.rawValue,
                                    .underlineColor: UIColor(AtelierTheme.accent).withAlphaComponent(0.45)]
@@ -112,8 +118,9 @@ struct PDFReadingSelectableText: UIViewRepresentable {
                     Task { @MainActor in await Task.yield(); callback(range) }
                 }
             }
-            return UIMenu(children: [action("Annoter", icon: "highlighter", callback: current.onAnnotate),
-                                    action("Ajouter au chat", icon: "text.quote", callback: current.onQuote)] + suggestedActions)
+            return UIMenu(children: [action("Surligner", icon: "highlighter", callback: current.onHighlight),
+                                    action("Note", icon: "note.text", callback: current.onAnnotate),
+                                    action("Citer", icon: "text.quote", callback: current.onQuote)] + suggestedActions)
         }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
@@ -134,10 +141,10 @@ struct PDFReadingSelectableText: UIViewRepresentable {
             guard gesture.state == .ended, let view = gesture.view as? UITextView, view.selectedRange.length == 0,
                   let position = view.closestPosition(to: gesture.location(in: view)) else { return }
             let index = view.offset(from: view.beginningOfDocument, to: position)
-            guard index >= 0, index < view.attributedText.length,
-                  view.attributedText.attribute(.link, at: index, effectiveRange: nil) == nil,
-                  let mark = parent.highlights.last(where: { NSLocationInRange(index, $0.range) }), let id = mark.markID else { return }
-            parent.onOpenMark(id)
+            guard index >= 0, index < view.attributedText.length else { return }
+            guard view.attributedText.attribute(.link, at: index, effectiveRange: nil) == nil else { return }
+            if let id = parent.highlights.last(where: { $0.markID != nil && NSLocationInRange(index, $0.range) })?.markID { parent.onOpenMark(id) }
+            else { parent.onTap() }
         }
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }

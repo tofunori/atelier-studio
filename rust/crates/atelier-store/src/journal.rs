@@ -67,7 +67,7 @@ pub struct HarnessJournal {
 // (le compteur de séquences est lui-même partagé via Arc, voir ci-dessus).
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct JournalRevision {
+pub struct JournalRevision {
     length: u64,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
@@ -636,6 +636,39 @@ impl HarnessJournal {
             self.head_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(thread_id);
         }
         sequence
+    }
+
+    /// Changes whenever the thread's journal does; `None` without a journal.
+    pub fn revision(&self, thread_id: &str) -> Option<JournalRevision> {
+        JournalRevision::read(&self.path_of(thread_id)).ok()
+    }
+
+    /// Durable events from the newest to the oldest, read from the end of the
+    /// file: a caller that only needs the last turn never parses the rest.
+    /// What a tombstone cut is skipped, and an event stored apart
+    /// (`payloadRef`) is only fetched up to `MAX_TAIL_PAYLOAD` bytes.
+    pub fn newest_first(&self, thread_id: &str) -> impl Iterator<Item = Value> + '_ {
+        const MAX_TAIL_PAYLOAD: u64 = 2 * 1024 * 1024;
+        let mut cut: Option<String> = None;
+        crate::ReverseLines::open(self.path_of(thread_id)).into_iter().flatten()
+            .filter_map(Result::ok)
+            .filter_map(move |line| {
+                let event: Value = serde_json::from_str(&line).ok()?;
+                if event["tombstone"] == true {
+                    if cut.is_none() { cut = event["fromEventId"].as_str().map(str::to_string); }
+                    return None;
+                }
+                if let Some(from) = &cut {
+                    if event.pointer("/meta/eventId").and_then(Value::as_str) == Some(from) { cut = None; }
+                    return None;
+                }
+                let kind = event["kind"].as_str()?;
+                event.pointer("/meta/sequence")?;
+                if EPHEMERAL.contains(&kind) { return None; }
+                if kind != PAYLOAD_REF_KIND { return Some(event); }
+                let bytes = event.pointer("/payloadRef/bytes").and_then(Value::as_u64)?;
+                (bytes <= MAX_TAIL_PAYLOAD).then(|| self.resolve_payload(event))
+            })
     }
 
     /// An authoritative read must distinguish an absent journal from one
@@ -1258,6 +1291,27 @@ mod tests {
         assert_eq!(journal.last_sequence("t1"),2,"a replacement must not reuse the previous head");
         assert!(external.delete_thread("t1"));
         assert_eq!(journal.last_sequence("t1"),0);
+    }
+
+    #[test]
+    fn newest_first_skips_what_a_rewind_cut_and_opens_stored_apart_events() {
+        let dir = tempdir().unwrap();
+        let journal = HarnessJournal::new(dir.path());
+        assert_eq!(journal.newest_first("t1").count(), 0);
+        assert!(journal.revision("t1").is_none());
+        assert!(journal.append(&ev("user",1,"e1")));
+        let mut large = ev("text",2,"e2");
+        large["text"] = json!("x".repeat(MAX_INLINE_BYTES+1));
+        assert!(journal.append(&large));
+        assert!(journal.append(&ev("user",3,"e3")));
+        assert!(journal.append(&ev("text",4,"e4")));
+        let before = journal.revision("t1");
+        assert!(journal.truncate_from("t1","e3"));
+        assert_ne!(journal.revision("t1"), before);
+        assert!(journal.append(&ev("user",3,"e5")));
+        let events: Vec<Value> = journal.newest_first("t1").collect();
+        assert_eq!(event_ids(&events), ["e5","e2","e1"]);
+        assert_eq!(events[1]["text"], large["text"]);
     }
 
     #[test]

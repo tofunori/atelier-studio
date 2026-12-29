@@ -23,11 +23,18 @@ final class SyntaxTests: XCTestCase {
             let range = try XCTUnwrap(text.range(of: needle))
             return try XCTUnwrap(result.attribute(.foregroundColor, at: NSRange(range, in: text).location, effectiveRange: nil) as? UIColor)
         }
-        XCTAssertEqual(try color("import"), UIColor.systemPurple)
-        XCTAssertEqual(try color("if # text"), UIColor.systemGreen)
-        XCTAssertEqual(try color("# return"), UIColor.secondaryLabel)
-        XCTAssertEqual(try color("42"), UIColor.systemOrange)
+        XCTAssertEqual(try color("import"), SourceSyntax.keyword)
+        XCTAssertEqual(try color("if # text"), SourceSyntax.string)
+        XCTAssertEqual(try color("# return"), SourceSyntax.comment)
+        XCTAssertEqual(try color("42"), SourceSyntax.number)
         XCTAssertEqual(result.string, text)
+    }
+    @MainActor func testALineIsFoundByItsNumber() {
+        let text = "un\ndeux\ntrois"
+        XCTAssertEqual(SourceSyntax.line(1, of: text)?.location, 0)
+        XCTAssertEqual(SourceSyntax.line(2, of: text)?.location, 3)
+        XCTAssertEqual(SourceSyntax.line(3, of: text)?.location, 8)
+        XCTAssertNil(SourceSyntax.line(4, of: text))
     }
     @MainActor func testLatexEscapedPercentDoesNotStartComment() throws {
         let text = #"\section{Titre} 10\% réel % note"#
@@ -35,9 +42,9 @@ final class SyntaxTests: XCTestCase {
         let command = try XCTUnwrap(text.range(of: #"\section"#))
         let escaped = try XCTUnwrap(text.range(of: #"\%"#))
         let comment = try XCTUnwrap(text.range(of: "% note"))
-        XCTAssertEqual(result.attribute(.foregroundColor, at: NSRange(command, in: text).location, effectiveRange: nil) as? UIColor, .systemBlue)
-        XCTAssertEqual(result.attribute(.foregroundColor, at: NSRange(escaped, in: text).location, effectiveRange: nil) as? UIColor, .systemBlue)
-        XCTAssertEqual(result.attribute(.foregroundColor, at: NSRange(comment, in: text).location, effectiveRange: nil) as? UIColor, .secondaryLabel)
+        XCTAssertEqual(result.attribute(.foregroundColor, at: NSRange(command, in: text).location, effectiveRange: nil) as? UIColor, SourceSyntax.command)
+        XCTAssertEqual(result.attribute(.foregroundColor, at: NSRange(escaped, in: text).location, effectiveRange: nil) as? UIColor, SourceSyntax.command)
+        XCTAssertEqual(result.attribute(.foregroundColor, at: NSRange(comment, in: text).location, effectiveRange: nil) as? UIColor, SourceSyntax.comment)
     }
     @MainActor func testRecreatedEditorRestoresVisibleAnnotationSelection() throws {
         let model = WorkspaceModel()
@@ -51,7 +58,7 @@ final class SyntaxTests: XCTestCase {
         XCTAssertEqual(model.activePassage?.text, "Passage sélectionné")
     }
 
-    @MainActor func testDiffHighlightRefreshPreservesSourceViewport() {
+    @MainActor func testNewTextFromTheMacKeepsTheSourceViewport() {
         let model = WorkspaceModel()
         model.source = String(repeating: "Une ligne de résultats.\n", count: 100)
         let view = PositionRestoringSourceView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
@@ -59,7 +66,8 @@ final class SyntaxTests: XCTestCase {
         coordinator.update(view)
         view.layoutIfNeeded()
         view.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
-        coordinator.update(view, changedRanges: [NSRange(location: 0, length: 10)])
+        model.source += "Une dernière ligne.\n"
+        coordinator.update(view)
         view.layoutIfNeeded()
         XCTAssertEqual(view.contentOffset.y, 500, accuracy: 1)
     }

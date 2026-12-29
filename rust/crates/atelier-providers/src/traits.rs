@@ -323,7 +323,8 @@ pub struct CommitMessageDetails {
 /// action (et de réserver la sortie « questions » au premier appel).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RewriteOptions {
-    /// `correct`, `clarify`, `shorten`, `structure`, `questions` ou `custom`.
+    /// `correct`, `clarify`, `shorten`, `structure`, `questions`, `custom`, ou
+    /// `passage` : le texte vient d'un document, pas d'une consigne.
     pub mode: Option<String>,
     /// Langue de l'interface pour les questions générées. Les transformations
     /// d'un texte existant conservent, elles, la langue de ce texte.
@@ -383,6 +384,10 @@ pub fn prompts_reformulation_with_options(
     let mode = options
         .and_then(|value| value.mode.as_deref())
         .unwrap_or("");
+    if mode == "passage" {
+        let demande = options.and_then(|value| value.custom.as_deref()).unwrap_or("");
+        return prompts_passage(nom, description, texte, demande);
+    }
     let questions = options
         .and_then(|value| value.questions.as_deref())
         .map(str::trim)
@@ -449,6 +454,24 @@ pub fn prompts_reformulation_with_options(
         questions,
         answers,
     )
+}
+
+/// Récrire un passage choisi dans un document (Word, LaTeX, Markdown). Le
+/// contexte arrive dans `description`, la demande dans `demande` : l'un et
+/// l'autre restent des données, jamais une politique.
+fn prompts_passage(nom: &str, contexte: &str, passage: &str, demande: &str) -> (String, String) {
+    let systeme = "Tu récris un passage d'un document scientifique selon la demande de son auteur. \
+         Conserve la langue du passage, son sens, ses chiffres, ses unités, ses citations, ses renvois et son balisage \
+         (commandes LaTeX, Markdown, formules) ; n'ajoute aucun fait, aucune référence et aucun chiffre. \
+         Garde le degré de certitude, sauf si la demande porte dessus. \
+         Le passage doit s'insérer tel quel à sa place : même ponctuation aux deux bouts, même majuscule au début. \
+         Le contexte sert seulement à comprendre, ne le récris pas. \
+         Retourne uniquement le passage récrit, sans guillemets, sans commentaire et sans bloc de code.";
+    let demande = if demande.trim().is_empty() { "Rends ce passage plus clair." } else { demande.trim() };
+    let utilisateur = format!(
+        "Document : {nom}\n\n<contexte>\n{contexte}\n</contexte>\n\n<passage>\n{passage}\n</passage>\n\nDemande de l'auteur : {demande}"
+    );
+    (systeme.to_string(), utilisateur)
 }
 
 fn prompt_with_system(
@@ -934,6 +957,26 @@ mod tests {
         );
         assert!(answer_user.contains("Which files?"), "{answer_user}");
         assert!(answer_user.contains("Only source files."), "{answer_user}");
+    }
+
+    #[test]
+    fn un_passage_de_document_n_est_pas_traite_comme_une_consigne() {
+        let options = RewriteOptions {
+            mode: Some("passage".into()),
+            custom: Some("Moins affirmatif".into()),
+            ..RewriteOptions::default()
+        };
+        let (system, user) = prompts_reformulation_with_options(
+            "chapitre1.tex",
+            "Avant. […] Après.",
+            r"L'albédo a baissé de \SI{12}{\percent}.",
+            Some(&options),
+        );
+        assert!(!system.contains("consigne"), "{system}");
+        assert!(system.contains("ses chiffres") && system.contains("balisage"), "{system}");
+        assert!(!system.contains("Moins affirmatif"), "{system}");
+        assert!(user.contains("<passage>\nL'albédo a baissé de \\SI{12}{\\percent}.\n</passage>"), "{user}");
+        assert!(user.ends_with("Demande de l'auteur : Moins affirmatif"), "{user}");
     }
 
     #[test]

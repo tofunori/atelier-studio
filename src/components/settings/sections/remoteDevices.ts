@@ -15,8 +15,12 @@ export type Pairing = {
   code: string;
   /** Secondes Unix. */
   expiresAt: number;
-  /** Adresse Tailscale de ce Mac, vide hors de l'app. */
-  gatewayUrl: string;
+  /** Adresse Tailscale de ce Mac ; absente hors de l'app, comme le lien et le code à viser. */
+  gatewayUrl?: string;
+  /** Le lien que l'app iPhone sait ouvrir ou coller. */
+  link?: string;
+  /** Le même lien, dessiné par la passerelle dans une grille de `size` de côté. */
+  qr?: { size: number; path: string };
 };
 
 export type RemoteDevicesApi = {
@@ -29,10 +33,6 @@ const CONNECTED_WINDOW_MS = 2 * 60 * 1000;
 
 export const isConnected = (device: RemoteDevice, now = Date.now()) =>
   now - device.lastSeenAt * 1000 < CONNECTED_WINDOW_MS;
-
-/** Le lien que l'app iPhone sait ouvrir ou coller. */
-export const pairingLink = ({ gatewayUrl, code }: Pairing) => gatewayUrl
-  && `atelier-native://pair?address=${encodeURIComponent(gatewayUrl)}&code=${encodeURIComponent(code)}`;
 
 export function localSocketApi(): RemoteDevicesApi {
   const act = <T,>(action: string) => invoke<T>("remote_device_action", { action });
@@ -55,7 +55,7 @@ export function adminPageApi(url: string, token: string): RemoteDevicesApi {
   };
   return {
     list: async () => (await call("devices")).devices ?? [],
-    pair: async () => ({ ...(await call("pairing/start", { method: "POST", body: "{}" })), gatewayUrl: "" }),
+    pair: () => call("pairing/start", { method: "POST", body: "{}" }),
     revoke: (deviceId) => call(`devices/${encodeURIComponent(deviceId)}/revoke`, { method: "POST" }),
   };
 }

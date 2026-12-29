@@ -10,12 +10,16 @@
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>fr</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -36,11 +40,31 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Viser le code que montre ton Mac, ou joindre une photo à un message.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Accéder aux artefacts de vos projets sur votre Mac.</string>
+	<string>Lire les fichiers de tes projets sur ton Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dicter un message après avoir touché le microphone.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Enregistrer une figure dans Photos quand tu le demandes.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Transcrire votre dictée pour la relire avant de l’envoyer.</string>
+	<string>Transcrire ta dictée pour que tu la relises avant de l’envoyer.</string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
 </dict>
 </plist>

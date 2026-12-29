@@ -1,12 +1,18 @@
 import SwiftUI
 
 @MainActor @Observable final class RemoteChatModel {
-    struct Thread: Codable, Identifiable, Sendable {
-        let id: String; let title: String; let provider: String
-        let model: String?; let projectId: String?; let status: String
+    struct Thread: Codable, Identifiable, Sendable, Equatable {
+        let id: String; var title: String; let provider: String
+        let model: String?; var projectId: String?; let status: String
         var messageRevision: MessageRevision? = nil
         var updatedAt: String? = nil
+        /// The chat that opened this one, for a specialist or a linked chat.
+        var parentId: String? = nil
+        /// What waits, runs or was just answered, read by the Mac in its journal.
+        var attention: ChatAttention? = nil
         var conversationID: String { messageRevision?.rootThreadId ?? id }
+        /// Its other name on the home screen, among the chats whose messages wait for the Mac.
+        var preparedID: String { "prepared:" + id }
     }
     struct Provider: Decodable, Identifiable {
         struct Capabilities: Decodable { var permissionModes: [String]?; var steering: Bool? = nil }
@@ -27,6 +33,11 @@ import SwiftUI
         var toolName = ""
         var toolStatus = ""
         var toolFields: [String: String]? = nil
+        /// What an `interaction` row asks, with its answer once it has one.
+        var request: ChatRequest? = nil
+        /// When it began and last changed, in milliseconds, by the Mac's clock.
+        var at: Int? = nil
+        var endedAt: Int? = nil
     }
     struct Quote: Identifiable, Equatable, Codable, Sendable {
         let id = UUID()
@@ -178,6 +189,8 @@ import SwiftUI
     var error: String?
     private var seen: Set<String> = []
     private var interactionStates: [String: String] = [:]
+    /// Answered from this phone: hidden at once, without waiting for the next list.
+    var answeredRequests: Set<String> = []
     /// Requests already announced by a notification: a re-sent pending update
     /// or a reconnection never alerts twice for the same request.
     @ObservationIgnored private var announcedInteractions: Set<String> = []
@@ -278,7 +291,7 @@ import SwiftUI
             attachments = saved.pendingAttachments ?? []
             workspace.gallery.selectedProject = saved.galleryProjectID
             cachedTranscript = saved.transcript
-            if let thread = saved.selected { select(thread, workspace: workspace) }
+            if let thread = saved.selected { select(thread, workspace: workspace, navigateToChat: false) }
         } catch { restoreFailed = true; self.error = "La session précédente n’a pas pu être restaurée : " + error.localizedDescription }
     }
     var provider: Provider? { providers.first { $0.id == selected?.provider } }
@@ -286,7 +299,7 @@ import SwiftUI
     var creationProviders: [Provider] {
         providers.filter { $0.ok && ["claude", "codex", "opencode", "antigravity"].contains($0.id) }
     }
-    var title: String { selected?.title ?? "Conversations" }
+    var title: String { selected?.title ?? "Chats" }
 
     func loadCatalog(using gateway: GalleryModel, refreshProviders: Bool = true) async {
         guard !isPreview, gateway.connected, !loading else { return }
@@ -296,7 +309,7 @@ import SwiftUI
             let refreshed = try JSONDecoder().decode(Threads.self, from: await gateway.chatRequest(["threads"])).threads
             try await gateway.loadProjects()
             try Task.checkCancellation()
-            threads = refreshed
+            if refreshed != threads { threads = refreshed }
             if refreshProviders || providers.isEmpty {
                 struct Providers: Decodable { let providers: [Provider] }
                 providers = try JSONDecoder().decode(Providers.self, from: await gateway.chatRequest(["providers"])).providers
@@ -377,8 +390,8 @@ import SwiftUI
         do { try await commitRevision(draft, text: draft.prompt, requestID: UUID().uuidString, workspace: workspace) }
         catch { self.error = error.localizedDescription }
     }
-    func create(provider: Provider, workspace: WorkspaceModel, navigateToChat: Bool = true) async throws {
-        var body: [String: Any] = ["provider": provider.id, "model": provider.defaultModel, "title": "Nouveau chat"]
+    func create(provider: Provider, model: String? = nil, workspace: WorkspaceModel, navigateToChat: Bool = true) async throws {
+        var body: [String: Any] = ["provider": provider.id, "model": model ?? provider.defaultModel, "title": "Nouveau chat"]
         if !creationProjectID.isEmpty { body["projectId"] = creationProjectID }
         let data = try await workspace.gallery.chatRequest(["threads"], body: body)
         let thread = try JSONDecoder().decode(Thread.self, from: data)
@@ -453,7 +466,7 @@ import SwiftUI
                 guard current() else { return }
                 if case GalleryModel.GalleryError.server(401) = error {
                     live = false; connection = .associationRequired; finishForegroundResume()
-                    self.connectionError = "L’association a expiré. Reconnectez ce téléphone depuis les options d’Atelier. Votre brouillon est conservé."
+                    self.connectionError = "L’association a expiré. Associe de nouveau ce téléphone depuis les réglages. Ton brouillon est gardé."
                     return
                 }
                 self.connectionError = "Le Mac est momentanément injoignable. Reconnexion automatique…"
@@ -645,8 +658,8 @@ import SwiftUI
             } else {
                 // Arrivé en pleine réponse, on en reçoit les derniers mots, puis
                 // le Mac redit tout : ce qui a commencé avant se lit avant.
-                let row = Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true)
                 let start = event["ts"] as? Int ?? meta["ts"] as? Int
+                let row = Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true, at: start)
                 liveStarts[id] = start
                 if let start, let other = liveRows["\(turn):\(thinking ? "text" : "thinking")"],
                    let otherStart = liveStarts[other], start < otherStart, let index = replayRowIndex(other) {
@@ -671,6 +684,10 @@ import SwiftUI
         replayIndex?.synchronize(rows)
         if let index = replayRowIndex(rowID) {
             rows[index].isStreaming = false
+            if let moment = event["ts"] as? Int ?? meta["ts"] as? Int {
+                rows[index].at = min(rows[index].at ?? moment, moment)
+                rows[index].endedAt = max(rows[index].endedAt ?? moment, moment)
+            }
             if let name = event["name"] as? String { rows[index].toolName = name }
             if let status = event["status"] as? String { rows[index].toolStatus = status }
             rows[index].eventID = eventID
@@ -694,6 +711,7 @@ import SwiftUI
             if let request = event["requestId"] as? String {
                 rows[index].requestId = request
                 rows[index].approval = event["interactionType"] as? String == "approval"
+                if let asked = ChatRequest(event: event) { rows[index].request = asked.completing(rows[index].request) }
                 if let state = event["state"] as? String, interactionStates[request] == nil || interactionStates[request] == "pending" { interactionStates[request] = state }
                 rows[index].resolved = completedTurns.contains(turn) || interactionStates[request].map { $0 != "pending" } == true
                 // A request that arrives live (never a replayed one) asks for the
@@ -710,7 +728,7 @@ import SwiftUI
     @discardableResult func send(_ prompt: String, using gateway: GalleryModel, includingAttachments: Bool = false, explicitFiles: [GalleryArtifact] = [], requestID: String? = nil, permissionOverride: ChatPermissionMode? = nil, onWillTransmit: (() -> Void)? = nil) async -> Bool {
         guard !isPreview, let thread = selected, !sending, !running, (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !explicitFiles.isEmpty || (includingAttachments && (!attachments.isEmpty || quote != nil))) else { return false }
         let requestPermission = permissionOverride ?? effectivePermissionMode
-        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { error = "Ce mode d’autorisation n’est pas proposé par cet assistant. Choisissez un autre mode dans les options du chat."; return false }
+        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { error = "Ce mode d’autorisation n’est pas proposé par cet assistant. Choisis-en un autre dans les réglages du chat."; return false }
         sending = true; error = nil; defer { sending = false }
         let files = includingAttachments ? attachments : explicitFiles
         let sentQuote = includingAttachments ? quote : nil
@@ -781,28 +799,57 @@ import SwiftUI
         rows.removeAll { $0.id == "pending:\(requestID)" }
         running = !activeTurns.isEmpty
     }
-    func isReply(_ row: Row, to messageID: String) -> Bool {
-        guard let user = rows.firstIndex(where: { $0.kind == "user" && $0.messageID == messageID }),
-              let response = rows.firstIndex(where: { $0.id == row.id }), response > user else { return false }
-        return !rows[(user + 1)..<response].contains(where: { $0.kind == "user" })
+    /// Requests of the open chat still without an answer, oldest first.
+    var pendingRequests: [ChatRequest] {
+        guard let selected else { return [] }
+        let known = threads.first { $0.id == selected.id }?.attention?.requests ?? []
+        return rows.compactMap { row in
+            guard row.kind == "interaction", !row.resolved, let id = row.requestId, !answeredRequests.contains(id) else { return nil }
+            // A transcript saved by an earlier version only kept the request's id.
+            return row.request ?? known.first { $0.requestId == id }
+        }
     }
     func answer(_ row: Row, allow: Bool, using gateway: GalleryModel) async {
         guard let thread = selected, let request = row.requestId, row.approval, !row.resolved else { return }
-        do {
-            let data = try await gateway.chatRequest(["interaction"], body: [
-                "threadId": thread.id, "requestId": request, "clientRequestId": UUID().uuidString,
-                "response": ["allow": allow, "scope": "once"]
-            ])
-            let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            guard result?["proxied"] as? Bool == true else { throw ChatError.notSent }
-            for _ in 0..<100 {
-                if interactionStates[request] == "answered" { AtelierTheme.confirmation("approvalHaptic"); return }
-                guard selected?.id == thread.id else { return }
-                if interactionStates[request] == "expired" { throw ChatError.approvalUnconfirmed }
-                try await Task.sleep(for: .milliseconds(100))
+        do { try await respond(to: request, in: thread.id, with: ["allow": allow, "scope": "once"], using: gateway) }
+        catch { if selected?.id == thread.id { self.error = error.localizedDescription } }
+    }
+    /// Sends an answer and waits for the Mac to confirm it. Works for the open
+    /// chat, whose journal says so, and for a chat only known by the list.
+    func respond(to request: String, in thread: String, with response: [String: any Sendable], using gateway: GalleryModel) async throws {
+        let data = try await gateway.chatRequest(["interaction"], body: [
+            "threadId": thread, "requestId": request, "clientRequestId": UUID().uuidString, "response": response
+        ])
+        let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard result?["proxied"] as? Bool == true else { throw ChatError.notSent }
+        for step in 0..<100 {
+            if let state = interactionStates[request], state != "pending" {
+                if state == "expired" { throw ChatError.approvalUnconfirmed }
+                answeredRequests.insert(request); AtelierTheme.confirmation(); return
             }
-            throw ChatError.approvalUnconfirmed
-        } catch { if selected?.id == thread.id { self.error = error.localizedDescription } }
+            if selected?.id != thread || !live, step % 5 == 0 {
+                try await refreshThreads(using: gateway)
+                if let known = threads.first(where: { $0.id == thread }), known.attention?.requests.contains(where: { $0.requestId == request }) != true {
+                    answeredRequests.insert(request); AtelierTheme.confirmation(); return
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw ChatError.approvalUnconfirmed
+    }
+    /// The list alone, read often while the home screen shows. Nothing is
+    /// published when nothing changed, so the screen stays still.
+    func refreshThreads(using gateway: GalleryModel) async throws {
+        guard !isPreview, gateway.connected else { return }
+        struct Threads: Decodable { let threads: [Thread] }
+        let refreshed = try JSONDecoder().decode(Threads.self, from: await gateway.chatRequest(["threads"], timeout: 12)).threads
+        try Task.checkCancellation()
+        if refreshed != threads { threads = refreshed }
+    }
+    /// One chat of the list, changed in place.
+    func replace(_ thread: Thread) {
+        if let index = threads.firstIndex(where: { $0.id == thread.id }) { threads[index] = thread }
+        if selected?.id == thread.id { selected = thread }
     }
     func stop(using gateway: GalleryModel) async {
         guard let selected else { return }
@@ -814,6 +861,6 @@ import SwiftUI
         case notSent, approvalUnconfirmed
         var errorDescription: String? {
             if self == .approvalUnconfirmed { return "Le Mac n’a pas confirmé cette autorisation. La demande peut avoir expiré ou appartenir à un autre appareil." }
-            return "Le Mac n’a pas confirmé la transmission. Le texte est conservé ; vérifiez l’historique avant de réessayer." }
+            return "Le Mac n’a pas confirmé la transmission. Le texte est conservé ; regarde l’historique avant de réessayer." }
     }
 }

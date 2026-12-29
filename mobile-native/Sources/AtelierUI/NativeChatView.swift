@@ -1,327 +1,235 @@
 import SwiftUI
 
+/// A chat: the messages, and what floats over their end.
 struct NativeChatView: View {
     @Bindable var workspace: WorkspaceModel
     var composing: FocusState<Bool>.Binding
-    var showsComposer = true
     @AppStorage("atelier.follow") private var followPreference = true
-    @AppStorage("atelier.density") private var density = "comfortable"
-    @State private var showingWork = false
-    @State private var showingOptions = false
-    @State private var showingConnection = false
     @State private var followsResponse = true
     @State private var nearBottom = true
     @State private var returnRequest = UUID()
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @AppStorage("atelier.motion") private var motion = "native"
-    private var reduceMotion: Bool { systemReduceMotion || motion == "off" }
+    @State private var jump: ChatJump?
+    @State private var dockHeight: CGFloat = 80
+    @State private var reading = ReadingPlace()
+    @State private var showsPanel = false
+    @State private var editing: PreparedChatMessage?
+    @State private var pause: (threadID: String, wasPaused: Bool)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        @Bindable var chat = workspace.chat
+        let chat = workspace.chat
         Group {
             if chat.selected == nil {
-                ContentUnavailableView {
-                    Label("Votre espace de travail", systemImage: "bubble")
-                } description: {
-                    Text("Reprenez une conversation dans le menu ou commencez un nouveau chat.")
-                } actions: {
-                    Button("Nouvelle conversation", systemImage: "square.and.pencil") { workspace.newChatRequested = true }
-                    Button("Mes conversations", systemImage: "sidebar.left") { workspace.sidebarRequested = true }
+                EmptyNote(title: "Aucun chat ouvert", detail: "Choisis-en un dans la liste, ou commence.") {
+                    Button("Nouveau chat") { workspace.newChatRequested = true }.buttonStyle(.atelierPrimary)
                 }
-            }
-            else { chatContent }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if showsComposer, chat.selected != nil { NativeComposerView(workspace: workspace, composing: composing) }
+                .frame(maxHeight: .infinity)
+            } else {
+                ZStack(alignment: .bottom) { messages; floor }
             }
         }
         .background(AtelierTheme.background)
-        .toolbar(composing.wrappedValue ? .hidden : .visible, for: .tabBar)
+        .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if workspace.chat.selected != nil {
-                // Plain icons on the opaque bar, without the iOS 26 glass capsule.
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Nouvelle conversation", systemImage: "square.and.pencil") { workspace.newChatRequested = true }
-                        .disabled(chat.sending)
-                    Menu {
-                        Button("Autorisations · " + chat.permissionMode.title, systemImage: "slider.horizontal.3") { showingOptions = true }
-                        Button("Travail du Mac", systemImage: "desktopcomputer") { showingWork = true }
-                        Button("Connexion · " + chat.connectionLabel, systemImage: "network") { showingConnection = true }
-                    } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Options du chat")
-                }.sharedBackgroundVisibility(.hidden)
+            if let thread = chat.selected {
+                ToolbarItem(placement: .principal) { ChatHeading(title: thread.title, place: place(of: thread), reading: reading, chat: chat) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Ce chat", systemImage: "sidebar.right") { showsPanel = true }.accessibilityIdentifier("chat.panel")
+                }
             }
         }
+        .onChange(of: workspace.focusChatRequest) { _, _ in showsPanel = false; composing.wrappedValue = true }
+        .onAppear { chat.reconcilePreparedAcknowledgements(workspace: workspace) }
+        #if targetEnvironment(simulator)
+        .task { if ExampleWorkspace.scene == "chat-panel" { showsPanel = true } }
+        #endif
+        .onChange(of: chat.rows.last { $0.kind == "user" }?.id) { _, _ in chat.reconcilePreparedAcknowledgements(workspace: workspace) }
+        .sheet(isPresented: $showsPanel) {
+            ThisChatSheet(workspace: workspace) { id in followsResponse = false; jump = ChatJump(rowID: id) }
+        }
+        .sheet(item: $editing, onDismiss: endEditing) { QueuedMessageEditor(workspace: workspace, item: $0) }
+    }
+    private func place(of thread: RemoteChatModel.Thread) -> String {
+        workspace.project(named: thread.projectId) ?? workspace.assistant(thread.provider)
+    }
 
-        .onChange(of: workspace.focusChatRequest) { _, _ in showingWork = false; composing.wrappedValue = true }
-        .sheet(isPresented: $showingOptions) { ChatOptionsView(chat: chat) }
-        .sheet(isPresented: $showingWork) { RemoteWorkView(workspace: workspace) }
-        .sheet(isPresented: $showingConnection) { ChatConnectionDetails(chat: chat) }
-        .onChange(of: chat.completedResponse) { _, _ in
-            if chat.connection == .live && chat.error == nil {
-                Task { await chat.deliverPrepared(using: workspace.gallery, automatic: true, workspace: workspace) }
+    // MARK: Messages
+
+    private var messages: some View {
+        let chat = workspace.chat
+        let concluding = ChatTimelineItem.finalTextIDs(in: chat.rows)
+        let latest = chat.rows.last { ["text", "error"].contains($0.kind) }?.id
+        let items = ChatTimelineItem.displayItems(chat.rows, running: chat.running)
+        let states = items.map { chat.isTurnRunning($0.rows[0].turn) ? "1" : "0" }
+        let revision = [concluding.sorted().joined(separator: ":"), latest ?? "", states.joined()].joined(separator: "|")
+        return NativeChatList(items: items, renderRevision: revision, threadID: chat.selected?.id ?? "",
+                              followsTail: followsResponse && followPreference, animateReturn: !reduceMotion, returnRequest: returnRequest,
+                              bookmark: chat.selected.flatMap { chat.bookmarks[$0.id] },
+                              row: { AnyView(row($0, concluding: concluding, latest: latest)) },
+                              footer: AnyView(footer),
+                              onUserScroll: { followsResponse = false },
+                              onBottomChanged: { nearBottom = $0 },
+                              onRest: { id, offset, height, rowOffset, bottom in
+                                  if bottom { followsResponse = true }
+                                  chat.rememberPosition(rowID: id, followsTail: followsResponse, offsetY: offset, contentHeight: height, rowOffsetY: rowOffset)
+                              },
+                              onTopRow: { id in reading.moved(to: id, in: chat.rows) },
+                              jump: jump, bottomInset: dockHeight)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .overlay(alignment: .top) { Fade(edge: .top).frame(height: 18) }
+            .onChange(of: chat.selected?.id, initial: true) { _, _ in
+                followsResponse = chat.selected.flatMap { chat.bookmarks[$0.id]?.followsTail } ?? true
+                reading.question = nil; jump = nil
+            }
+            .onChange(of: chat.sending) { _, sending in if sending { returnToBottom() } }
+            .onChange(of: chat.quote?.id) { _, quote in if quote != nil { composing.wrappedValue = true } }
+    }
+    @ViewBuilder private func row(_ item: ChatTimelineItem, concluding: Set<String>, latest: String?) -> some View {
+        let chat = workspace.chat
+        if let row = item.rows.first {
+            let running = chat.isTurnRunning(row.turn)
+            if let image = row.generatedImageEventID, let thread = chat.selected {
+                ChatGeneratedImage(threadID: thread.id, eventID: image, gateway: workspace.gallery, hasProject: !(thread.projectId ?? "").isEmpty).id(item.id)
+            } else if item.isActivity {
+                ChatStepsView(rows: item.awaitingActivity ? [] : item.rows, active: item.awaitingActivity || running, workspace: workspace, id: item.id) {
+                    followsResponse = false
+                }.id(item.id)
+            } else {
+                let concludes = concluding.contains(row.id)
+                ChatMessageRow(row: row, workspace: workspace,
+                               place: ChatRowPlace(concludes: concludes || row.kind != "text", latest: row.id == latest, running: running,
+                                                   files: concludes && !running ? ChangedFile.make(chat.rows.filter { $0.turn == row.turn }) : [])).id(item.id)
             }
         }
-        .sheet(isPresented: $workspace.chatPickerRequested) { ConversationPicker(workspace: workspace) }
-        .task(id: "\(chat.selected?.id ?? ""):\(chat.reconnectGeneration)") { await chat.observe(using: workspace.gallery) }
-        .task { if chat.providers.isEmpty { await chat.loadCatalog(using: workspace.gallery) } }
     }
-    private var chatContent: some View {
-        let chat = workspace.chat
-        let finalTextIDs = ChatTimelineItem.finalTextIDs(in: chat.rows)
-        let items = ChatTimelineItem.displayItems(chat.rows, running: chat.running)
-        let revision = finalTextIDs.sorted().joined(separator: ":") + items.map { chat.isTurnRunning($0.rows[0].turn) ? "1" : "0" }.joined()
-        return VStack(spacing: 0) {
-            NativeChatList(items: items, renderRevision: revision, threadID: chat.selected?.id ?? "",
-                           followsTail: followsResponse && followPreference, animateReturn: !reduceMotion, returnRequest: returnRequest,
-                           bookmark: chat.selected.flatMap { chat.bookmarks[$0.id] },
-                           row: { AnyView(timelineRow($0, finalTextIDs: finalTextIDs)) },
-                           footer: AnyView(VStack(alignment: .leading, spacing: 8) {
-                               if let error = chat.error {
-                                   Text(error).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
-                               }
-                               QueuedChatMessages(workspace: workspace)
-                           }), onUserScroll: { followsResponse = false },
-                           onBottomChanged: { nearBottom = $0 },
-                           onRest: { id, offset, height, rowOffset, bottom in
-                               if bottom { followsResponse = true }
-                               chat.rememberPosition(rowID: id, followsTail: followsResponse, offsetY: offset, contentHeight: height, rowOffsetY: rowOffset)
-                           })
-                .onChange(of: chat.selected?.id, initial: true) { _, _ in
-                    followsResponse = chat.selected.flatMap { chat.bookmarks[$0.id]?.followsTail } ?? true
-                }
-                .onChange(of: chat.sending) { _, sending in if sending { returnToBottom() } }
-                .onChange(of: chat.quote?.id) { _, quoteID in if quoteID != nil { composing.wrappedValue = true; returnToBottom() } }
-                .overlay(alignment: .bottom) {
-                    if !nearBottom {
-                        ChatReturnToBottomButton(returning: false, reduceMotion: reduceMotion) { returnToBottom() }
-                            .padding(.bottom, 28).transition(.opacity)
-                    }
-                }
+    private var footer: some View {
+        VStack(spacing: 0) {
+            if !workspace.chat.running { WaitingBubbles(workspace: workspace, edit: edit) }
         }
     }
-    @ViewBuilder private func timelineRow(_ item: ChatTimelineItem, finalTextIDs: Set<String>) -> some View {
-        if let row = item.rows.first, let eventID = row.generatedImageEventID, let threadID = workspace.chat.selected?.id {
-            ChatGeneratedImage(threadID: threadID, eventID: eventID, gateway: workspace.gallery, hasProject: !(workspace.chat.selected?.projectId ?? "").isEmpty).id(item.id)
-        } else if item.isActivity {
-            ChatActivityView(rows: item.awaitingActivity ? [] : item.rows, active: item.awaitingActivity || (item.rows.first.map { workspace.chat.isTurnRunning($0.turn) } ?? false), workspace: workspace, onInspect: {
-                followsResponse = false
-            }, disclosureID: item.id).id(item.id)
-        } else if let row = item.rows.first {
-            ChatEventRow(row: row, workspace: workspace, isFinalText: finalTextIDs.contains(row.id)).id(item.id)
+
+    // MARK: What floats
+
+    private var floor: some View {
+        VStack(spacing: 10) {
+            if !nearBottom {
+                RoundGlassButton("Revenir au bas de la réponse", symbol: "arrow.down", side: 40, action: returnToBottom)
+                    .accessibilityIdentifier("chat.returnToBottom").transition(.opacity)
+            }
+            ChatDock(workspace: workspace, composing: composing, edit: edit)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+                .background { Fade(edge: .bottom).padding(.top, -20).ignoresSafeArea(.container, edges: .bottom) }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: nearBottom)
     }
     private func returnToBottom() {
         followsResponse = true; returnRequest = UUID()
         workspace.chat.rememberPosition(rowID: nil, followsTail: true)
     }
-}
 
-private struct ChatReturnToBottomButton: View {
-    let returning: Bool
-    let reduceMotion: Bool
-    var action: () -> Void
-    @AppStorage("atelier.accent") private var accent = "sage"
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.down")
-                .font(.system(size: 18, weight: .medium, design: .rounded))
-                .foregroundStyle(AtelierTheme.accent(named: accent))
-                .frame(width: 44, height: 44)
-                .background(AtelierTheme.surface, in: Circle())
-                .overlay { Circle().strokeBorder(AtelierTheme.accent(named: accent).opacity(0.24), lineWidth: 0.75) }
-                .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
-                .contentShape(Circle())
+    // MARK: Waiting messages
+
+    private func edit(_ item: PreparedChatMessage) {
+        guard let wasPaused = workspace.chat.beginPreparedEditing(item.id) else { return }
+        pause = (item.threadID, wasPaused); editing = item
+    }
+    private func endEditing() {
+        guard let held = pause else { return }
+        pause = nil
+        workspace.chat.endPreparedEditing(threadID: held.threadID, wasPaused: held.wasPaused)
+        if workspace.chat.connection == .live {
+            Task { await workspace.chat.deliverPrepared(using: workspace.gallery, automatic: true, workspace: workspace) }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Revenir au bas de la réponse")
-        .accessibilityValue(returning ? "Défilement en cours" : "")
-        .accessibilityHint("Affiche le dernier message de la conversation")
-        .accessibilityIdentifier("chat.returnToBottom")
     }
 }
 
-private struct ChatEventRow: View {
-    let row: RemoteChatModel.Row
+/// The question whose answer is under the eyes, once its bubble has left the screen.
+@MainActor @Observable final class ReadingPlace {
+    var question: String?
+    func moved(to id: String?, in rows: [RemoteChatModel.Row]) {
+        let next = Self.question(above: id, in: rows)
+        if question != next { question = next }
+    }
+    static func question(above id: String?, in rows: [RemoteChatModel.Row]) -> String? {
+        guard let id else { return nil }
+        // A group of steps is named after the message before it.
+        let anchor = id.hasPrefix("activity:") ? id.split(separator: ":", omittingEmptySubsequences: false).dropFirst().dropLast().joined(separator: ":") : id
+        guard let index = rows.firstIndex(where: { $0.id == anchor }) else { return nil }
+        if anchor == id && rows[index].kind == "user" { return nil }
+        guard let asked = rows[...index].last(where: { $0.kind == "user" }) else { return nil }
+        let words = AskedText(asked.text).line
+        return words.isEmpty ? nil : words.components(separatedBy: "\n")[0]
+    }
+}
+
+private struct ChatHeading: View {
+    let title: String
+    let place: String
+    let reading: ReadingPlace
+    let chat: RemoteChatModel
+    private var line: String {
+        chat.connection == .reconnecting && chat.showsConnectionStatus ? "Reconnexion au Mac…" : reading.question ?? place
+    }
+    var body: some View {
+        VStack(spacing: 1) {
+            Text(title).font(.callout.weight(.semibold)).foregroundStyle(AtelierTheme.text)
+            Text(line).font(.caption).foregroundStyle(AtelierTheme.secondaryText)
+        }
+        .lineLimit(1).truncationMode(.tail)
+        .frame(maxWidth: 230)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Text never runs into what floats over it.
+private struct Fade: View {
+    let edge: VerticalEdge
+    private var stops: [Gradient.Stop] {
+        func stop(_ opacity: Double, _ location: CGFloat) -> Gradient.Stop { Gradient.Stop(color: AtelierTheme.background.opacity(opacity), location: location) }
+        return edge == .top ? [stop(1, 0), stop(0, 1)] : [stop(0, 0), stop(0.94, 0.45), stop(1, 1)]
+    }
+    var body: some View {
+        LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Over the end of the chat: what the assistant asks, what waits, what went
+/// wrong, and the composer.
+private struct ChatDock: View {
     let workspace: WorkspaceModel
-    let isFinalText: Bool
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption2) private var actionIconSize = 11
-    private var actionWidth: CGFloat { dynamicTypeSize.isAccessibilitySize ? 44 : 32 }
-    private var actionHeight: CGFloat { dynamicTypeSize.isAccessibilitySize ? 44 : 30 }
-    @State private var selecting = false
-    @State private var copied = false
-    @State private var reviewing = false
-    @State private var editing: MessageEditDraft?
-    private var pinID: String { row.eventID ?? row.id }
-    private var isPinned: Bool { workspace.chat.pins[workspace.chat.selected?.id ?? ""]?.contains(pinID) == true }
-    private func togglePin() {
-        guard let id = workspace.chat.selected?.id else { return }
-        if isPinned { workspace.chat.pins[id]?.removeAll { $0 == pinID } }
-        else { workspace.chat.pins[id, default: []].append(pinID) }
-        workspace.chat.scheduleSave()
-    }
-    @ViewBuilder private var messageContent: some View {
-        if let editing, row.kind == "user" {
-            InlineMessageEditor(draft: editing, workspace: workspace) { self.editing = nil }
-        } else if row.kind == "text" {
-            RichChatText(text: row.text) { workspace.chat.quotePassage($0, from: row.id) }
-                .opacity(isFinalText ? 1 : 0.82)
-        } else if row.kind == "user" {
-            AnnotationMessageText(text: userText, compactWidth: true) { workspace.chat.quotePassage($0, from: row.id) }
-        } else { SelectableChatText(text: row.text) { workspace.chat.quotePassage($0, from: row.id) } }
-    }
-    private var userText: String { workspace.chat.editablePrompt(for: row) }
-    private var userMenu: some View {
-        Menu {
-            Button("Copier", systemImage: "doc.on.doc") { UIPasteboard.general.string = userText }
-            Button("Sélectionner un passage", systemImage: "text.quote") { selecting = true }
-            Button("Lire à voix haute", systemImage: "speaker.wave.2") { NativeVoice.shared.speak(userText) }
-            Button("Modifier", systemImage: "pencil") { editing = workspace.chat.prepareRevision(row) }
-                .disabled(workspace.chat.running || workspace.chat.sending)
-            Button(isPinned ? "Désépingler" : "Épingler", systemImage: "pin") { togglePin() }
-        } label: { Image(systemName: "ellipsis").font(.system(size: actionIconSize)).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle()) }
-            .accessibilityLabel("Options du message")
-    }
+    var composing: FocusState<Bool>.Binding
+    let edit: (PreparedChatMessage) -> Void
     var body: some View {
-        Group {
-                VStack(alignment: row.kind == "user" ? .trailing : .leading, spacing: 6) {
-                    if isPinned { Label("Épinglé", systemImage: "pin.fill").font(.caption).foregroundStyle(.secondary) }
-                    if row.kind == "error" { Text("Erreur").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                    if row.kind == "user" && editing == nil {
-                        HStack(alignment: .bottom, spacing: 2) {
-                            Spacer(minLength: 18)
-                            if !row.id.hasPrefix("pending:") { userMenu }
-                            VStack(alignment: .trailing, spacing: 8) {
-                                if !workspace.chat.files(for: row).isEmpty {
-                                    ChatHistoryFiles(items: workspace.chat.files(for: row), workspace: workspace)
-                                }
-                                if !userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    messageContent.padding(.horizontal, 14).padding(.vertical, 11)
-                                        .atelierRaised()
-                                }
-                            }
-                        }
-                    } else { messageContent }
-                    if row.kind == "text", let target = workspace.revisionTarget, target.threadID == workspace.chat.selected?.id, workspace.chat.isReply(row, to: target.messageID), !workspace.chat.running,
-                       SourceRevisionTarget.replacement(in: row.text) != nil {
-                        Button("Examiner la reformulation", systemImage: "pencil.and.outline") { reviewing = true }.frame(minHeight: 44)
-                    }
-                    if row.kind != "user" && editing == nil && !workspace.chat.files(for: row).isEmpty {
-                        ChatHistoryFiles(items: workspace.chat.files(for: row), workspace: workspace)
-                    }
-                    if row.kind == "user", editing == nil { MessageVersionPicker(row: row, workspace: workspace) }
-                    if editing == nil && row.kind != "user" && (isFinalText || row.kind == "error") && !row.isStreaming && !workspace.chat.isTurnRunning(row.turn) {
-                        HStack(spacing: 0) {
-                            Button { UIPasteboard.general.string = row.text; copied = true } label: {
-                                Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(width: actionWidth, height: actionHeight).contentShape(Rectangle())
-                            }.accessibilityLabel("Copier le message")
-                            Button { selecting = true } label: {
-                                Image(systemName: "text.quote").frame(width: actionWidth, height: actionHeight).contentShape(Rectangle())
-                            }.accessibilityLabel("Sélectionner un passage à citer")
-                            Menu {
-                                Button("Lire à voix haute", systemImage: "speaker.wave.2") { NativeVoice.shared.speak(row.text) }
-                                Button("Arrêter la lecture", systemImage: "speaker.slash") { NativeVoice.shared.stopSpeaking() }
-                                Button(isPinned ? "Désépingler" : "Épingler", systemImage: "pin") { togglePin() }
-                                Button("Citer le message", systemImage: "text.quote") { workspace.chat.quotePassage(row.text, from: row.id) }
-                                if row.kind == "user" {
-                                    Button("Modifier", systemImage: "pencil") { editing = workspace.chat.prepareRevision(row) }
-                                } else if workspace.chat.retryPrompt(for: row) != nil {
-                                    Button("Régénérer la réponse", systemImage: "arrow.clockwise") {
-                                        Task { await workspace.chat.retry(row, workspace: workspace) }
-                                    }
-                                }
-                            } label: { Image(systemName: "ellipsis").frame(width: actionWidth, height: actionHeight).contentShape(Rectangle()) }
-                                .accessibilityLabel("Actions du message")
-                                .disabled(workspace.chat.running || workspace.chat.sending)
-                        }.font(.system(size: actionIconSize, weight: .regular)).foregroundStyle(AtelierTheme.tertiaryText).buttonStyle(.plain)
-                    }
-                }.frame(maxWidth: .infinity, alignment: row.kind == "user" ? .trailing : .leading)
-
-        }
-        .sheet(isPresented: $reviewing) {
-            if let target = workspace.revisionTarget, let replacement = SourceRevisionTarget.replacement(in: row.text) {
-                SourceRevisionView(workspace: workspace, target: target, replacement: replacement)
+        let chat = workspace.chat, asked = chat.pendingRequests.first
+        VStack(spacing: 8) {
+            if let error = chat.error {
+                DockNotice(symbol: "exclamationmark.circle", text: error) { chat.error = nil }
             }
-        }
-        .sheet(isPresented: $selecting) {
-            NavigationStack {
-                ScrollView {
-                    SelectableChatText(text: row.kind == "user" ? userText : row.text) { passage in
-                        workspace.chat.quotePassage(passage, from: row.id); selecting = false
-                    }.padding()
+            if workspace.macSleeps {
+                DockNotice(symbol: "icloud.slash", text: chat.waitingMessages.isEmpty ? "Le Mac est en veille. Tu peux écrire : ton message partira à son réveil." : "Le Mac est en veille. Ton message partira à son réveil.")
+            } else if chat.connection == .associationRequired {
+                DockNotice(symbol: "link", text: "Le Mac ne reconnaît plus cet \(AtelierText.device).", action: ("Associer", { workspace.open(.settings(.pairing)) }))
+            }
+            if let asked, let thread = chat.selected {
+                RequestView(request: asked, assistant: workspace.assistant(thread.provider),
+                            busy: workspace.home.answering.contains(asked.requestId), failure: workspace.home.failures[asked.requestId]) { response in
+                    Task { await workspace.home.respond(asked, in: thread, with: response, workspace: workspace) }
                 }
-                .navigationTitle("Sélectionner un passage").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fermer") { selecting = false } } }
-            }.presentationDetents([.medium, .large])
+                .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 16)
+                .atelierRaised(cornerRadius: 24, shadow: 14)
+                .id(asked.requestId)
+            }
+            if chat.running { WaitingPills(workspace: workspace, edit: edit) }
+            // A question takes the place of the composer: the answer is written in it.
+            if asked?.isApproval != false { NativeComposerView(workspace: workspace, composing: composing) }
         }
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .seconds(2)); copied = false
-        }
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+        .frame(maxWidth: 760).frame(maxWidth: .infinity)
     }
 }
 
-struct ConversationPicker: View {
-    @Bindable var workspace: WorkspaceModel
-    var embedded = false
-    var navigateToChat = true
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var searching = false
-    @State private var creating = false
-    @State private var error: String?
-    var body: some View {
-        Group {
-            if embedded { content } else { NavigationStack { content } }
-        }
-    }
-    private var content: some View {
-        let chat = workspace.chat
-        return List {
-                if creating || chat.loading { ProgressView() }
-                if let error = error ?? chat.error { Text(error).foregroundStyle(.red) }
-                ForEach(chat.conversationThreads.filter { query.isEmpty || $0.title.localizedStandardContains(query) }) { thread in
-                    Button {
-                        chat.select(thread, workspace: workspace, navigateToChat: navigateToChat); if !embedded { dismiss() }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(thread.title).foregroundStyle(.primary)
-                            Text([thread.provider, thread.model ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.disabled(creating)
-                }
-            }
-            .navigationTitle("Conversations").navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, isPresented: $searching, prompt: "Rechercher une conversation")
-            .refreshable { await chat.loadCatalog(using: workspace.gallery) }
-            .task { await chat.loadCatalog(using: workspace.gallery) }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Rechercher", systemImage: "magnifyingglass") { searching = true }.keyboardShortcut("f", modifiers: .command) }
-                if !embedded { ToolbarItem(placement: .cancellationAction) { Button("Fermer") { dismiss() } } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu("Nouvelle conversation", systemImage: "plus") {
-                        ForEach(chat.creationProviders) { provider in
-                            Button(provider.label) {
-                                creating = true
-                                Task {
-                                    defer { creating = false }
-                                    do { try await chat.create(provider: provider, workspace: workspace, navigateToChat: navigateToChat); if !embedded { dismiss() } }
-                                    catch { self.error = error.localizedDescription }
-                                }
-                            }
-                        }
-                    }.disabled(creating || chat.creationProviders.isEmpty)
-                }
-            }
-    }
-}
-
-private final class ChatScrollMeasurements { var value = ChatScrollMetrics() }
-
-private struct ChatScrollMetrics: Equatable {
-    var offset: Double = 0
-    var height: Double = 0
-    var viewport: Double = 0
-    var bottom = true
+extension WorkspaceModel {
+    /// The Mac does not answer: what is written waits here.
+    var macSleeps: Bool { home.reach == .asleep && (chat.isPreview || chat.connection != .live) }
 }

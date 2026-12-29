@@ -161,7 +161,7 @@ extension WorkspaceModel {
         let snapshot = DocumentResumeSnapshot(artifact: artifact, bytes: documentBytes,
             source: sourceAvailable ? source : nil, originalSource: originalSources[documentID], page: pdfPage,
             readingOffset: readingOffsets[documentID] ?? 0, mode: documentMode.rawValue,
-            article: currentArticle, visible: surface == .document)
+            article: currentArticle, visible: shows(.document))
         Self.nextDocumentSave += 1
         let sequence = Self.nextDocumentSave
         do { try await documentResumeStore.save(snapshot, revision: documentBytesRevision, sequence: sequence) }
@@ -192,7 +192,8 @@ extension WorkspaceModel {
             originalSources[documentID] = snapshot.originalSource
             pdfPage = max(0, min(snapshot.page, (pdfDocument?.pageCount ?? 1) - 1))
             readingOffsets[documentID] = snapshot.readingOffset
-            documentMode = DocumentMode(rawValue: snapshot.mode) ?? documentMode
+            // The PDF of a LaTeX file is asked again from the Mac.
+            if let mode = DocumentMode(rawValue: snapshot.mode), mode != .pdf || pdfDocument != nil { documentMode = mode }
             currentArticle = snapshot.article; documentOrigin = snapshot.article == nil ? .gallery : .articles
             return snapshot.visible
         } catch { documentError = "Le dernier document n’a pas pu être restauré : " + error.localizedDescription; return false }

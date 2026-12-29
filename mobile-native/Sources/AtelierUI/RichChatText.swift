@@ -20,12 +20,13 @@ struct RichChatText: View {
     @AppStorage("atelier.readingFont") private var readingFont = "serif"
     @AppStorage("atelier.density") private var density = "comfortable"
     @AppStorage("atelier.contrast") private var contrast = false
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @AppStorage("atelier.motion") private var motion = "native"
-    private var reduceMotion: Bool { systemReduceMotion || motion == "off" }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     var quoteTitle = "Ajouter au chat"
+    /// A document's own text: the reading font and its airier lines. A chat
+    /// always speaks in the system font.
     var documentStyle = false
+    var onTap: (() -> Void)? = nil
     var onSelection: ((RichTextSelection) -> Void)? = nil
     var onAnnotate: ((RichTextSelection) -> Void)? = nil
     var highlights: [RichTextHighlight] = []
@@ -49,10 +50,10 @@ struct RichChatText: View {
             if failed { fallback }
             else {
                 ZStack(alignment: .topLeading) {
-                    RichMessageWebView(continuity: continuity, text: text, quoteTitle: quoteTitle, fontSize: fontSize * AtelierTheme.textScale(textSize), readingFont: readingFont, compact: density == "compact", contrast: contrast, reduceMotion: reduceMotion, height: $height, selection: $selected, rendered: $rendered, failed: $failed, onSelection: onSelection, onAnnotate: onAnnotate, highlights: highlights, onHighlight: onHighlight, onQuote: onQuote)
+                    RichMessageWebView(continuity: continuity, text: text, quoteTitle: quoteTitle, fontSize: fontSize * AtelierTheme.textScale(textSize), readingFont: documentStyle ? readingFont : "system", compact: !documentStyle || density == "compact", contrast: contrast, reduceMotion: reduceMotion, height: $height, selection: $selected, rendered: $rendered, failed: $failed, onSelection: onSelection, onAnnotate: onAnnotate, highlights: highlights, onHighlight: onHighlight, onTap: onTap, onQuote: onQuote)
                         .frame(height: rendered ? height : 28).opacity(rendered ? 1 : 0)
                     if !rendered {
-                        ProgressView().controlSize(.small)
+                        WorkRing(side: 15)
                             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                             .accessibilityLabel("Mise en forme du message")
                     }
@@ -64,7 +65,7 @@ struct RichChatText: View {
     }
 }
 
-@MainActor private enum RichWebSession {
+@MainActor enum RichWebSession {
     static let dataStore = WKWebsiteDataStore.nonPersistent()
 }
 
@@ -85,6 +86,7 @@ private struct RichMessageWebView: UIViewRepresentable {
     var onAnnotate: ((RichTextSelection) -> Void)?
     var highlights: [RichTextHighlight]
     var onHighlight: ((String) -> Void)?
+    var onTap: (() -> Void)?
     let onQuote: (String) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
     func makeUIView(context: Context) -> QuotingWebView {
@@ -185,6 +187,7 @@ private struct RichMessageWebView: UIViewRepresentable {
                 view?.selectedDetail = RichTextSelection(text: text, occurrence: body["occurrence"] as? Int, occurrences: body["occurrences"] as? Int)
                 parent.selection = text
             case "annotation": if let id = body["id"] as? String { parent.onHighlight?(id) }
+            case "tap": parent.onTap?()
             case "copy": if let text = body["text"] as? String { UIPasteboard.general.string = text }
             default: break
             }

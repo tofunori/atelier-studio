@@ -3321,14 +3321,14 @@ mod tests {
         let s = state(dir.path());
         let out = route_ws(
             &s,
-            r#"{"type":"computeReadLog","runId":"slurm:1","tailLines":9000,"requestId":"c-2"}"#,
+            r#"{"type":"computeReadLog","runId":"slurm:1_2","tailLines":9000,"requestId":"c-2"}"#,
         )
         .await;
         let v: Value = serde_json::from_str(&out[0]).unwrap();
         assert_eq!(v["type"], "computeLog");
         assert_eq!(v["requestId"], "c-2");
-        assert_eq!(v["runId"], "slurm:1");
-        assert_eq!(v["error"]["code"], "unsupported");
+        assert_eq!(v["runId"], "slurm:1_2");
+        assert_eq!(v["error"]["code"], "invalid_job");
         assert!(v.get("data").is_none());
 
         let out = route_ws(

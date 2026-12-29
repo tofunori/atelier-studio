@@ -11,6 +11,7 @@ const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB default
 const ALLOWED_EXTS: &[&str] = &[
     "pdf", "png", "jpg", "jpeg", "svg", "gif", "webp", "md", "tex", "bib", "txt", "csv", "json",
     "html", "css", "rs", "py", "r", "jl", "ts", "tsx", "js", "jsx", "toml", "yaml", "yml",
+    "docx", "ipynb",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +22,10 @@ pub struct ProjectEntry {
     /// Absolute path on Mac — never returned raw to mobile clients.
     #[serde(skip_serializing)]
     pub root: PathBuf,
+    /// A folder the gateway needs to name files in (imports, Zotero's storage):
+    /// its files can be attached, but it is no project of the user's.
+    #[serde(skip)]
+    pub internal: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -51,22 +56,37 @@ impl ProjectRegistry {
             project_id: project_id.clone(),
             name,
             root,
+            internal: false,
         };
         self.by_id.insert(project_id, entry.clone());
         entry
     }
 
-    pub fn get(&self, project_id: &str) -> Option<&ProjectEntry> {
-        self.by_id.get(project_id)
+    /// Like `register_project`, for a folder that never shows among the projects.
+    pub fn register_internal(&mut self, root: impl AsRef<Path>, name: &str) -> ProjectEntry {
+        let mut entry = self.register_project(root, Some(name.into()));
+        entry.internal = true;
+        self.by_id.insert(entry.project_id.clone(), entry.clone());
+        entry
     }
 
+    /// A project of the user's. An internal folder is never listed, browsed
+    /// nor given to a chat: only the files already named in it can be read.
+    pub fn get(&self, project_id: &str) -> Option<&ProjectEntry> {
+        self.by_id.get(project_id).filter(|project| !project.internal)
+    }
+
+    /// The user's projects, by name: the same order at every call.
     pub fn list(&self) -> Vec<ProjectEntry> {
-        self.by_id.values().cloned().collect()
+        let mut projects: Vec<_> = self.by_id.values().filter(|project| !project.internal).cloned().collect();
+        projects.sort_by_cached_key(|project| (project.name.to_lowercase(), project.project_id.clone()));
+        projects
     }
 
     pub fn register_file(&mut self, project_id: &str, relative: &str) -> Result<String, ApiError> {
         let rel = normalize_relative(relative)?;
         let _ = self
+            .by_id
             .get(project_id)
             .ok_or_else(|| ApiError::not_found("projet inconnu"))?;
         let fid = file_id_for(project_id, &rel);
@@ -78,7 +98,7 @@ impl ProjectRegistry {
     /// Capture registry identity without filesystem work under the global lock.
     pub fn file_identity(&self, file_id: &str) -> Result<(ProjectEntry, String), ApiError> {
         let (project, relative) = self.files.get(file_id).ok_or_else(|| ApiError::not_found("fichier inconnu"))?;
-        let project = self.get(project).cloned().ok_or_else(|| ApiError::not_found("projet inconnu"))?;
+        let project = self.by_id.get(project).cloned().ok_or_else(|| ApiError::not_found("projet inconnu"))?;
         Ok((project,relative.clone()))
     }
 
@@ -92,6 +112,7 @@ impl ProjectRegistry {
             .cloned()
             .ok_or_else(|| ApiError::not_found("fichier inconnu"))?;
         let proj = self
+            .by_id
             .get(&pid)
             .cloned()
             .ok_or_else(|| ApiError::not_found("projet inconnu"))?;

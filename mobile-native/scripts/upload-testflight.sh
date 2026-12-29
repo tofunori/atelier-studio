@@ -72,6 +72,12 @@ xcodebuild -project "$project" -scheme AtelierNative -configuration Release \
   CURRENT_PROJECT_VERSION="$build_number" archive \
   || fail 3 "l'archive a échoué. Le compte Apple doit être connecté dans Xcode > Settings > Accounts."
 
+# Apple refuse une app sans numéro de version, mais seulement après l'envoi.
+version="$(plutil -extract CFBundleShortVersionString raw \
+  "$archive/Products/Applications/AtelierNative.app/Info.plist" 2>/dev/null || true)"
+[[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] \
+  || fail 3 "l'app archivée n'a pas de numéro de version (MARKETING_VERSION dans project.yml)."
+
 cat >"$work/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -97,4 +103,4 @@ xcodebuild -exportArchive -archivePath "$archive" \
   -allowProvisioningUpdates \
   || fail 5 "l'envoi a échoué. La fiche de l'app existe-t-elle dans App Store Connect pour $bundle_id ?"
 
-log "Envoyé : build $build_number. Il apparaît dans TestFlight après le traitement d'Apple."
+log "Envoyé : version $version, build $build_number. Il apparaît dans TestFlight après le traitement d'Apple."

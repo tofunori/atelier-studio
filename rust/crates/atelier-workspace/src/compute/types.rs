@@ -70,6 +70,40 @@ impl RunState {
     }
 }
 
+/// Pourquoi un calcul s'est arrêté, quand on le sait. Absent du JSON sinon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StopCause {
+    Memory,
+    Time,
+    Cancelled,
+    /// Nœud en panne, tâche délogée : rien à corriger dans le calcul.
+    Machine,
+}
+
+impl StopCause {
+    /// Ce que disent les dernières lignes d'un journal ; la plus récente gagne.
+    pub fn in_log(lines: &[String]) -> Option<StopCause> {
+        const SIGNS: [(&str, StopCause); 8] = [
+            ("oom_kill", StopCause::Memory),
+            ("oom-kill", StopCause::Memory),
+            ("out of memory", StopCause::Memory),
+            ("memoryerror", StopCause::Memory),
+            ("bad_alloc", StopCause::Memory),
+            ("cannot allocate memory", StopCause::Memory),
+            ("due to time limit", StopCause::Time),
+            ("keyboardinterrupt", StopCause::Cancelled),
+        ];
+        lines.iter().rev().take(LOG_TAIL_LINES).find_map(|line| {
+            let line = line.to_ascii_lowercase();
+            SIGNS
+                .iter()
+                .find(|(sign, _)| line.contains(sign))
+                .map(|(_, cause)| *cause)
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -94,6 +128,8 @@ pub enum RunDetail {
     Slurm {
         job_id: String,
         profile: String,
+        #[serde(default)]
+        cpus: u32,
     },
 }
 
@@ -120,6 +156,8 @@ pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
     pub last_activity_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<StopCause>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -323,6 +361,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_log_tells_why_a_run_stopped() {
+        let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            StopCause::in_log(&lines("tuile 212 sur 517\nslurmstepd: error: Detected 1 oom_kill event")),
+            Some(StopCause::Memory)
+        );
+        assert_eq!(
+            StopCause::in_log(&lines("*** JOB 4 CANCELLED AT 9:12 DUE TO TIME LIMIT ***")),
+            Some(StopCause::Time)
+        );
+        assert_eq!(StopCause::in_log(&lines("KeyError: 'region'")), None);
+    }
+
+    #[test]
     fn dates_are_normalized_to_utc_rfc3339() {
         assert_eq!(
             normalize_datetime("2026-09-04 08:12:33 -0400 EDT"),
@@ -382,11 +434,12 @@ mod tests {
         let slurm = serde_json::to_value(RunDetail::Slurm {
             job_id: "1".into(),
             profile: "narval".into(),
+            cpus: 16,
         })
         .unwrap();
         assert_eq!(
             slurm,
-            serde_json::json!({"kind":"slurm","jobId":"1","profile":"narval"})
+            serde_json::json!({"kind":"slurm","jobId":"1","profile":"narval","cpus":16})
         );
         let unit = serde_json::to_value(RunDetail::Unit {
             unit: "a.service".into(),

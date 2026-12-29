@@ -34,6 +34,20 @@ mod image_routes;
 mod thumb_routes;
 #[path = "notify_routes.rs"]
 mod notify_routes;
+#[path = "document_routes.rs"]
+mod document_routes;
+#[path = "word_routes.rs"]
+mod word_routes;
+#[path = "library_routes.rs"]
+mod library_routes;
+#[path = "figure_routes.rs"]
+mod figure_routes;
+#[path = "search_routes.rs"]
+mod search_routes;
+pub(crate) use search_routes::SearchCache;
+
+/// État d'un document retouché par un agent, et ce qui y attend.
+pub(crate) type ReviewCache = std::collections::HashMap<std::path::PathBuf, ([(u64, std::time::SystemTime); 2], Option<word_routes::Waiting>)>;
 
 pub fn router(state: GatewayState) -> Router {
     Router::new()
@@ -45,12 +59,16 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/notify", get(notify_routes::settings).post(notify_routes::update))
         .route("/remote/v1/compute", get(compute_routes::snapshot))
         .route("/remote/v1/compute/log", get(compute_routes::log))
-        .route("/remote/v1/zotero", get(zotero_routes::library))
+        .route("/remote/v1/zotero", get(library_routes::library))
+        .route("/remote/v1/zotero/search", get(library_routes::search))
+        .route("/remote/v1/zotero/highlights", get(library_routes::highlights))
         .route("/remote/v1/zotero/note/{key}", post(zotero_routes::save_note))
         .route("/remote/v1/zotero/pdf/{key}", get(zotero_routes::pdf))
+        .route("/remote/v1/zotero/attach/{key}", post(zotero_routes::attach))
         .route("/remote/v1/zotero/annotations/{key}", get(zotero_routes::annotations).post(zotero_routes::save_annotations))
         .route("/remote/v1/threads/{thread_id}/live", get(live_events))
         .route("/remote/v1/threads", get(list_threads).post(create_thread))
+        .route("/remote/v1/threads/{thread_id}", axum::routing::patch(update_thread))
         .route("/remote/v1/threads/{thread_id}/history", get(get_history))
         .route(
             "/remote/v1/threads/{thread_id}/images/{event_id}",
@@ -62,6 +80,17 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/send", post(send_msg))
         .route("/remote/v1/attachments/{name}", post(upload_attachment).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/remote/v1/document/{file_id}", post(save_document))
+        .route("/remote/v1/word/{file_id}", get(word_routes::read).post(word_routes::edit))
+        .route("/remote/v1/word/{file_id}/undo", post(word_routes::undo))
+        .route("/remote/v1/word/{file_id}/media", get(word_routes::media))
+        .route("/remote/v1/reviews", get(word_routes::reviews))
+        .route("/remote/v1/latex/{file_id}", get(document_routes::latex))
+        .route("/remote/v1/rephrase", post(document_routes::rephrase))
+        .route("/remote/v1/figure/{file_id}", get(figure_routes::read))
+        .route("/remote/v1/figure/{file_id}/version/{hash}", get(figure_routes::version))
+        .route("/remote/v1/figure/{file_id}/restore", post(figure_routes::restore))
+        .route("/remote/v1/figure/{file_id}/notes", post(figure_routes::notes))
+        .route("/remote/v1/search", get(search_routes::search))
         .route("/remote/v1/interrupt", post(interrupt_msg))
         .route("/remote/v1/interaction", post(interaction_msg))
         .route("/remote/v1/gallery/{project_id}", get(gallery_index))
@@ -241,8 +270,8 @@ async fn relay_sidecar(
                     }
                 }
             }
-            Err(ApiError::new(StatusCode::BAD_GATEWAY, "send_unconfirmed", "Transmission non confirmée ; vérifiez l’historique"))
-        }).await.map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "send_unconfirmed", "Transmission non confirmée ; vérifiez l’historique"))?;
+            Err(ApiError::new(StatusCode::BAD_GATEWAY, "send_unconfirmed", "Transmission non confirmée ; regarde l’historique"))
+        }).await.map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "send_unconfirmed", "Transmission non confirmée ; regarde l’historique"))?;
         accepted?;
     }
     let _ = socket.close(None).await;
@@ -488,12 +517,22 @@ async fn list_threads(
     let fixtures = g.fixture_history.clone();
     let started_at = g.started_at.clone();
     drop(g);
-    let mut threads:Vec<Value> = tokio::task::spawn_blocking(move || catalog.iter().map(|t| {
-        let last = journal.last_sequence(&t.id);
-        let project_id = if t.project_root.is_empty() { Value::Null } else { json!(crate::path_policy::project_id_for(std::path::Path::new(&t.project_root))) };
-        json!({"id":t.id,"title":t.title,"provider":t.provider,"status":t.status,"updatedAt":t.updated_at,
-            "projectId":project_id,"lastSequence":last,"model":t.extra.get("model").and_then(Value::as_str),"messageRevision":t.extra.get("messageRevision")})
-    }).collect()).await.map_err(|_| ApiError::not_found("catalogue indisponible"))?;
+    let attention = state.attention.clone();
+    let mut threads:Vec<Value> = tokio::task::spawn_blocking(move || {
+        attention.keep(&catalog.iter().map(|t| t.id.clone()).collect());
+        catalog.iter().map(|t| {
+            let last = journal.last_sequence(&t.id);
+            let project_id = if t.project_root.is_empty() { Value::Null } else { json!(crate::path_policy::project_id_for(std::path::Path::new(&t.project_root))) };
+            // Un spécialiste envoyé par un agent se range sous le chat qui l'a appelé.
+            let parent = t.agent_link.as_ref().filter(|_| t.extra.get("delegue").is_some_and(|value| !value.is_null()))
+                .map(|link| link.parent_thread_id.clone());
+            let seen = attention.read(&journal, &t.id);
+            let seen = if t.status == "running" { seen } else { seen.at_rest() };
+            json!({"id":t.id,"title":t.title,"provider":t.provider,"status":t.status,"updatedAt":t.updated_at,
+                "projectId":project_id,"lastSequence":last,"model":t.extra.get("model").and_then(Value::as_str),"messageRevision":t.extra.get("messageRevision"),
+                "parentId":parent,"attention":seen.to_json()})
+        }).collect()
+    }).await.map_err(|_| ApiError::not_found("catalogue indisponible"))?;
     // Fixture threads
     for (id, events) in &fixtures {
         let last = events
@@ -610,6 +649,77 @@ async fn create_thread(
         "lastSequence": 0,
         "model": thread.extra.get("model").and_then(|v| v.as_str())
     })))
+}
+
+/// `projectId` absent : le chat reste où il est. Le téléphone ne nomme jamais un
+/// chemin, seulement un projet que la passerelle connaît.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateThreadBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+const MAX_TITLE_CHARS: usize = 200;
+
+async fn update_thread(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Path(thread_id): Path<String>,
+    Json(body): Json<UpdateThreadBody>,
+) -> ApiResult<Json<Value>> {
+    guard_headers(&state, &headers).await?;
+    let device = require_device(&state, &headers, Scope::ChatSend).await?;
+    require_send_budget(&state, &device.device_id).await?;
+    state.refresh_catalog().await?;
+    let (current_title, current_root, target) = {
+        let g = state.inner.lock().await;
+        let thread = g.threads.get(&thread_id).ok_or_else(|| ApiError::not_found("chat introuvable"))?;
+        let target = match body.project_id.as_deref() {
+            Some(id) => Some(g.projects.get(id).ok_or_else(|| ApiError::not_found("projet inconnu"))?.root.to_string_lossy().into_owned()),
+            None => None,
+        };
+        (thread.title.clone(), thread.project_root.clone(), target)
+    };
+    let client = format!("{}-thread", device.device_id);
+    if let Some(title) = body.title.as_deref() {
+        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE_CHARS).collect();
+        if title.is_empty() { return Err(ApiError::bad_request("missing_field", "Écris un nom pour ce chat.")); }
+        if title != current_title {
+            command_threads(&state, &client, json!({"type":"renameThread","threadId":thread_id,"title":title}),
+                |row| row["title"] == title.as_str()).await?;
+        }
+    }
+    if let Some(root) = target.filter(|root| *root != current_root) {
+        command_threads(&state, &client, json!({"type":"moveThread","threadId":thread_id,"projectRoot":root}),
+            |row| row["projectRoot"] == root.as_str()).await?;
+    }
+    Ok(Json(json!({"ok":true})))
+}
+
+/// Envoie au moteur une commande qui change un chat, et attend de voir le
+/// changement dans la liste qu'il diffuse. Son refus revient tel quel : il dit
+/// quoi faire.
+async fn command_threads(state: &GatewayState, client: &str, command: Value, done: impl Fn(&Value) -> bool) -> ApiResult<()> {
+    let offline = || ApiError::new(StatusCode::BAD_GATEWAY, "offline", "Atelier n'est pas ouvert sur le Mac");
+    let _slot = state.read_calls.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
+    let mut socket = tokio::time::timeout(std::time::Duration::from_secs(5), read_socket(state, client, None)).await.map_err(|_| offline())??;
+    socket.send(Message::Text(command.to_string().into())).await.map_err(|_| offline())?;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            let Message::Text(text) = frame else { continue };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
+            if value["type"] == "error" && value["threadId"] == command["threadId"] {
+                return Err(ApiError::new(StatusCode::CONFLICT, "thread_unchanged", value["message"].as_str().unwrap_or("Le Mac a refusé ce changement")));
+            }
+            let row = value["threads"].as_array().filter(|_| value["type"] == "threads")
+                .and_then(|rows| rows.iter().find(|row| row["id"] == command["threadId"]));
+            if row.is_some_and(&done) { return Ok(()); }
+        }
+        Err(offline())
+    }).await.map_err(|_| offline())?
 }
 
 #[derive(Debug, Deserialize)]
@@ -810,7 +920,7 @@ async fn edit_message(State(state): State<GatewayState>, headers: HeaderMap,
             client_message_id:Some(body.request_id.clone()), file_ids:body.file_ids,
             model:body.model.clone(), effort:body.effort, permission_mode:body.permission_mode,
         })).await?;
-        if sent.0["proxied"] != true { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "edit_unconfirmed", "Envoi non confirmé. La version originale est conservée ; réessayez pour vérifier.")); }
+        if sent.0["proxied"] != true { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "edit_unconfirmed", "Envoi non confirmé. La version originale est conservée ; réessaie pour vérifier.")); }
     }
     let project_id = thread["projectRoot"].as_str().filter(|s| !s.is_empty())
         .map(|root| crate::path_policy::project_id_for(std::path::Path::new(root)));
@@ -1130,9 +1240,9 @@ async fn gallery_index(
     let (snapshot, items) = if let Some(key) = query.snapshot {
         let g = state.inner.lock().await;
         let (project, created, items) = g.gallery_snapshots.get(&key)
-            .ok_or_else(|| ApiError::bad_request("gallery_expired", "Actualisez la galerie"))?;
+            .ok_or_else(|| ApiError::bad_request("gallery_expired", "Actualise la galerie"))?;
         if project != &project_id || created.elapsed().as_secs() > 600 {
-            return Err(ApiError::bad_request("gallery_expired", "Actualisez la galerie"));
+            return Err(ApiError::bad_request("gallery_expired", "Actualise la galerie"));
         }
         (key, items.clone())
     } else {
@@ -1168,14 +1278,15 @@ async fn gallery_index(
     let offset = query.offset.min(total);
     let mut page: Vec<Value> = items.iter().skip(offset).take(500).cloned().collect();
     let project = state.inner.lock().await.projects.get(&project_id).cloned().ok_or_else(|| ApiError::not_found("projet inconnu"))?;
-    let favorites = tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::read(&project.root)
-        .map(|value| atelier_core::gallery_favorites::favorites(&value)))
+    let (favorites, versions) = tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::read(&project.root)
+        .map(|value| (atelier_core::gallery_favorites::favorites(&value), atelier_core::figure_history::counts(&project.root))))
         .await.map_err(|_| ApiError::bad_request("gallery_state","Lecture interrompue"))?
         .map_err(|_| ApiError::bad_request("gallery_state","Lecture des favoris impossible"))?;
     let mut g = state.inner.lock().await;
     for item in &mut page {
         if let Some(rel) = item.as_object_mut().and_then(|obj| obj.remove("_relative")) {
             item["favorite"] = json!(favorites.contains(rel.as_str().unwrap_or_default()));
+            if let Some(count) = versions.get(rel.as_str().unwrap_or_default()) { item["figureVersion"] = json!(count); }
             g.projects.register_file(&project_id, rel.as_str().unwrap_or_default())?;
         }
     }
@@ -1320,7 +1431,7 @@ fn save_text_version(path: &std::path::Path, original: &str, content: &str) -> A
     }
     let current = std::fs::read_to_string(path).map_err(|_| ApiError::not_found("Document UTF-8 introuvable"))?;
     if current != original {
-        return Err(ApiError::new(StatusCode::CONFLICT, "document_changed", "Le document a changé sur le Mac. Rechargez-le avant de réappliquer votre modification."));
+        return Err(ApiError::new(StatusCode::CONFLICT, "document_changed", "Le document a changé sur le Mac. Recharge-le avant de refaire ta modification."));
     }
     let parent = path.parent().ok_or_else(|| ApiError::bad_request("invalid_path", "Document invalide"))?;
     let temp = parent.join(format!(".atelier-edit-{}", uuid::Uuid::new_v4()));
@@ -1338,7 +1449,7 @@ fn save_text_version(path: &std::path::Path, original: &str, content: &str) -> A
     let _ = std::fs::remove_file(&temp);
     result.map_err(|error| ApiError::new(
         if error.kind() == std::io::ErrorKind::AlreadyExists { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR },
-        "save_failed", "Le fichier n’a pas été enregistré. Conservez votre brouillon et rechargez le document."))
+        "save_failed", "Le fichier n’a pas été enregistré. Ton texte reste ici ; recharge le document."))
 }
 
 async fn trash_file_by_id(
@@ -1392,6 +1503,8 @@ fn gallery_kind(ext: &str) -> &'static str {
         "pdf" => "pdf",
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => "figure",
         "tex" | "bib" | "sty" | "cls" => "latex",
+        "docx" => "word",
+        "ipynb" => "notebook",
         "md" | "txt" | "csv" | "json" | "yaml" | "yml" | "toml" => "data",
         "rs" | "py" | "r" | "jl" | "ts" | "tsx" | "js" | "jsx" | "css" | "html" => "code",
         _ => "other",
@@ -1841,7 +1954,7 @@ async fn upload_attachment(
         Ok(())
     }).await.map_err(|_| ApiError::bad_request("upload_failed", "import interrompu"))??;
     let mut g = state.inner.lock().await;
-    let project = g.projects.register_project(&root, Some("Imports iPhone".into()));
+    let project = g.projects.register_internal(&root, "Imports iPhone");
     let id = g.projects.register_file(&project.project_id, &stored_name)?;
     Ok(Json(json!({"fileId":id,"name":name,"size":size})))
 }

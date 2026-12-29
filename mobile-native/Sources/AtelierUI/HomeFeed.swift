@@ -1,0 +1,231 @@
+import SwiftUI
+
+/// What this phone knows about each chat: read until when, pinned, archived.
+@MainActor @Observable final class ChatPreferences {
+    struct Settings: Codable, Equatable {
+        /// The first launch of the home screen: older answers are not « unread ».
+        var since: Date
+        var readAt: [String: Date] = [:]
+        var pinned: Set<String> = []
+        /// Hidden until something new happens in the chat.
+        var archivedAt: [String: Date] = [:]
+    }
+    var settings: Settings { didSet { if settings != oldValue { save() } } }
+    @ObservationIgnored private let defaults: UserDefaults
+    private static let key = "atelier.chats.v1"
+    init(defaults: UserDefaults = .standard, now: Date = .now) {
+        self.defaults = defaults
+        settings = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) } ?? Settings(since: now)
+        if defaults.data(forKey: Self.key) == nil { save() }
+    }
+    private func save() {
+        if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: Self.key) }
+    }
+    func markRead(_ id: String, at date: Date = .now) {
+        // Looking again at a chat already read must not rewrite the preferences.
+        if let known = settings.readAt[id], known >= date { return }
+        settings.readAt[id] = date
+    }
+    func markUnread(_ thread: RemoteChatModel.Thread) {
+        settings.readAt[thread.conversationID] = (thread.repliedAt ?? .now).addingTimeInterval(-1)
+    }
+    func isUnread(_ thread: RemoteChatModel.Thread) -> Bool {
+        guard let replied = thread.repliedAt else { return false }
+        return replied > (settings.readAt[thread.conversationID] ?? settings.since)
+    }
+    func setPinned(_ id: String, _ on: Bool) { if on { settings.pinned.insert(id) } else { settings.pinned.remove(id) } }
+    func archive(_ id: String, at date: Date = .now) { settings.archivedAt[id] = date; settings.pinned.remove(id) }
+    func unarchive(_ id: String) { settings.archivedAt[id] = nil }
+    func isArchived(_ thread: RemoteChatModel.Thread) -> Bool {
+        guard let date = settings.archivedAt[thread.conversationID] else { return false }
+        return (thread.lastActivity ?? .distantPast) <= date
+    }
+}
+
+extension RemoteChatModel.Thread {
+    var repliedAt: Date? { attention?.repliedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    var lastActivity: Date? {
+        [repliedAt, SidebarProjectPreferences.date(updatedAt)].compactMap { $0 }.max()
+    }
+    var running: Bool { status == "running" }
+}
+
+/// A Word or LaTeX document an assistant changed and nobody has reviewed yet.
+struct DocumentReviewNotice: Codable, Equatable, Identifiable, Sendable {
+    let fileId: String
+    let projectId: String?
+    let name: String
+    let count: Int
+    let agent: String?
+    let at: Double?
+    var id: String { fileId }
+    var words: String { AtelierText.count(count, "modification", "modifications") + " à relire" }
+}
+
+/// The home screen, computed from what the Mac says: what waits for an answer,
+/// what is running, and the latest chats.
+struct HomeFeed: Equatable {
+    struct Waiting: Identifiable, Equatable {
+        enum Kind: Equatable { case request(ChatRequest), paused, review(DocumentReviewNotice) }
+        let kind: Kind
+        let thread: RemoteChatModel.Thread?
+        /// Seconds since 1970, for the order.
+        let at: Double
+        var asks: Bool { if case .request = kind { return true } else { return false } }
+        var id: String {
+            switch kind {
+            case .request(let request): "request:" + request.requestId
+            case .paused: "paused:" + (thread?.id ?? "")
+            case .review(let review): "review:" + review.fileId
+            }
+        }
+    }
+    var waiting: [Waiting] = []
+    var working: [RemoteChatModel.Thread] = []
+    var recent: [RemoteChatModel.Thread] = []
+
+    @MainActor static func make(threads: [RemoteChatModel.Thread], conversations: [RemoteChatModel.Thread], reviews: [DocumentReviewNotice],
+                                answered: Set<String>, preferences: ChatPreferences, project: String? = nil, hidden: Set<String> = [], limit: Int = 12) -> HomeFeed {
+        var feed = HomeFeed()
+        var requests: [String: Waiting] = [:]
+        for thread in threads {
+            for request in thread.attention?.requests ?? [] where !answered.contains(request.requestId) {
+                // A specialist's request also shows in the chat that called it: keep that one.
+                if requests[request.requestId]?.thread?.parentId == nil, requests[request.requestId] != nil { continue }
+                requests[request.requestId] = Waiting(kind: .request(request), thread: thread, at: (request.at ?? 0) / 1000)
+            }
+            if thread.attention?.paused == true {
+                feed.waiting.append(Waiting(kind: .paused, thread: thread, at: thread.repliedAt?.timeIntervalSince1970 ?? 0))
+            }
+        }
+        feed.waiting += requests.values
+        feed.waiting += reviews.map { Waiting(kind: .review($0), thread: nil, at: ($0.at ?? 0) / 1000) }
+        // An assistant stopped on a question comes first, then what can wait.
+        feed.waiting.sort { left, right in
+            let ranks = (rank(left), rank(right))
+            return ranks.0 == ranks.1 ? (left.at, left.id) < (right.at, right.id) : ranks.0 < ranks.1
+        }
+        let asking = Set(threads.filter { !($0.attention?.requests ?? []).allSatisfy { answered.contains($0.requestId) } }.map(\.conversationID))
+        feed.working = conversations.filter { $0.running && !asking.contains($0.conversationID) && $0.parentId == nil }
+        let busy = Set(feed.working.map(\.conversationID))
+        let quiet = conversations.filter { thread in
+            thread.parentId == nil && !busy.contains(thread.conversationID) && !preferences.isArchived(thread)
+                && (project.map { $0 == thread.projectId ?? "" } ?? !hidden.contains(thread.projectId ?? ""))
+        }
+        let pinned = quiet.filter { preferences.settings.pinned.contains($0.conversationID) }
+        let others = quiet.filter { !preferences.settings.pinned.contains($0.conversationID) }
+        feed.recent = newest(pinned) + newest(others).prefix(max(0, limit - pinned.count))
+        return feed
+    }
+    private static func rank(_ item: Waiting) -> Int {
+        switch item.kind { case .request: 0; case .paused: 1; case .review: 2 }
+    }
+    private static func newest(_ threads: [RemoteChatModel.Thread]) -> [RemoteChatModel.Thread] {
+        threads.sorted { ($0.lastActivity ?? .distantPast, $0.id) > ($1.lastActivity ?? .distantPast, $1.id) }
+    }
+}
+
+/// Reads what the home screen shows while it is visible, and keeps the last
+/// copy so the app opens on something even when the Mac sleeps.
+@MainActor @Observable final class HomeModel {
+    enum Reach { case unknown, live, asleep }
+    var reviews: [DocumentReviewNotice] = []
+    var reach: Reach = .unknown
+    /// The last time the Mac answered.
+    var seenAt: Date?
+    var calculations = CalculationsModel()
+    /// Project shown in « Chats récents », `nil` for all of them.
+    var project: String?
+    /// The request open on the home screen; the first one when `nil`.
+    var opened: String?
+    var showsAll = false
+    /// An answer the Mac refused, by request.
+    var failures: [String: String] = [:]
+    var answering: Set<String> = []
+    /// Something asked from a list did not work: said once, in a window.
+    var failure: String?
+    @ObservationIgnored private var reviewsMissing: UUID?
+    @ObservationIgnored private var lastReviews = Date.distantPast
+    @ObservationIgnored private var lastRuns = Date.distantPast
+    @ObservationIgnored private var saved: Data?
+
+    struct Copy: Codable {
+        struct Project: Codable { let id: String; let name: String }
+        var threads: [RemoteChatModel.Thread]
+        var projects: [Project]
+        var at: Date
+    }
+    nonisolated static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("home.json")
+
+    /// Another Mac, or none: nothing read before holds.
+    func connected() {
+        reviews = []; reach = .unknown; calculations = CalculationsModel()
+        project = nil; opened = nil; failures = [:]
+        lastReviews = .distantPast; lastRuns = .distantPast
+    }
+    static func discardCopy() { try? FileManager.default.removeItem(at: file) }
+    /// What was on screen last time, without what only a live Mac can answer.
+    func restore(into workspace: WorkspaceModel, from file: URL = HomeModel.file) {
+        guard workspace.chat.threads.isEmpty, workspace.gallery.connected,
+              let data = try? Data(contentsOf: file), let copy = try? JSONDecoder().decode(Copy.self, from: data) else { return }
+        workspace.chat.threads = copy.threads
+        if workspace.gallery.projects.isEmpty { workspace.gallery.projects = copy.projects.map { .init(projectId: $0.id, name: $0.name) } }
+        seenAt = copy.at
+    }
+    func save(_ workspace: WorkspaceModel, to file: URL = HomeModel.file) {
+        var threads = workspace.chat.threads
+        for index in threads.indices {
+            threads[index].attention?.requests = []
+            threads[index].attention?.step = nil
+        }
+        let projects = workspace.gallery.projects.map { Copy.Project(id: $0.id, name: $0.name) }
+        guard let data = try? JSONEncoder().encode(Copy(threads: threads, projects: projects, at: seenAt ?? .now)) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// One reading. Chats every time, documents and computations less often.
+    func refresh(_ workspace: WorkspaceModel, now: Date = .now, everything: Bool = false) async {
+        guard workspace.gallery.connected, !workspace.chat.isPreview else { return }
+        do {
+            let before = workspace.chat.threads
+            try await workspace.chat.refreshThreads(using: workspace.gallery)
+            if workspace.gallery.projects.isEmpty || everything { try await workspace.gallery.loadProjects() }
+            reach = .live; seenAt = now
+            if workspace.chat.threads != before { save(workspace) }
+        } catch is CancellationError { return }
+        catch {
+            guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
+            if case GalleryModel.GalleryError.server(401) = error { workspace.chat.connection = .associationRequired }
+            reach = .asleep
+            return
+        }
+        if everything || now.timeIntervalSince(lastReviews) > 20 { lastReviews = now; await refreshReviews(workspace.gallery) }
+        if everything || now.timeIntervalSince(lastRuns) > 60 {
+            lastRuns = now
+            // The clusters answer slowly, and are asked no more than once a
+            // minute: the list of chats never waits for them.
+            Task { await calculations.refresh(using: workspace.gallery) }
+        }
+    }
+    private func refreshReviews(_ gallery: GalleryModel) async {
+        guard reviewsMissing != gallery.connectionRevision else { return }
+        struct Reply: Decodable { let reviews: [DocumentReviewNotice] }
+        do {
+            let reply = try JSONDecoder().decode(Reply.self, from: await gallery.chatRequest(["reviews"]))
+            if reviews != reply.reviews { reviews = reply.reviews }
+        } catch GalleryModel.GalleryError.server(404) { reviewsMissing = gallery.connectionRevision }
+        catch {}
+    }
+    /// Answers a request from the home screen; the chat stays closed.
+    func respond(_ request: ChatRequest, in thread: RemoteChatModel.Thread, with response: [String: any Sendable], workspace: WorkspaceModel) async {
+        guard answering.insert(request.requestId).inserted else { return }
+        failures[request.requestId] = nil
+        defer { answering.remove(request.requestId) }
+        do {
+            try await workspace.chat.respond(to: request.requestId, in: request.forThreadId ?? thread.id, with: response, using: workspace.gallery)
+            if opened == "request:" + request.requestId { opened = nil }
+        } catch is CancellationError {}
+        catch { failures[request.requestId] = error.localizedDescription }
+    }
+}

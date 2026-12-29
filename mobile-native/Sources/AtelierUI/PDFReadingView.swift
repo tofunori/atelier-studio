@@ -27,7 +27,7 @@ import PDFKit
             for index in [page - 1, page, page + 1] { join(index) }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), self.documentID == documentID, self.fingerprint == fingerprint else { return }
-            errors[page] = "Cette page ne peut pas être adaptée. Vous pouvez la lire dans le PDF."
+            errors[page] = "Cette page ne peut pas être adaptée. Lis-la dans le PDF."
         }
     }
 
@@ -44,16 +44,21 @@ import PDFKit
 struct PDFReadingView: View {
     let workspace: WorkspaceModel
     let model: PDFReadingModel
+    /// The places of the words one looks for, and the one in hand.
+    var matches: [PDFFinder.Match] = []
+    var match: PDFFinder.Match? = nil
+    let highlight: (DocumentPassage) -> Void
+    let mac: (SharedPDFMark) -> Void
+    let tapped: () -> Void
     @State private var position: Int?
     @State private var restored = false
-    @State private var selectionErrorPage: Int?
-    @State private var editing: PDFMark?
-    @State private var macMark: SharedPDFMark?
-    @State private var figure: PDFReadingVisual?
-    @State private var figurePage = 0
-    @AppStorage("atelier.pdfReadingScale") private var scale = 1.0
+    @State private var lost: Int?
+    @State private var figure: Figure?
+    @AppStorage("atelier.documentSize") private var size = 19.0
     @AppStorage("atelier.readingFont") private var readingFont = "serif"
-    @ScaledMetric(relativeTo: .body) private var fontSize = 18.0
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    private struct Figure: Identifiable { let id = UUID(); let name: String; let image: UIImage; let page: Int }
 
     var body: some View {
         ScrollView {
@@ -61,30 +66,33 @@ struct PDFReadingView: View {
                 ForEach(0..<(workspace.pdfDocument?.pageCount ?? 0), id: \.self) { index in
                     page(index).id(index)
                 }
-            }.scrollTargetLayout().padding(.horizontal, 22).padding(.vertical, 20)
+            }.scrollTargetLayout().padding(.horizontal, 24).padding(.vertical, 16)
         }
         .scrollPosition(id: $position, anchor: .top)
         .onAppear { if !restored { restored = true; position = workspace.pdfPage } }
         .onChange(of: position) { _, page in
-            if let page, workspace.documentMode == .reading, workspace.surface == .document { workspace.pdfPage = page }
+            if let page, workspace.documentMode == .reading, workspace.shows(.document) { workspace.pdfPage = page }
         }
         .onChange(of: workspace.documentID) { _, _ in position = workspace.pdfPage }
-        .background(AtelierTheme.background)
+        .onChange(of: match?.page) { _, page in if let page { position = page } }
+        .onTapGesture(perform: tapped)
         .accessibilityIdentifier("pdfReadingView")
-        .alert("Passage à vérifier dans le PDF", isPresented: Binding(get: { selectionErrorPage != nil }, set: { if !$0 { selectionErrorPage = nil } })) {
+        .alert("Passage à choisir dans le PDF", isPresented: Binding(get: { lost != nil }, set: { if !$0 { lost = nil } })) {
             Button("Voir le PDF") {
-                if let index = selectionErrorPage { workspace.pdfPage = index }
-                workspace.documentMode = .pdf; selectionErrorPage = nil
+                if let index = lost { workspace.showPDFPage(index) }
+                lost = nil
             }
-            Button("Annuler", role: .cancel) { selectionErrorPage = nil }
-        } message: { Text("L’emplacement exact de cette sélection ne peut pas être garanti. Aucune annotation n’a été créée.") }
-        .sheet(item: $editing) { mark in
-            ScrollView { PDFAnnotationEditor(workspace: workspace, passage: workspace.passage(for: mark), existing: mark) }
-                .presentationDetents([.height(250), .medium, .large]).presentationDragIndicator(.visible)
-        }
-        .sheet(item: $macMark) { mark in macMarkCard(mark).presentationDetents([.height(240), .medium]).presentationDragIndicator(.visible) }
-        .sheet(isPresented: Binding(get: { figure != nil }, set: { if !$0 { figure = nil } })) {
-            if let figure { figureSheet(figure) }
+            Button("Annuler", role: .cancel) { lost = nil }
+        } message: { Text("La place exacte de ces mots n’est pas sûre dans le texte. Rien n’a été annoté.") }
+        .sheet(item: $figure) { figure in
+            FigureCanvas(image: figure.image, name: figure.name)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    SheetBar(figure.name) {
+                        RoundGlassButton("Voir dans le PDF", symbol: "doc.text") { self.figure = nil; workspace.showPDFPage(figure.page) }
+                    }
+                }
+                .background(AtelierTheme.background)
+                .presentationDetents([.medium, .large]).presentationCornerRadius(36)
         }
     }
 
@@ -96,28 +104,22 @@ struct PDFReadingView: View {
         return VStack(alignment: .leading, spacing: 14) {
             if let page = content {
                 if page.blocks.isEmpty && !page.continued {
-                    Text("Cette page ne contient pas de texte sélectionnable. Consultez sa mise en page dans le PDF.")
-                        .foregroundStyle(.secondary)
+                    Text("Cette page est une image : son texte ne se lit que dans le PDF.").foregroundStyle(AtelierTheme.secondaryText)
                 } else {
                     ForEach(page.blocks) { block in
                         if let visual = block.visual, let image = UIImage(data: visual.image) {
-                            Button {
-                                workspace.pdfPage = index; workspace.pdfNavigationRequest = UUID(); workspace.documentMode = .pdf
-                            } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Image(uiImage: image).resizable().scaledToFit()
-                                        .accessibilityHidden(true)
-                                    Label("\(visual.label) · agrandir dans le PDF", systemImage: "arrow.up.left.and.arrow.down.right")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }.buttonStyle(.plain).accessibilityIdentifier("pdfReadingVisual.\(index).\(block.id)")
+                            Button { figure = Figure(name: visual.figure.map { "Figure \($0)" } ?? "Dans le PDF", image: image, page: index) } label: {
+                                Image(uiImage: image).resizable().scaledToFit().contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).accessibilityLabel(visual.label).accessibilityIdentifier("pdfReadingVisual.\(index).\(block.id)")
                         } else {
                             PDFReadingSelectableText(text: block.text, font: font(for: block),
                                 highlights: highlights(in: block), levels: block.levels,
                                 pageBreaks: block.pageBreaks.map { (offset: $0.offset, label: "p. \($0.page + 1)") },
-                                onAnnotate: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint, annotate: true) },
-                                onQuote: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint, annotate: false) },
-                                onOpenMark: open, onFigure: showFigure)
+                                onHighlight: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint, then: highlight) },
+                                onAnnotate: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint) { workspace.annotationDraft = AnnotationDraft(passage: $0) } },
+                                onQuote: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint) { workspace.citePDF($0, note: "") } },
+                                onOpenMark: open, onFigure: showFigure, onTap: tapped)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityIdentifier("pdfReadingText.\(index).\(block.id)")
                         }
@@ -125,21 +127,20 @@ struct PDFReadingView: View {
                 }
                 if !page.margins.isEmpty {
                     DisclosureGroup("En-tête et pied de page") {
-                        ForEach(page.margins) { block in Text(verbatim: block.text).textSelection(.enabled) }
-                    }.font(.footnote).foregroundStyle(.secondary)
+                        ForEach(page.margins) { block in Text(verbatim: block.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    }.font(.footnote).foregroundStyle(AtelierTheme.secondaryText).tint(AtelierTheme.secondaryText)
                 }
             } else if let error = model.failure(index, documentID: documentID, fingerprint: fingerprint) {
-                Text(error).foregroundStyle(.secondary)
-                Button("Réessayer") { Task { await model.load(page: index, documentID: documentID, bytes: bytes, fingerprint: fingerprint) } }
+                NoticeLine(text: error, action: ("Réessayer", { Task { await model.load(page: index, documentID: documentID, bytes: bytes, fingerprint: fingerprint) } }))
             } else {
-                ProgressView("Préparation de la lecture…").frame(maxWidth: .infinity, minHeight: 220)
+                WorkRing(side: 22).frame(maxWidth: .infinity, minHeight: 320).accessibilityLabel("Le texte arrive")
             }
         }
         // The page number sits in the margin; a page whose first paragraph began earlier shows it inside that paragraph.
         .overlay(alignment: .topTrailing) {
             if content?.continued != true {
-                Text("p. \(index + 1)").font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
-                    .fixedSize().rotationEffect(.degrees(-90)).frame(width: 12, height: 30).offset(x: 17, y: 2)
+                Text("p. \(index + 1)").font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(AtelierTheme.secondaryText)
+                    .fixedSize().rotationEffect(.degrees(-90)).frame(width: 12, height: 30).offset(x: 18, y: 2)
                     .accessibilityLabel("Page \(index + 1)")
             }
         }
@@ -149,21 +150,20 @@ struct PDFReadingView: View {
     }
 
     private func font(for block: PDFReadingBlock) -> UIFont {
-        let size = fontSize * min(1.6, max(0.85, scale)) * (block.heading ? 1.12 : 1)
-        let base = UIFont.systemFont(ofSize: size, weight: block.heading ? .semibold : .regular)
-        return readingFont == "serif" ? UIFont(descriptor: base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: size) : base
+        let side = size * scale * (block.heading ? 1.12 : 1)
+        let base = UIFont.systemFont(ofSize: side, weight: block.heading ? .semibold : .regular)
+        return readingFont == "system" ? base : UIFont(descriptor: base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: side)
     }
 
-    private func use(_ range: NSRange, block: PDFReadingBlock, page: Int, documentID: UUID, fingerprint: String?, annotate: Bool) {
+    /// The chosen words, with their place in the PDF; none is guessed.
+    private func use(_ range: NSRange, block: PDFReadingBlock, page: Int, documentID: UUID, fingerprint: String?, then act: (DocumentPassage) -> Void) {
         guard workspace.documentID == documentID, workspace.pdfFingerprint == fingerprint else { return }
         guard let regions = block.pageRegions(for: range),
-              let text = SelectableChatText.passage(in: block.text, range: range) else { selectionErrorPage = page; return }
+              let text = SelectableChatText.passage(in: block.text, range: range) else { lost = page; return }
         let first = regions.first?.page ?? page
-        let passage = DocumentPassage(documentID: documentID, fileName: workspace.pdfName, location: "page \(first + 1)", text: text,
+        act(DocumentPassage(documentID: documentID, fileName: workspace.pdfName, location: "page \(first + 1)", text: text,
             regions: regions.map { .init(pageIndex: $0.page, bounds: $0.bounds) },
-            articleKey: workspace.currentArticle?.key, articleAttachmentKey: workspace.currentArticle?.pdfKey)
-        if annotate { workspace.annotationDraft = AnnotationDraft(passage: passage) }
-        else { workspace.addDocumentPassageToChat(passage) }
+            articleKey: workspace.currentArticle?.key, articleAttachmentKey: workspace.currentArticle?.pdfKey))
     }
 
     /// Marks of every page the block covers, a paragraph continued on the next page included.
@@ -178,14 +178,18 @@ struct PDFReadingView: View {
                                         markID: mark.id.uuidString, hasNote: !mark.note.isEmpty)
                 }
             }
-            if let page = workspace.pdfDocument?.page(at: index) {
-                for mark in workspace.documentSharedPDFMarks where mark.page == index + 1 && ["hl", "ul", "st", "comment"].contains(mark.kind) {
-                    let regions = mark.rects.compactMap { SharedPDFMark.bounds($0, on: page) }
-                    result += block.ranges(inside: regions, page: index).map {
-                        PDFReadingHighlight(range: $0, color: mark.uiColor, underline: mark.kind == "ul" || mark.kind == "comment",
-                                            strikethrough: mark.kind == "st", markID: "mac:" + mark.id, hasNote: !mark.displayNote.isEmpty)
-                    }
+            guard let page = workspace.pdfDocument?.page(at: index) else { continue }
+            for mark in workspace.documentSharedPDFMarks where mark.page == index + 1 && ["hl", "ul", "st", "comment"].contains(mark.kind) {
+                let regions = mark.rects.compactMap { SharedPDFMark.bounds($0, on: page) }
+                result += block.ranges(inside: regions, page: index).map {
+                    PDFReadingHighlight(range: $0, color: mark.uiColor, underline: mark.kind == "ul" || mark.kind == "comment",
+                                        strikethrough: mark.kind == "st", markID: "mac:" + mark.id, hasNote: !mark.displayNote.isEmpty)
                 }
+            }
+            for found in matches where found.page == index {
+                let regions = found.selection.selectionsByLine().map { $0.bounds(for: page) }
+                let color = found.selection === match?.selection ? AnnotationInk.orange.uiColor : AnnotationInk.amber.uiColor
+                result += block.ranges(inside: regions, page: index).map { PDFReadingHighlight(range: $0, color: color, underline: false) }
             }
         }
         // A note sign once, at the end of the passage, even when the mark spans several pieces.
@@ -198,19 +202,10 @@ struct PDFReadingView: View {
 
     private func open(_ id: String) {
         if id.hasPrefix("mac:") {
-            macMark = workspace.documentSharedPDFMarks.first { "mac:" + $0.id == id }
-        } else {
-            editing = workspace.documentPDFMarks.first { $0.id.uuidString == id }
+            if let mark = workspace.documentSharedPDFMarks.first(where: { "mac:" + $0.id == id }) { mac(mark) }
+        } else if let mark = workspace.documentPDFMarks.first(where: { $0.id.uuidString == id }) {
+            workspace.annotationDraft = AnnotationDraft(passage: workspace.passage(for: mark))
         }
-    }
-
-    private func macMarkCard(_ mark: SharedPDFMark) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Sur le Mac · page \(mark.page)").font(.caption).foregroundStyle(.secondary)
-            if !mark.text.isEmpty { Text(mark.text).font(.subheadline).textSelection(.enabled) }
-            if !mark.displayNote.isEmpty { Text(mark.displayNote).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled) }
-            Spacer(minLength: 0)
-        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// A mention such as « Figure 9a » opens that figure, found by its caption anywhere in the article.
@@ -224,46 +219,10 @@ struct PDFReadingView: View {
         let documentID = workspace.documentID, fingerprint = workspace.pdfFingerprint, bytes = workspace.documentBytes
         Task {
             await model.load(page: index, documentID: documentID, bytes: bytes, fingerprint: fingerprint)
-            if let visual = model.content(index, documentID: documentID, fingerprint: fingerprint)?.blocks.compactMap(\.visual).first(where: { $0.figure == number }) {
-                figurePage = index; figure = visual
+            if let visual = model.content(index, documentID: documentID, fingerprint: fingerprint)?.blocks.compactMap(\.visual).first(where: { $0.figure == number }),
+               let image = UIImage(data: visual.image) {
+                figure = Figure(name: "Figure \(number)", image: image, page: index)
             } else { position = index }
         }
-    }
-
-    private func figureSheet(_ visual: PDFReadingVisual) -> some View {
-        NavigationStack {
-            ScrollView([.horizontal, .vertical]) {
-                if let image = UIImage(data: visual.image) {
-                    Image(uiImage: image).resizable().scaledToFit().containerRelativeFrame(.horizontal).padding(.vertical, 16)
-                        .accessibilityLabel(visual.label)
-                }
-            }
-            .navigationTitle(visual.figure.map { "Figure \($0)" } ?? "Figure").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Fermer") { figure = nil } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Voir dans le PDF") {
-                        workspace.pdfPage = figurePage; workspace.pdfNavigationRequest = UUID(); workspace.documentMode = .pdf; figure = nil
-                    }
-                }
-            }
-        }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-    }
-}
-
-struct PDFReadingSettings: View {
-    @AppStorage("atelier.pdfReadingScale") private var scale = 1.0
-    @AppStorage("atelier.readingFont") private var readingFont = "serif"
-    var body: some View {
-        Menu {
-            Button("Agrandir le texte", systemImage: "textformat.size.larger") { scale = min(1.6, scale + 0.1) }.disabled(scale >= 1.6)
-            Button("Réduire le texte", systemImage: "textformat.size.smaller") { scale = max(0.85, scale - 0.1) }.disabled(scale <= 0.85)
-            Button("Taille standard") { scale = 1 }
-            Picker("Police", selection: $readingFont) {
-                Text("Éditoriale").tag("serif")
-                Text("Système").tag("sans")
-            }
-        } label: { Text("Aa").font(.system(size: 18, weight: .medium)).frame(minWidth: 32, minHeight: 44) }
-        .accessibilityLabel("Réglages de lecture")
     }
 }

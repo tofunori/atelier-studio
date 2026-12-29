@@ -149,10 +149,6 @@ fn replace_phone_marks(dir: &std::path::Path, rel: &str, groups: &[(String, Vec<
     Ok(after)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LibraryQuery { collection_id: Option<i64> }
-
 /// The library is read from the app's own folder: same copy of Zotero's
 /// database and same stars as on the Mac.
 async fn zotero_reader(state: &GatewayState) -> std::path::PathBuf {
@@ -160,20 +156,6 @@ async fn zotero_reader(state: &GatewayState) -> std::path::PathBuf {
     // The gateway used to keep a copy of its own.
     let _ = tokio::fs::remove_dir_all(config.data_dir.join("zotero-library")).await;
     config.atelier_dir
-}
-
-pub(super) async fn library(State(state): State<GatewayState>, headers: HeaderMap, Query(query): Query<LibraryQuery>) -> ApiResult<Json<Value>> {
-    guard_headers(&state, &headers).await?;
-    require_device(&state, &headers, Scope::FilesRead).await?;
-    let dir = zotero_reader(&state).await;
-    let result = tokio::task::spawn_blocking(move || {
-        let _read = LIBRARY_READ.lock().map_err(|_| "Zotero occupé".to_owned())?;
-        let items = atelier_workspace::zotero_search(&dir, "", query.collection_id, None, usize::MAX)?;
-        let collections = atelier_workspace::zotero_collections(&dir)?;
-        Ok::<_, String>(json!({"items": items, "collections": collections}))
-    }).await.map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "zotero_failed", "Lecture Zotero interrompue"))?
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "zotero_unavailable", "Bibliothèque Zotero indisponible sur le Mac"))?;
-    Ok(Json(result))
 }
 
 /// Item key -> (attachment key, file name), remembered briefly so a viewer
@@ -218,16 +200,9 @@ fn stored_pdf(pdf_key: &str, filename: &str) -> ApiResult<(std::path::PathBuf, u
     Ok((canonical, len, etag))
 }
 
-/// Streams the item's PDF like the project file route: `ETag`, 304 on a
-/// matching `If-None-Match`, single `Range`, and `private, no-cache` so the
-/// phone revalidates instead of downloading the whole PDF again.
-pub(super) async fn pdf(State(state): State<GatewayState>, headers: HeaderMap, Path(key): Path<String>) -> ApiResult<Response> {
-    guard_headers(&state, &headers).await?;
-    require_device(&state, &headers, Scope::FilesRead).await?;
-    if key.len() != 8 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) { return Err(ApiError::bad_request("invalid_key", "Référence Zotero invalide")); }
-    let permit = state.file_calls.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
-    let dir = zotero_reader(&state).await;
-    let (path, len, etag) = tokio::task::spawn_blocking(move || {
+/// The PDF of an article, found again when its attachment was replaced since.
+async fn located_pdf(dir: std::path::PathBuf, key: String) -> ApiResult<(std::path::PathBuf, u64, String)> {
+    tokio::task::spawn_blocking(move || {
         let (pdf_key, filename, remembered) = pdf_location(&dir, &key, false)?;
         match stored_pdf(&pdf_key, &filename) {
             // The attachment may have been replaced since it was remembered.
@@ -237,7 +212,36 @@ pub(super) async fn pdf(State(state): State<GatewayState>, headers: HeaderMap, P
             }
             found => found,
         }
-    }).await.map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "zotero_failed", "Lecture PDF interrompue"))??;
+    }).await.map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "zotero_failed", "Lecture PDF interrompue"))?
+}
+
+/// Names the article's PDF so that a message can carry it: the Mac already has
+/// the file, the phone neither downloads nor uploads it.
+pub(super) async fn attach(State(state): State<GatewayState>, headers: HeaderMap, Path(key): Path<String>) -> ApiResult<Json<Value>> {
+    guard_headers(&state, &headers).await?;
+    require_device(&state, &headers, Scope::FilesRead).await?;
+    if key.len() != 8 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) { return Err(ApiError::bad_request("invalid_key", "Référence Zotero invalide")); }
+    let dir = zotero_reader(&state).await;
+    let (path, size, _) = located_pdf(dir, key).await?;
+    let root = atelier_workspace::zotero_dir().join("storage").canonicalize().map_err(|_| ApiError::not_found("Stockage Zotero absent"))?;
+    let relative = path.strip_prefix(&root).map_err(|_| ApiError::not_found("PDF absent"))?.to_string_lossy().into_owned();
+    let mut g = state.inner.lock().await;
+    let storage = g.projects.register_internal(&root, "Zotero");
+    let id = g.projects.register_file(&storage.project_id, &relative)?;
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Json(json!({"fileId":id, "name":name, "size":size})))
+}
+
+/// Streams the item's PDF like the project file route: `ETag`, 304 on a
+/// matching `If-None-Match`, single `Range`, and `private, no-cache` so the
+/// phone revalidates instead of downloading the whole PDF again.
+pub(super) async fn pdf(State(state): State<GatewayState>, headers: HeaderMap, Path(key): Path<String>) -> ApiResult<Response> {
+    guard_headers(&state, &headers).await?;
+    require_device(&state, &headers, Scope::FilesRead).await?;
+    if key.len() != 8 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) { return Err(ApiError::bad_request("invalid_key", "Référence Zotero invalide")); }
+    let permit = state.file_calls.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
+    let dir = zotero_reader(&state).await;
+    let (path, len, etag) = located_pdf(dir, key).await?;
     let mut response = stream_resolved_file(permit, path, len, "application/pdf".into(), etag, &headers).await?;
     response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private, no-cache"));
     Ok(response)
@@ -268,7 +272,7 @@ pub(super) async fn save_note(State(state): State<GatewayState>, headers: Header
     let parent_response = client.get(format!("{base}/users/0/items/{key}")).header("Zotero-Server-ID", &server_id).send().await.map_err(zotero_error)?;
     if !parent_response.status().is_success() { return Err(ApiError::not_found("Article Zotero introuvable")); }
     let parent: Value = parent_response.json().await.map_err(zotero_error)?;
-    if ["attachment", "note", "annotation"].contains(&parent["data"]["itemType"].as_str().unwrap_or("")) { return Err(ApiError::bad_request("invalid_parent", "Sélectionnez un article Zotero")); }
+    if ["attachment", "note", "annotation"].contains(&parent["data"]["itemType"].as_str().unwrap_or("")) { return Err(ApiError::bad_request("invalid_parent", "Choisis un article Zotero")); }
     if !body.regions.is_empty() {
         let attachment_key = body.attachment_key.as_deref().unwrap_or("");
         let attachment = client.get(format!("{base}/users/0/items/{attachment_key}")).header("Zotero-Server-ID", &server_id).send().await.map_err(zotero_error)?;
@@ -293,7 +297,7 @@ pub(super) async fn save_note(State(state): State<GatewayState>, headers: Header
             let identical = same_annotation_fields(old, object);
             if identical { versions.insert(object_key, json!(version)); continue; }
             if body.expected_versions.get(&object_key) != Some(&version) {
-                return Err(ApiError::new(StatusCode::CONFLICT, "zotero_note_changed", "Cette annotation a changé dans Zotero. Votre note locale est conservée ; vérifiez la version Zotero avant de réessayer."));
+                return Err(ApiError::new(StatusCode::CONFLICT, "zotero_note_changed", "Cette annotation a changé dans Zotero. Ta note de l’iPhone est gardée ; regarde la version de Zotero avant de réessayer."));
             }
             object["version"] = json!(version);
             // A note edited on the phone must not erase tags set in Zotero.
@@ -324,7 +328,7 @@ pub(super) async fn save_note(State(state): State<GatewayState>, headers: Header
             let key = object["key"].as_str().unwrap();
             // Read the authoritative version, including for an unchanged item.
             let confirmed = client.get(format!("{base}/users/0/items/{key}")).header("Zotero-Server-ID", &server_id).send().await.map_err(zotero_error)?;
-            if !confirmed.status().is_success() { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "zotero_confirmation", "Annotation transmise, mais confirmation indisponible. Réessayez pour vérifier son état.")); }
+            if !confirmed.status().is_success() { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "zotero_confirmation", "Annotation transmise, mais confirmation indisponible. Réessaie pour vérifier son état.")); }
             let confirmed: Value = confirmed.json().await.map_err(zotero_error)?;
             if !same_annotation_fields(&confirmed["data"], object) || confirmed["version"].as_u64().is_none() {
                 return Err(ApiError::new(StatusCode::CONFLICT, "zotero_confirmation_changed", "L’annotation a changé pendant la confirmation. Votre note locale est conservée."));
@@ -380,7 +384,7 @@ fn same_annotation_fields(old: &Value, desired: &Value) -> bool {
         }))
 }
 fn html_text(text: &str) -> String { text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "<br>") }
-fn zotero_error(_: reqwest::Error) -> ApiError { ApiError::new(StatusCode::BAD_GATEWAY, "zotero_unavailable", "Zotero doit être ouvert sur le Mac. Si une autorisation est affichée, répondez dans Zotero puis réessayez.") }
+fn zotero_error(_: reqwest::Error) -> ApiError { ApiError::new(StatusCode::BAD_GATEWAY, "zotero_unavailable", "Zotero doit être ouvert sur le Mac. Si une autorisation est affichée, réponds dans Zotero, puis réessaie.") }
 
 #[cfg(test)] mod tests {
     use super::*;

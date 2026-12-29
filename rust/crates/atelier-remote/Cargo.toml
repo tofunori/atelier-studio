@@ -12,12 +12,15 @@ path = "src/main.rs"
 
 [dependencies]
 atelier-core = { path = "../atelier-core" }
+atelier-docx = { workspace = true }
 atelier-fdlimit = { workspace = true }
 atelier-logs = { workspace = true }
 atelier-pdf = { workspace = true }
 atelier-protocol = { workspace = true }
 atelier-store = { workspace = true }
+atelier-tex = { workspace = true }
 atelier-workspace = { workspace = true }
+atelier-zotero = { workspace = true }
 axum = { workspace = true }
 futures-util = { workspace = true }
 tokio-tungstenite = "0.28"
@@ -31,6 +34,8 @@ thiserror = { workspace = true }
 sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
+# Le code à viser pour associer un iPhone (MIT, sans dépendance).
+qrcodegen = "1.8"
 uuid = { version = "1", features = ["v4"] }
 mime_guess = "2"
 http-body-util = { workspace = true }

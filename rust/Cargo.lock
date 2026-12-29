@@ -241,8 +241,10 @@ dependencies = [
  "hex",
  "libc",
  "md-5",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.18",
  "walkdir",
@@ -287,6 +289,7 @@ dependencies = [
  "atelier-integrations",
  "atelier-logs",
  "atelier-pdf",
+ "atelier-tex",
  "atelier-zotero",
  "axum",
  "base64 0.22.1",
@@ -490,11 +493,13 @@ name = "atelier-remote"
 version = "0.1.0"
 dependencies = [
  "atelier-core",
+ "atelier-docx",
  "atelier-fdlimit",
  "atelier-logs",
  "atelier-pdf",
  "atelier-protocol",
  "atelier-store",
+ "atelier-tex",
  "atelier-workspace",
  "atelier-zotero",
  "axum",
@@ -502,6 +507,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "mime_guess",
+ "qrcodegen",
  "rand 0.8.7",
  "reqwest",
  "serde",
@@ -598,6 +604,15 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "uuid",
+]
+
+[[package]]
+name = "atelier-tex"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2962,6 +2977,12 @@ checksum = "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"

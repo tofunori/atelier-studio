@@ -24,6 +24,8 @@ struct PDFMark: Codable, Identifiable, Equatable {
     var sentToMac: Bool? = nil
     var color: AnnotationInk { ink ?? .legacy }
     var page: Int { regions.first?.page ?? 0 }
+    /// What its drawing is signed with, inside the document.
+    static let sign = "Atelier PDFMark "
 }
 
 @MainActor @Observable final class PDFAnnotations {
@@ -44,7 +46,7 @@ struct PDFMark: Codable, Identifiable, Equatable {
         var errorDescription: String? {
             switch self {
             case .unavailable: "Les annotations enregistrées sont illisibles. Leur fichier a été conservé."
-            case .invalidSelection: "Sélectionnez un passage dans le PDF avant de l’annoter."
+            case .invalidSelection: "Choisis un passage dans le PDF avant de l’annoter."
             }
         }
     }
@@ -60,6 +62,7 @@ struct PDFMark: Codable, Identifiable, Equatable {
     func marks(for key: String) -> [PDFMark] {
         entries.filter { $0.documentKey == key }.sorted { $0.page == $1.page ? $0.createdAt < $1.createdAt : $0.page < $1.page }
     }
+    func holds(_ id: UUID) -> Bool { entries.contains { $0.id == id } }
     func save(_ mark: PDFMark) throws {
         guard !mark.documentKey.isEmpty, !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !mark.regions.isEmpty, mark.regions.allSatisfy({ $0.page >= 0 && $0.bounds.minX.isFinite && $0.bounds.minY.isFinite && $0.bounds.width.isFinite && $0.bounds.height.isFinite && $0.bounds.width > 0 && $0.bounds.height > 0 }) else { throw StoreError.invalidSelection }
@@ -69,6 +72,11 @@ struct PDFMark: Codable, Identifiable, Equatable {
     func remove(_ id: UUID, tellMac: Bool = false) throws {
         let removed = tellMac ? entries.filter { $0.id == id }.map { MacRemoval(id: $0.id, documentKey: $0.documentKey) } : []
         try persist(entries.filter { $0.id != id }, removals: macRemovals + removed)
+    }
+    /// Puts back a mark just removed, as something the Mac still has to learn.
+    func restore(_ mark: PDFMark) throws {
+        var mark = mark; mark.sentToMac = nil
+        try persist(entries.filter { $0.id != mark.id } + [mark], removals: macRemovals.filter { $0.id != mark.id })
     }
     /// What the Mac has not confirmed yet for this document.
     func pendingForMac(documentKey: String) -> (marks: [PDFMark], removals: [MacRemoval]) {
@@ -101,7 +109,7 @@ struct PDFMark: Codable, Identifiable, Equatable {
     static func apply(_ marks: [PDFMark], to document: PDFDocument) {
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
-            for annotation in page.annotations where annotation.userName?.hasPrefix("Atelier PDFMark ") == true { page.removeAnnotation(annotation) }
+            for annotation in page.annotations where annotation.userName?.hasPrefix(PDFMark.sign) == true { page.removeAnnotation(annotation) }
         }
         for mark in marks {
             for region in mark.regions {
@@ -109,7 +117,7 @@ struct PDFMark: Codable, Identifiable, Equatable {
                 let annotation = PDFAnnotation(bounds: region.bounds, forType: mark.style == .highlight ? .highlight : .underline, withProperties: nil)
                 annotation.color = mark.color.uiColor.withAlphaComponent(mark.style == .highlight ? 0.25 : 0.8)
                 annotation.contents = mark.note
-                annotation.userName = "Atelier PDFMark \(mark.id.uuidString)"
+                annotation.userName = PDFMark.sign + mark.id.uuidString
                 page.addAnnotation(annotation)
             }
         }
@@ -141,6 +149,15 @@ extension WorkspaceModel {
         try pdfAnnotations.remove(mark.id, tellMac: currentArticle != nil)
         if let document = pdfDocument { PDFAnnotations.apply(documentPDFMarks, to: document) }
         Task { await sendPDFMarksToMac() }
+    }
+    func restorePDFMark(_ mark: PDFMark) throws {
+        try pdfAnnotations.restore(mark)
+        if let document = pdfDocument { PDFAnnotations.apply(documentPDFMarks, to: document) }
+        Task { await sendPDFMarksToMac() }
+    }
+    func passage(for mark: SharedPDFMark) -> DocumentPassage {
+        DocumentPassage(documentID: documentID, fileName: pdfName, location: "page \(mark.page)", text: mark.text.isEmpty ? mark.displayNote : mark.text,
+                        articleKey: currentArticle?.key, articleAttachmentKey: currentArticle?.pdfKey)
     }
     func passage(for mark: PDFMark) -> DocumentPassage {
         DocumentPassage(documentID: documentID, fileName: mark.fileName, location: "page \(mark.page + 1)", text: mark.text,

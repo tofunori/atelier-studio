@@ -1,0 +1,13 @@
+[package]
+name = "atelier-tex"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+description = "Compilation LaTeX : lire le journal de TeX et dire en clair où est la faute (galerie du Mac et passerelle de l'iPhone)"
+
+[dependencies]
+regex = "1"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }

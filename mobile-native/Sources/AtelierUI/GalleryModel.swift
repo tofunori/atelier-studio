@@ -23,6 +23,11 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var folder: String? = nil
     /// A backup copy (`_archives/…`, `menage_…`), hidden by default as on the Mac.
     var archive: Bool? = nil
+    /// An article of the Zotero library: the Mac attaches its own copy of the PDF.
+    var libraryKey: String? = nil
+    var modifiedAt: Date? = nil
+    /// How many versions the Mac keeps of a figure.
+    var versions: Int? = nil
     var ext: String { (name as NSString).pathExtension.lowercased() }
     var isImage: Bool { ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext) }
     var kind: String {
@@ -32,7 +37,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         if ext == "tex" { return "LaTeX" }
         return "Texte"
     }
-    var supported: Bool { kind != "Texte" || ["txt", "md", "csv", "tsv", "json", "py", "r", "bib", "yaml", "yml", "toml", "swift", "js", "jsx", "ts", "tsx", "rs", "sh", "bash", "html", "css", "svg", "sty", "cls"].contains(ext) }
+    var supported: Bool { kind != "Texte" || ["docx", "txt", "md", "ipynb", "csv", "tsv", "json", "py", "r", "bib", "yaml", "yml", "toml", "swift", "js", "jsx", "ts", "tsx", "rs", "sh", "bash", "html", "css", "svg", "sty", "cls"].contains(ext) }
 }
 
 @MainActor @Observable final class GalleryModel {
@@ -44,20 +49,24 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         var id: String { projectId }
     }
     private struct Projects: Decodable { let projects: [Project] }
+    /// A file as the Mac lists it.
+    struct Listed: Decodable {
+        let fileId: String; let name: String; let size: Int; let favorite: Bool?
+        let etag: String?; let modifiedAt: Double?
+        let folder: String?; let archive: Bool?
+        let figureVersion: Int?
+        var version: String? { etag ?? modifiedAt.map { String(format: "%.0f", $0) } }
+    }
     private struct Index: Decodable {
-        struct Item: Decodable {
-            let fileId: String; let name: String; let size: Int; let favorite: Bool?
-            let etag: String?; let modifiedAt: Double?
-            let folder: String?; let archive: Bool?
-            var version: String? { etag ?? modifiedAt.map { String(format: "%.0f", $0) } }
-        }
-        let items: [Item]
+        let items: [Listed]
         let nextOffset: Int?
         let snapshot: String?
     }
     private struct Pair: Decodable { let token: String }
-    var localItems: [GalleryArtifact] = []
-    var remoteItems: [GalleryArtifact] = []
+    var localItems: [GalleryArtifact] = [] { didSet { files = ProjectFiles(localItems + remoteItems) } }
+    var remoteItems: [GalleryArtifact] = [] { didSet { files = ProjectFiles(localItems + remoteItems) } }
+    /// The same files, arranged as the « Fichiers » tab shows them.
+    private(set) var files = ProjectFiles([])
     var projects: [Project] = []
     var selectedProject = ""
     var connected = false
@@ -71,6 +80,8 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var hasAddress: Bool { baseURL != nil }
     /// The paired Mac, shown at the foot of the conversation menu.
     var macHost: String? { baseURL?.host }
+    /// Its first name, as a person says it: « MacBook-Pro ».
+    var macName: String { macHost?.split(separator: ".").first.map { $0.allSatisfy { $0.isNumber } ? "Mac" : String($0) } ?? "Mac" }
     var annotationServerID: String? { baseURL?.absoluteString }
     private var baseURL: URL?
     private var token = ""
@@ -119,6 +130,23 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         } else if status != errSecSuccess { throw GalleryError.keychain }
     }
 
+    /// Forgets the paired Mac. Annotations and drafts stay on the phone.
+    func forget() {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "atelier.gateway"]
+        SecItemDelete(query as CFDictionary)
+        baseURL = nil; token = ""; connected = false; error = nil
+        connectionRevision = UUID()
+        remoteItems = []; cache = ArtifactDataCache(); identities = [:]; projects = []; selectedProject = ""
+        favoriteUpdates = [:]; thumbnailRefusals = [:]
+    }
+    /// The same file keeps the same identity, whichever list names it.
+    func identity(project: String, file: String) -> UUID {
+        let key = project + ":" + file
+        let id = identities[key] ?? UUID()
+        identities[key] = id
+        return id
+    }
+
     func connect(address: String, code: String) async throws {
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
               ["http", "https"].contains(url.scheme), url.host != nil,
@@ -165,22 +193,24 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         guard !selectedProject.isEmpty else { remoteItems = []; return }
         let project = selectedProject
         let startingFavoriteRevision = favoriteRevision
-        remoteItems.removeAll { $0.projectID != project }
+        if remoteItems.contains(where: { $0.projectID != project }) { remoteItems.removeAll { $0.projectID != project } }
         do {
             let items = try await galleryItems(project)
             try Task.checkCancellation()
             guard selectedProject == project, refreshID == requestID else { return }
             remoteItems = items.map {
-                let key = project + ":" + $0.fileId
-                let id = identities[key] ?? UUID()
-                identities[key] = id
-                let update = favoriteUpdates[key]
-                let favorite = (update?.revision ?? 0) > startingFavoriteRevision ? update?.on : $0.favorite
-                return GalleryArtifact(id: id, name: $0.name, fileID: $0.fileId, projectID: project, size: $0.size, favorite: favorite, version: $0.version, folder: $0.folder, archive: $0.archive)
+                var item = artifact($0, project: project)
+                if let update = favoriteUpdates[project + ":" + $0.fileId], update.revision > startingFavoriteRevision { item.favorite = update.on }
+                return item
             }
         } catch is CancellationError {} catch {
             if refreshID == requestID && !Task.isCancelled && (error as? URLError)?.code != .cancelled { self.error = error.localizedDescription }
         }
+    }
+    func artifact(_ item: Listed, project: String) -> GalleryArtifact {
+        GalleryArtifact(id: identity(project: project, file: item.fileId), name: item.name, fileID: item.fileId, projectID: project, size: item.size,
+                        favorite: item.favorite, version: item.version, folder: item.folder, archive: item.archive,
+                        modifiedAt: item.modifiedAt.map(Date.init(timeIntervalSince1970:)), versions: item.figureVersion)
     }
     private(set) var favoriteRequests: Set<String> = []
     func setFavorite(_ item: GalleryArtifact, on: Bool) async throws {
@@ -230,6 +260,12 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
 
     func contents(_ item: GalleryArtifact) async throws -> Data {
         if let data = item.data { return data }
+        if let key = item.libraryKey {
+            if let data = cache.value(for: "zotero:" + key) { return data }
+            let data = try await conditionalRequest(["zotero", "pdf", key], etag: nil).data
+            cache.insert(data, for: "zotero:" + key)
+            return data
+        }
         guard let id = item.fileID else { throw GalleryError.missingFile }
         let key = cacheKey(item, id: id)
         if let data = cache.value(for: key) { return data }
@@ -293,12 +329,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         return String(decoding: data.prefix(65_536), as: UTF8.self)
     }
     func composerFiles(project: String) async throws -> [GalleryArtifact] {
-        try await galleryItems(project).map { item in
-            GalleryArtifact(name: item.name, fileID: item.fileId, projectID: project, size: item.size, version: item.version, folder: item.folder, archive: item.archive)
-        }
+        try await galleryItems(project).map { artifact($0, project: project) }
     }
-    private func galleryItems(_ project: String, finding fileID: String? = nil) async throws -> [Index.Item] {
-        var items: [Index.Item] = []
+    private func galleryItems(_ project: String, finding fileID: String? = nil) async throws -> [Listed] {
+        var items: [Listed] = []
         var offset = 0
         var snapshot: String?
         var seen: Set<String> = []
@@ -310,7 +344,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             items.append(contentsOf: page.items.filter { seen.insert($0.fileId).inserted })
             if let fileID, items.contains(where: { $0.fileId == fileID }) { return items }
             guard let next = page.nextOffset else { return items }
-            guard next > offset else { throw GalleryError.message("Pagination de la galerie interrompue. Réessayez l’actualisation.") }
+            guard next > offset else { throw GalleryError.message("La liste des fichiers s’est arrêtée en route. Réessaie.") }
             offset = next
         }
     }
@@ -334,6 +368,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         return try await response(request)
     }
     func attachmentID(_ item: GalleryArtifact) async throws -> String {
+        if let key = item.libraryKey {
+            struct Attached: Decodable { let fileId: String }
+            return try JSONDecoder().decode(Attached.self, from: await chatRequest(["zotero", "attach", key], body: [:])).fileId
+        }
         if let id = item.fileID {
             // One byte proves the gateway still knows this reference: no listing.
             do {
@@ -357,7 +395,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
                 let items = try await galleryItems(project, finding: id)
                 if items.contains(where: { $0.fileId == id }) { return id }
             }
-            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouvez-le dans la galerie ; votre message est conservé.")
+            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouve-le dans Fichiers ; ton message est gardé.")
         }
         guard let baseURL, var data = item.data else { throw GalleryError.attachmentTooLarge }
         var name = item.name
@@ -378,7 +416,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         "\(connectionRevision):\(item.projectID ?? ""):\(id)"
     }
     func invalidate(_ item: GalleryArtifact) { if let id = item.fileID { cache.remove(cacheKey(item, id: id)) } }
-    func chatRequest(_ components: [String], body: [String: Any]? = nil, timeout: TimeInterval = 20, query: [URLQueryItem] = []) async throws -> Data {
+    func chatRequest(_ components: [String], body: [String: Any]? = nil, timeout: TimeInterval = 20, query: [URLQueryItem] = [], method: String = "POST") async throws -> Data {
         guard let baseURL else { throw GalleryError.invalidAddress }
         var url = baseURL.appendingPathComponent("remote/v1")
         for component in components { url.appendPathComponent(component) }
@@ -386,7 +424,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         var request = URLRequest(url: url)
         request.setValue(token, forHTTPHeaderField: "x-atelier-device-token")
         if let body {
-            request.httpMethod = "POST"
+            request.httpMethod = method
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
@@ -407,7 +445,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             throw GalleryError.message("Cette image est trop volumineuse pour l’aperçu mobile.")
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else {
-            throw GalleryError.message("Le Mac n’a pas renvoyé une image valide. Vérifiez qu’Atelier est à jour sur le Mac, puis réessayez.")
+            throw GalleryError.message("Le Mac n’a pas renvoyé une image valide. Vérifie qu’Atelier est à jour sur le Mac, puis réessaie.")
         }
         cache.insert(data, for: key)
         return data
@@ -468,10 +506,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             case .message(let text): text
             case .attachmentTooLarge: "Les fichiers importés sont limités à 8 Mo par pièce jointe."
             case .keychain: "Impossible d’enregistrer la connexion dans le trousseau iOS."
-            case .invalidAddress: "Entrez l’adresse HTTP ou HTTPS de la passerelle Atelier."
+            case .invalidAddress: "Écris l’adresse HTTP ou HTTPS de la passerelle Atelier."
             case .missingFile: "Fichier indisponible."
             case .tooLarge: "Ce fichier dépasse la limite de 50 Mo de cet aperçu."
-            case .server(let status): "La passerelle a répondu \(status). Vérifiez la connexion et le code d’association."
+            case .server(let status): "La passerelle a répondu \(status). Vérifie la connexion et le code d’association."
             }
         }
     }

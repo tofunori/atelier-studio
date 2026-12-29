@@ -99,6 +99,12 @@ struct DocumentReviewSession: Identifiable, Equatable, Sendable {
 
     var pendingChunks: [Chunk] { chunks.filter { $0.decision == .pending } }
     var pendingCount: Int { pendingChunks.count }
+    /// The text as it would be if all that waits were refused, when some still
+    /// waits and `source` is the text under review.
+    func leaving(_ source: String) -> String? {
+        guard pendingCount > 0, renderedSource == source else { return nil }
+        return applying(.rejected, to: nil).renderedSource
+    }
     var canUndo: Bool { !history.isEmpty }
     var hasChanges: Bool { !chunks.isEmpty }
 
@@ -268,8 +274,20 @@ struct DocumentReviewSession: Identifiable, Equatable, Sendable {
                 added.append(new[newIndex]); newIndex += 1; continue
             }
             if oldIndex < old.count, newIndex < new.count, old[oldIndex] == new[newIndex] {
-                flushChange()
-                appendUnchanged(new[newIndex])
+                let kept = new[newIndex]
+                // A paragraph rewritten and another one added after it are two
+                // changes: the empty line between them belongs to neither.
+                if !removed.isEmpty, kept.allSatisfy(\.isWhitespace), let cut = added.dropFirst().firstIndex(of: kept) {
+                    let next = Array(added[(cut + 1)...]) + [kept]
+                    added.removeSubrange(cut...)
+                    flushChange()
+                    appendUnchanged(kept)
+                    added = next
+                    flushChange()
+                } else {
+                    flushChange()
+                    appendUnchanged(kept)
+                }
                 oldIndex += 1; newIndex += 1
             } else if oldIndex < old.count, newIndex < new.count {
                 // Defensive fallback for an unusual CollectionDifference with

@@ -138,6 +138,11 @@ pub(crate) fn document_of(dir: &Path) -> Option<PathBuf> {
     (path.is_file() && dir_for(&path).file_name() == dir.file_name()).then_some(path)
 }
 
+/// Tous les documents dont un historique est tenu et qui sont encore là.
+pub(crate) fn documents() -> Vec<PathBuf> {
+    std::fs::read_dir(root()).into_iter().flatten().flatten().filter_map(|entry| document_of(&entry.path())).collect()
+}
+
 /// Lecture seule du journal (vide s'il manque ou ne se lit pas).
 pub fn load(path: &Path) -> Journal {
     read_journal(&dir_for(path)).unwrap_or_default()

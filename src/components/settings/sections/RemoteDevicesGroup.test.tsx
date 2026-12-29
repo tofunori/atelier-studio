@@ -12,7 +12,12 @@ const NOW = new Date("2026-12-22T15:00:00Z").getTime();
 const seconds = (offset: number) => Math.floor(NOW / 1000) + offset;
 const phone = { deviceId: "d1", name: "iPhone de Camille", lastSeenAt: seconds(-20), revoked: false };
 const tablet = { deviceId: "d2", name: "iPad", lastSeenAt: seconds(-3 * 3600), revoked: false };
-const PAIR = { code: "ABCD2345", expiresAt: seconds(112), gatewayUrl: "https://mac.exemple.ts.net:8443" };
+// ce que la passerelle répond (rust/crates/atelier-remote/src/pairing_code.rs)
+const LINK = "atelier-native://pair?address=https%3A%2F%2Fmac.exemple.ts.net%3A8443&code=ABCD2345";
+const PAIR = {
+  code: "ABCD2345", expiresAt: seconds(112), gatewayUrl: "https://mac.exemple.ts.net:8443",
+  link: LINK, qr: { size: 2, path: "M0 0h2v1h-2zM1 1h1v1h-1z" },
+};
 
 /** Laisse les effets en attente se poser, puis avance l'horloge. */
 async function later(ms: number) {
@@ -58,9 +63,16 @@ describe("Appareils distants", () => {
     expect(within(dialog).getByText("Expire dans 1:52")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Copier le lien de connexion" }));
     expect(await within(dialog).findByRole("button", { name: "Copié" })).toBeInTheDocument();
-    expect(writeText).toHaveBeenCalledWith(
-      "atelier-native://pair?address=https%3A%2F%2Fmac.exemple.ts.net%3A8443&code=ABCD2345");
+    expect(writeText).toHaveBeenCalledWith(LINK);
     vi.unstubAllGlobals();
+  });
+
+  it("montre le code à viser, avec sa marge claire", async () => {
+    render(<RemoteDevicesGroup />);
+    fireEvent.click(screen.getByRole("button", { name: "Ajouter" }));
+    const code = await screen.findByRole("img", { name: "Code à viser avec l’iPhone ou l’iPad" });
+    expect(code).toHaveAttribute("viewBox", "-4 -4 10 10");
+    expect(code.querySelector("path")).toHaveAttribute("d", PAIR.qr.path);
   });
 
   it("un code expiré le dit et propose d'en demander un autre", async () => {

@@ -29,11 +29,12 @@ use std::{
 };
 use tokio::process::Command;
 
-use crate::{
-    AppState, request_allowed,
-    tex_fault::{self, Explained, Fault},
-    tex_log::{self, Severity},
+use atelier_tex::{
+    fault::{self as tex_fault, Explained, Fault},
+    log::{self as tex_log, Severity},
 };
+
+use crate::{AppState, request_allowed};
 
 // ---------------------------------------------------------------------------
 // Tool discovery

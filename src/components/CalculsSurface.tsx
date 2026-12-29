@@ -61,7 +61,7 @@ export type ComputeRun = {
     | { kind: "local"; pid?: number | null }
     | { kind: "docker"; container: string }
     | { kind: "unit"; unit: string }
-    | { kind: "slurm"; jobId: string; profile: string };
+    | { kind: "slurm"; jobId: string; profile: string; cpus?: number };
 };
 export type HostError = { host: string; code: string; message: string };
 export type ComputeSnapshot = { observedAt: string | number; runs: ComputeRun[]; errors: HostError[] };

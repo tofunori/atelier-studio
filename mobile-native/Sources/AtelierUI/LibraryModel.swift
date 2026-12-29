@@ -10,10 +10,62 @@ struct LibraryArticle: Codable, Identifiable, Sendable {
     let hasPdf: Bool
     let pdfKey: String?
     let pdfFile: String?
+    var doi: String? = nil
+    var abstract: String? = nil
+    var collections: [Int]? = nil
+    /// How many passages are marked in it, on the Mac, in Zotero or here.
+    var annots: Int? = nil
+    /// Where one left it, on the Mac or in Zotero.
+    var at: Place? = nil
     var id: String { key }
+
+    struct Place: Codable, Sendable, Equatable {
+        /// From 1.
+        let page: Int
+        var pages: Int? = nil
+        var when: Double? = nil
+        /// « page 3 sur 6 »
+        var words: String { "page \(page)" + (pages.map { " sur \($0)" } ?? "") }
+        var ended: Bool { pages.map { page >= $0 } ?? false }
+    }
+
+    // MARK: How one names it
+
+    private var names: [String] { creators.components(separatedBy: ", ").filter { !$0.isEmpty } }
+    /// « Solberg », « Solberg et Nakamura », « Solberg et al. »
+    var authors: String {
+        switch names.count {
+        case 0: ""
+        case 1: names[0]
+        case 2: "\(names[0]) et \(names[1])"
+        default: "\(names[0]) et al."
+        }
+    }
+    /// « Solberg et al. 2022 »
+    var short: String { [authors, year].filter { !$0.isEmpty }.joined(separator: " ") }
+    /// « Solberg et al., Nature Geoscience »
+    var byline: String { [authors, publication].filter { !$0.isEmpty }.joined(separator: ", ") }
+    /// « (Solberg et al., 2022) »
+    var citation: String { "(" + [authors.isEmpty ? title : authors, year].filter { !$0.isEmpty }.joined(separator: ", ") + ")" }
 }
 
 struct LibraryCollection: Codable, Identifiable { let id: Int; let name: String; let parent: Int? }
+
+/// A passage marked in an article, wherever that was done.
+struct LibraryMark: Codable, Identifiable, Sendable {
+    let id: String
+    /// From 1.
+    let page: Int
+    var text: String? = nil
+    var note: String? = nil
+    var color: String? = nil
+    var ink: AnnotationInk { AnnotationInk(nearest: color) }
+}
+struct MarkedArticle: Codable, Identifiable, Sendable {
+    let key: String
+    let annotations: [LibraryMark]
+    var id: String { key }
+}
 
 struct LibraryNote: Codable, Identifiable {
     let id: UUID
@@ -28,12 +80,19 @@ struct LibraryNote: Codable, Identifiable {
 }
 
 @MainActor @Observable final class LibraryModel {
+    /// The two lists of the « Articles » tab.
+    enum Shelf: Hashable { case library, marks }
+    var shelf = Shelf.library
     var articles: [LibraryArticle] = []
     var notes: [LibraryNote] = []
     var collections: [LibraryCollection] = []
+    /// The collection the list is narrowed to, 0 for the whole library.
     var selectedCollection = 0
+    /// Every marked passage, article by article, the last one touched first.
+    var marked: [MarkedArticle] = []
+    /// How many there are on the Mac: the phone is given the latest ones.
+    var markedTotal = 0
     private var refreshID = UUID()
-    private var displayedCollection = 0
     var busy = false
     var error: String?
     /// notes.json present but unreadable: no note is written until it is
@@ -44,14 +103,60 @@ struct LibraryNote: Codable, Identifiable {
         case unavailable
         var errorDescription: String? { "Les notes d’articles enregistrées sont illisibles. Leur fichier a été conservé." }
     }
+    enum ReadError: LocalizedError {
+        case noPDF
+        var errorDescription: String? { "Cet article n’a pas de PDF dans Zotero." }
+    }
     private let folder: URL?
     init(folder: URL? = nil) {
         self.folder = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Library", isDirectory: true)
-        if let folder = self.folder {
-            // articles.json is a cache of the Mac's Zotero list, rewritten on refresh.
-            articles = (try? JSONDecoder().decode([LibraryArticle].self, from: Data(contentsOf: folder.appendingPathComponent("articles.json")))) ?? []
+        if self.folder != nil {
+            // Caches of what the Mac says of Zotero, rewritten on refresh.
+            articles = kept([LibraryArticle].self, "articles.json") ?? []
+            collections = kept([LibraryCollection].self, "collections.json") ?? []
+            marked = kept([MarkedArticle].self, "marks.json") ?? []
             readNotes()
         }
+    }
+    private func kept<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
+        folder.flatMap { try? JSONDecoder().decode(type, from: Data(contentsOf: $0.appendingPathComponent(name))) }
+    }
+    /// The articles of the list, those of one collection when one is chosen.
+    var listed: [LibraryArticle] {
+        selectedCollection == 0 ? articles : articles.filter { $0.collections?.contains(selectedCollection) == true }
+    }
+    func article(_ key: String) -> LibraryArticle? { articles.first { $0.key == key } }
+    /// The article that a key of a .bib file names: by its DOI, else by its title.
+    func article(citedAs key: String, in bibliography: String) -> LibraryArticle? {
+        let pattern = "@\\w+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
+        guard let start = bibliography.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let rest = bibliography[start.upperBound...]
+        let entry = String(rest[..<(rest.range(of: "\n\\s*@\\w+\\s*[{(]", options: .regularExpression)?.lowerBound ?? rest.endIndex)])
+        if let doi = Self.field("doi", of: entry).map(Self.bare), !doi.isEmpty, let found = articles.first(where: { Self.bare($0.doi ?? "") == doi }) { return found }
+        guard let title = Self.field("title", of: entry).map(Self.letters), !title.isEmpty else { return nil }
+        return articles.first { Self.letters($0.title) == title }
+    }
+    /// The value of a field, whatever its braces: « title = {The {Arctic} snow} ».
+    private static func field(_ name: String, of entry: String) -> String? {
+        guard let head = entry.range(of: "(?<![A-Za-z])" + name + "\\s*=\\s*", options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let rest = entry[head.upperBound...]
+        guard let opening = rest.first, opening == "{" || opening == "\"" else { return rest.prefix { $0 != "," && $0 != "\n" }.trimmingCharacters(in: .whitespaces) }
+        var depth = 0, value = ""
+        for letter in rest.dropFirst() {
+            if depth == 0, letter == (opening == "{" ? "}" : "\"") { return value }
+            if letter == "{" { depth += 1 } else if letter == "}" { depth -= 1 } else { value.append(letter) }
+        }
+        return nil
+    }
+    private static func bare(_ doi: String) -> String {
+        doi.lowercased().replacingOccurrences(of: #"^\s*(https?://)?(dx\.)?(doi\.org/|doi:)?\s*"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+    }
+    /// A title as two files can write it: without accents, commands or punctuation.
+    private static func letters(_ title: String) -> String {
+        SearchModel.fold(title.replacingOccurrences(of: #"\\[A-Za-z]+\s*"#, with: "", options: .regularExpression)).filter { $0.isLetter || $0.isNumber }
+    }
+    func collections(of article: LibraryArticle) -> [String] {
+        (article.collections ?? []).compactMap { id in collections.first { $0.id == id }?.name }
     }
     /// Reads notes.json: absent = no note; unreadable = loadError, file kept.
     private func readNotes() {
@@ -71,39 +176,47 @@ struct LibraryNote: Codable, Identifiable {
     }
     func refresh(using gallery: GalleryModel) async {
         let id = UUID(); refreshID = id
-        let collection = selectedCollection
         let revision = gallery.connectionRevision
-        if collection != displayedCollection {
-            displayedCollection = collection
-            articles = []
-            if collection == 0, let folder { articles = (try? JSONDecoder().decode([LibraryArticle].self, from: Data(contentsOf: folder.appendingPathComponent("articles.json")))) ?? [] }
-        }
         busy = true; error = nil
         defer { if refreshID == id { busy = false } }
         do {
             struct Payload: Decodable { let items: [LibraryArticle]; let collections: [LibraryCollection] }
-            let data = try await gallery.chatRequest(["zotero"], query: collection == 0 ? [] : [URLQueryItem(name: "collectionId", value: String(collection))])
-            let fresh = try JSONDecoder().decode(Payload.self, from: data)
-            guard refreshID == id, !Task.isCancelled, selectedCollection == collection, gallery.connectionRevision == revision else { return }
-            if collection == 0 { try store(JSONEncoder().encode(fresh.items), name: "articles.json") }
+            let fresh = try JSONDecoder().decode(Payload.self, from: await gallery.chatRequest(["zotero"], timeout: 30))
+            guard refreshID == id, !Task.isCancelled, gallery.connectionRevision == revision else { return }
             articles = fresh.items; collections = fresh.collections
+            if !collections.contains(where: { $0.id == selectedCollection }) { selectedCollection = 0 }
+            try store(JSONEncoder().encode(fresh.items), name: "articles.json")
+            try store(JSONEncoder().encode(fresh.collections), name: "collections.json")
         } catch {
             if refreshID == id, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled,
-               selectedCollection == collection, gallery.connectionRevision == revision { self.error = error.localizedDescription }
+               gallery.connectionRevision == revision { self.error = error.localizedDescription }
         }
+    }
+    /// The passages marked in all the articles. What is already here stays when the Mac does not answer.
+    func refreshMarks(using gallery: GalleryModel) async throws {
+        struct Payload: Decodable { let items: [MarkedArticle]; let total: Int }
+        let revision = gallery.connectionRevision
+        let fresh = try JSONDecoder().decode(Payload.self, from: await gallery.chatRequest(["zotero", "highlights"], timeout: 30))
+        guard !Task.isCancelled, gallery.connectionRevision == revision else { return }
+        marked = fresh.items; markedTotal = fresh.total
+        try store(JSONEncoder().encode(fresh.items), name: "marks.json")
     }
     /// Cached PDFs are trimmed, least recently opened first, from above the
     /// limit down to the target. Replaceable in tests.
     @ObservationIgnored var pdfCacheLimit = 500 * 1024 * 1024
     @ObservationIgnored var pdfCacheTarget = 400 * 1024 * 1024
+    /// The same document each time, whatever the version of its PDF.
+    static func documentID(_ key: String) -> UUID {
+        let digest = Array(SHA256.hash(data: Data(key.utf8)))
+        return UUID(uuid: (digest[0],digest[1],digest[2],digest[3],digest[4],digest[5],digest[6],digest[7],digest[8],digest[9],digest[10],digest[11],digest[12],digest[13],digest[14],digest[15]))
+    }
     func open(_ article: LibraryArticle, workspace: WorkspaceModel) async throws {
         let data = try await pdf(article.key, using: workspace.gallery)
-        let digest = Array(SHA256.hash(data: Data(article.key.utf8)))
-        let id = UUID(uuid: (digest[0],digest[1],digest[2],digest[3],digest[4],digest[5],digest[6],digest[7],digest[8],digest[9],digest[10],digest[11],digest[12],digest[13],digest[14],digest[15]))
-        let item = GalleryArtifact(id: id, name: article.pdfFile ?? "\(article.title).pdf", data: data)
+        let item = GalleryArtifact(id: Self.documentID(article.key), name: article.pdfFile ?? "\(article.title).pdf", data: data)
         try workspace.openArtifact(item, data: data)
         workspace.currentArticle = article
         workspace.documentOrigin = .articles
+        workspace.nameOpenFile(article)
     }
     func sync(_ draft: AnnotationDraft, using gallery: GalleryModel) async throws {
         try save(draft)
@@ -193,115 +306,5 @@ struct LibraryNote: Codable, Identifiable {
         guard let folder else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try data.write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUnlessOpen])
-    }
-}
-
-struct NativeLibraryView: View {
-    let workspace: WorkspaceModel
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var query = ""
-    @State private var opening: String?
-    @State private var selected: LibraryArticle?
-    private var collectionName: String {
-        workspace.library.collections.first { $0.id == workspace.library.selectedCollection }?.name ?? "Toute la bibliothèque"
-    }
-    private var refreshKey: String { "\(workspace.surface == .articles && scenePhase == .active)-\(workspace.library.selectedCollection)-\(workspace.gallery.connectionRevision)" }
-    var body: some View {
-        @Bindable var library = workspace.library
-        List {
-            if library.busy { ProgressView("Chargement de Zotero…") }
-            if let error = library.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
-            if query.isEmpty, let bookmark = workspace.lastDocuments[.articles], let article = bookmark.article {
-                Section {
-                    Button { workspace.switchWorkSurface(.articles) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Reprendre la lecture").font(.caption).foregroundStyle(AtelierTheme.secondaryText)
-                            Text(article.title).font(AtelierTheme.serif(.title3, weight: .medium)).foregroundStyle(.primary).lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Text("\(article.creators) · \(article.year)").font(.caption).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1)
-                        }
-                        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        .atelierRaised()
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
-                }
-            }
-            Section {
-                ForEach(library.articles.filter { query.isEmpty || "\($0.title) \($0.creators) \($0.year)".localizedStandardContains(query) }) { article in
-                    Button { selected = article } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(article.title).font(AtelierTheme.serif(.body, weight: .medium)).foregroundStyle(.primary).lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Text(([article.creators, article.year, article.publication].filter { !$0.isEmpty }).joined(separator: " · "))
-                                .font(.caption.monospacedDigit()).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1)
-                        }.padding(.vertical, 4)
-                    }
-                    .listRowBackground(AtelierTheme.background)
-                    .listRowSeparatorTint(AtelierTheme.separator)
-                }
-            } header: {
-                if !library.articles.isEmpty { Text(query.isEmpty ? "Bibliothèque" : "Résultats").atelierSectionHeading() }
-            }
-            if library.articles.isEmpty && !library.busy {
-                ContentUnavailableView("Vos articles", systemImage: "books.vertical", description: Text("Connectez le Mac pour charger votre bibliothèque Zotero. Les PDF ouverts restent disponibles sur cet appareil."))
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(AtelierTheme.background)
-        .navigationSubtitle(collectionName + (library.articles.isEmpty ? "" : " · \(library.articles.count)"))
-        .toolbarTitleMenu {
-            Picker("Collection", selection: $library.selectedCollection) {
-                Text("Toute la bibliothèque").tag(0)
-                ForEach(library.collections) { Text($0.name).tag($0.id) }
-            }
-        }
-        .searchable(text: $query, prompt: "Titre, auteur, année")
-        .refreshable { await library.refresh(using: workspace.gallery) }
-        .task(id: refreshKey) {
-            guard workspace.surface == .articles, scenePhase == .active else { return }
-            await library.refresh(using: workspace.gallery)
-        }
-        .sheet(item: $selected) { article in
-            NavigationStack {
-                List {
-                    Section {
-                        Text(article.title).font(AtelierTheme.serif(.title2, weight: .semibold))
-                        Text("\(article.creators) · \(article.year)").foregroundStyle(.secondary)
-                        Text(article.publication).font(.subheadline)
-                        Button("Lire le PDF", systemImage: "doc.richtext") {
-                            opening = article.id
-                            Task {
-                                defer { opening = nil }
-                                do { try await library.open(article, workspace: workspace); selected = nil }
-                                catch { library.error = error.localizedDescription }
-                            }
-                        }.disabled(!article.hasPdf || opening != nil)
-                        if opening != nil { ProgressView() }
-                        if let error = library.error { Text(error).font(.footnote).foregroundStyle(.red) }
-                    }
-                    Section("Notes conservées dans Atelier") {
-                        if library.loadError != nil { Text(LibraryModel.StoreError.unavailable.localizedDescription).font(.footnote).foregroundStyle(.red) }
-                        ForEach(library.notes.filter { $0.articleKey == article.key }) { note in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(note.citation).font(.caption).foregroundStyle(.secondary)
-                                Text(note.passage).font(.subheadline).lineLimit(4)
-                                Text(note.text)
-                                Text(note.zoteroKey != nil && note.syncedText == note.text ? "Enregistrée dans Zotero" : "Conservée dans Atelier").font(.caption).foregroundStyle(.secondary)
-                                Button("Préparer dans le chat", systemImage: "bubble") {
-                                    workspace.draft = "Article Zotero : \(article.title) [\(article.key)]\n\(note.citation)\n\n> \(note.passage)\n\n\(note.text)"
-                                    workspace.surface = .chat; selected = nil
-                                }
-                            }
-                        }
-                        Text("Les notes sont conservées sur cet appareil. L’enregistrement dans Zotero est confirmé séparément.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.navigationTitle("Article").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fermer") { selected = nil } } }
-            }
-        }
     }
 }

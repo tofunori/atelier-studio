@@ -9,6 +9,8 @@ import SwiftUI
         var showUnassigned = true
         var showUnavailable = false
         var opened: [String: Date] = [:]
+        /// The projects whose chats show in the column, `nil` before the first choice.
+        var unfolded: Set<String>? = nil
     }
     var settings: Settings { didSet { save() } }
     @ObservationIgnored private let defaults: UserDefaults
@@ -48,65 +50,11 @@ import SwiftUI
         return pinned + orderedRecent + other
     }
     func activity(_ group: ConversationProjectGroup) -> Date {
-        max(settings.opened[group.id] ?? .distantPast, group.threads.compactMap { Self.date($0.updatedAt) }.max() ?? .distantPast)
+        max(settings.opened[group.id] ?? .distantPast, group.threads.compactMap(\.lastActivity).max() ?? .distantPast)
     }
     nonisolated static func date(_ string: String?) -> Date? {
         guard let string else { return nil }
         return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string))
             ?? (try? Date.ISO8601FormatStyle().parse(string))
-    }
-}
-
-struct SidebarProjectsView: View {
-    @Bindable var workspace: WorkspaceModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    private var groups: [ConversationProjectGroup] {
-        ConversationProjectGroup.groups(threads: workspace.chat.conversationThreads, projects: workspace.gallery.projects, query: "")
-    }
-    var body: some View {
-        @Bindable var preferences = workspace.sidebarPreferences
-        NavigationStack {
-            List {
-                Section {
-                    Toggle("Projets récents seulement", isOn: $preferences.settings.recentOnly)
-                    Picker("Trier par", selection: $preferences.settings.sortByName) {
-                        Text("Activité récente").tag(false)
-                        Text("Nom").tag(true)
-                    }
-                } footer: {
-                    Text(preferences.settings.recentOnly ? "Les cinq projets actifs des 30 derniers jours, plus vos projets épinglés. Les projets masqués restent accessibles dans la galerie et la recherche." : "Tous les projets non masqués, avec vos projets épinglés en premier. Les projets masqués restent accessibles dans la galerie et la recherche.")
-                }
-                Section("Vos projets") {
-                    ForEach(workspace.gallery.projects.filter { query.isEmpty || $0.name.localizedStandardContains(query) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { project in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(project.name).font(.body)
-                                let count = groups.first { $0.id == project.id }?.threads.count ?? 0
-                                Text("\(count) conversation\(count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Menu {
-                                Button(preferences.settings.pinned.contains(project.id) ? "Désépingler" : "Épingler", systemImage: "pin") {
-                                    preferences.setPinned(project.id, !preferences.settings.pinned.contains(project.id))
-                                }
-                                Button(preferences.settings.hidden.contains(project.id) ? "Réafficher" : "Masquer", systemImage: preferences.settings.hidden.contains(project.id) ? "eye" : "eye.slash") {
-                                    preferences.setHidden(project.id, !preferences.settings.hidden.contains(project.id))
-                                }
-                            } label: {
-                                Label(preferences.settings.hidden.contains(project.id) ? "Masqué" : preferences.settings.pinned.contains(project.id) ? "Épinglé" : "Automatique", systemImage: "chevron.up.chevron.down")
-                                    .font(.caption).frame(minHeight: 44)
-                            }.accessibilityLabel("Affichage de \(project.name)")
-                        }
-                    }
-                }
-                Section("Autres conversations") {
-                    Toggle("Sans projet", isOn: $preferences.settings.showUnassigned)
-                    Toggle("Anciens projets indisponibles", isOn: $preferences.settings.showUnavailable)
-                }
-            }.searchable(text: $query, prompt: "Trouver un projet")
-                .navigationTitle("Projets du menu").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Terminé") { dismiss() } } }
-        }
     }
 }

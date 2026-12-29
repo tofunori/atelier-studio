@@ -22,6 +22,7 @@ const DRAWN: Record<string, number> = {
   "chat/turns.tsx": 1, // étincelle du tour
   "compute/RunMark.tsx": 1, // anneau d'avancement d'un calcul
   "git/commitGraph.tsx": 1, // graphe des commits
+  "settings/sections/RemoteDevicesGroup.tsx": 1, // code à viser avec l'iPhone
   "shadcn/checkbox.tsx": 1, // marque de la case
   "sidebar/ChatSeal.tsx": 1, // sceau de conversation
   "sidebar/ConversationFamilyMarker.tsx": 1, // marqueur de famille

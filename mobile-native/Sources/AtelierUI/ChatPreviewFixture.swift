@@ -31,6 +31,7 @@ import Foundation
     """#
     static func install(in workspace: WorkspaceModel) {
         #if targetEnvironment(simulator)
+        ExampleWorkspace.install(in: workspace)
         guard ProcessInfo.processInfo.arguments.contains("--chat-render-fixture") else { return }
         if ProcessInfo.processInfo.arguments.contains("--pdf-reading-fixture"),
            let data = try? Data(contentsOf: URL(fileURLWithPath: "/private/tmp/atelier-reading-qa.pdf")) {
