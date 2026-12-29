@@ -8,7 +8,7 @@ const source = await readFile(new URL("../../assets/docx_references.js", import.
 const module = {exports: {} as DocxReferencesApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {}, Array, encodeURIComponent}, {filename: "docx_references.js"});
 const {textOf, readable, signed, doiUrl, act, cardHtml} = module.exports;
-const plain = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
+const plain = <T,>(x: T): T => structuredClone(x);
 const page = {esc: (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;"), icon: (n: string) => `[${n}]`};
 const item = {ref: "SOLB2022", title: "Snow & ice", authors: ["Solberg"], source: "Annales inventées", year: "2022", pdf: true};
 const reference = (more: Partial<DocxReference> = {}): DocxReference => ({start: 0, end: 4, claim: "", item, ...more});
