@@ -11,7 +11,7 @@ use crate::math::{self, View};
 use crate::story::{parse_ref, ranked};
 use crate::walk::{Piece, RevKind, content_after_ppr};
 use crate::xml::{self, W, W14, inner_range, is_w, open_tag, w_attr, w_child};
-use crate::{Docx, DocxError, Result, Signature, err};
+use crate::{Docx, DocxError, Result, Signature, err, hidden};
 use roxmltree::Node;
 use std::ops::Range;
 
@@ -69,6 +69,12 @@ pub(crate) struct Wrap {
 }
 
 impl CutPoint {
+    /// Le passage `at` de `p` est-il dans ces enveloppes, et dans nulle autre ?
+    fn holds(&self, p: Node, at: &Range<usize>) -> bool {
+        let first = p.descendants().find(|n| n.is_element() && n.range().start == at.start);
+        first.is_some_and(|n| n.ancestors().skip(1).take_while(|a| *a != p).count() == self.wraps.len())
+    }
+
     /// Ferme les enveloppes `which`.
     pub(crate) fn shut(&self, which: impl Fn(&Wrap) -> bool) -> String {
         self.wraps.iter().rev().filter(|w| which(w)).map(|w| format!("</w:{}>", w.name)).collect()
@@ -194,6 +200,10 @@ pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &S
     };
     let first_content = if content.start < pos { &src[content.start..pos] } else { "" };
     let second_content = if resume < content.end { &src[resume..content.end] } else { "" };
+    // L'entrée cachée d'une légende reste avec son numéro.
+    let entry = hidden::kept_by(&src, p, &t, at).filter(|r| resume <= r.start && cut_at.holds(p, r));
+    let kept = entry.clone().map_or("", |r| &src[r]);
+    let second_content = entry.map_or(second_content.to_string(), |r| [&src[resume..r.start], &src[r.end..content.end]].concat());
 
     let ids = crate::edit::next_ids(docx, 1 + cut_at.wraps.len() as u32)?;
     let id = ids[0];
@@ -215,7 +225,7 @@ pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &S
         }
         first_open.replace_range(local, &pid);
     }
-    let first = format!("{first_open}{}{first_content}{first_tail}{wrap_close}</w:p>", ppr_for_first_half(&src, ppr, mark.as_deref()));
+    let first = format!("{first_open}{}{first_content}{first_tail}{kept}{wrap_close}</w:p>", ppr_for_first_half(&src, ppr, mark.as_deref()));
     // Seconde moitié : garde l'identité du paragraphe et sa marque. Entrée
     // en fin de titre : la suite prend le style suivant (Normal).
     let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);

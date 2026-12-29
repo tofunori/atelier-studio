@@ -2,13 +2,16 @@
 //! « 2 ». Un signet tient le numéro dans la légende, un champ `REF` le répète dans
 //! le texte : il reste au bon numéro ([`crate::recount`]).
 //!
+//! Il dit aussi où elle est : « page 3 » (`PAGEREF`, que la page tient à jour :
+//! [`crate::toc::turn_pages`]), « ci-dessus » ou « ci-dessous » (`REF … \p`).
+//!
 //! C'est le « Renvoi » de Word, à deux choses près : le champ garde l'allure du
 //! texte où il est (`\* MERGEFORMAT`), là où Word y met celle de la légende ; et le
 //! numéro se cite aussi tout seul.
 
 use crate::caption::{Cite, Kind, Legend, Words, word_at};
 use crate::edit::{self, Target, cut, next_ids, run_starts, run_xml, target};
-use crate::field::{Bookmark, bookmarks, fresh_names};
+use crate::field::{Bookmark, Code, bookmarks, fresh_names};
 use crate::numbered::within;
 use crate::ops::{Until, cleared};
 use crate::story::{Scope, local_index};
@@ -32,13 +35,26 @@ pub enum Form {
     Short,
     /// « 2 ».
     Number,
+    /// « page 3 ».
+    Page,
+    /// « ci-dessus », ou « ci-dessous ».
+    Above,
+}
+
+/// Ce qui s'écrit : le champ `code`, qui montre `shown`, et ce qui l'entoure.
+struct Said {
+    before: String,
+    shown: String,
+    after: String,
+    code: String,
 }
 
 /// Pose un renvoi à la légende du paragraphe `to` à la position `at` de
-/// `paragraph` ; `over` : à la place du texte qui va de `at` jusque-là. Rend où il
-/// finit, et les suivis posés.
+/// `paragraph` ; `over` : à la place du texte qui va de `at` jusque-là ; `page` :
+/// celle de la légende, que seule la page connaît. Rend où il finit, et les suivis
+/// posés.
 #[allow(clippy::too_many_arguments)]
-pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>, to: &str, form: Form, tracked: bool, sig: &Signature) -> Result<Value> {
+pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>, to: &str, form: Form, page: Option<&str>, tracked: bool, sig: &Signature) -> Result<Value> {
     // Un refus ne laisse rien derrière lui.
     let mut trial = docx.clone();
     // Le numéro cité doit suivre, même s'il était tapé.
@@ -46,11 +62,23 @@ pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>,
     let cited = Cited::find(&mut trial, to, form)?;
     let name = anchor(&mut trial, to, &cited)?;
     let seat = cleared(&mut trial, paragraph, at, over, tracked, sig)?;
-    let written = cited.said();
+    let told = match form {
+        Form::Page => {
+            let Some(page) = page.filter(|p| is_page(p)) else { return err("la page de cette légende n'est pas connue") };
+            Said { before: "page\u{a0}".into(), shown: page.to_string(), after: String::new(), code: format!(r"PAGEREF {name} \h \* MERGEFORMAT") }
+        }
+        Form::Above => {
+            let words = trial.model()?.words;
+            let shown = if above(&mut trial, &name, &seat.paragraph, seat.at > cited.at.start)? { words.above } else { words.below };
+            Said { before: String::new(), shown: shown.to_string(), after: String::new(), code: format!(r"REF {name} \p \h \* MERGEFORMAT") }
+        }
+        _ => Said { before: cited.before.clone(), shown: cited.text.clone(), after: cited.after.clone(), code: citing(&name) },
+    };
+    let written = format!("{}{}{}", told.before, told.shown, told.after);
     // Écrit comme une frappe, il a l'allure de ses voisins ; le champ s'y range.
     let mut changes = edit::insert(&mut trial, &seat.paragraph, seat.at, &written, tracked, sig)?.changes;
-    let from = seat.at + cited.before.chars().count();
-    let cover = Cover { at: from..from + cited.text.chars().count(), code: citing(&name), mark: None };
+    let from = seat.at + told.before.chars().count();
+    let cover = Cover { at: from..from + told.shown.chars().count(), code: told.code, mark: None };
     let (story, src) = trial.story_src(&seat.paragraph)?;
     let doc = xml::parse(&src)?;
     let t = target(&src, &doc, &seat.paragraph)?;
@@ -72,6 +100,28 @@ pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>,
 /// Le code d'un renvoi au signet `name`.
 pub(crate) fn citing(name: &str) -> String {
     format!(r"REF {name} \h \* MERGEFORMAT")
+}
+
+/// Un numéro de page se lit-il dans `p` ? « 12 », « iv », « A3 ».
+pub(crate) fn is_page(p: &str) -> bool {
+    (1..=12).contains(&p.len()) && p.chars().all(char::is_alphanumeric)
+}
+
+/// Le champ `code` montre-t-il la page d'une légende, et la page le tient-elle à
+/// jour ? Ceux que Word a posés l'attendent, lui.
+pub(crate) fn turns(code: &Code) -> bool {
+    let ours = code.arg(0).is_some_and(|mark| mark.to_lowercase().starts_with("_ref"));
+    code.name() == "PAGEREF" && ours && code.values(r"\*").any(|v| v.eq_ignore_ascii_case("MERGEFORMAT"))
+}
+
+/// Le signet `name` est-il plus haut que le paragraphe `id` ? `same` : s'il est
+/// dedans.
+fn above(docx: &mut Docx, name: &str, id: &str, same: bool) -> Result<bool> {
+    let Some(k) = rank(docx, id)? else { return err("« ci-dessus » ne se dit que dans le corps du texte") };
+    let doc = xml::parse(docx.document_xml())?;
+    let here = paragraphs_in(&doc, &Scope::Body)[k].node;
+    let mark = bookmarks(doc.root()).into_iter().find(|b| b.name == name).map_or(0, |b| b.start.range().start);
+    Ok(if here.range().contains(&mark) { same } else { mark < here.range().start })
 }
 
 /// Ce qu'un renvoi prend à une légende.
@@ -105,7 +155,8 @@ impl Cited {
         let word = match form {
             Form::Number => None,
             Form::Short => short(l).or_else(|| bare.then(|| words.equation.chars().take(2).chain(['.']).collect())),
-            Form::Full => bare.then(|| words.equation.to_string()),
+            // « page 3 » et « ci-dessus » se tiennent à ce que cite « Figure 2 ».
+            Form::Full | Form::Page | Form::Above => bare.then(|| words.equation.to_string()),
         };
         // Le mot de la légende, quand c'est lui qu'on répète.
         let whole = word.is_none() && form != Form::Number;

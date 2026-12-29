@@ -51,6 +51,16 @@ test("seules les pages qui ont changé se disent, dans nos tables et celle qu'on
   assert.deepEqual(plain(stale(m, new Map(), page, 1)), {}, "un titre disparu garde la sienne");
 });
 
+test("un renvoi à la page se tourne aussi, s'il est à nous", () => {
+  const cite = (text: string, more: object = {}) => ({id: "", text, segments: [{text, kind: "field", label: "ref", refers: "_Ref1", turns: true, ...more}]});
+  const at = new Map([["_ref1", 3]]), page = () => "4", said = (...paragraphs: Parameters<typeof stale>[0]["paragraphs"]) => plain(stale({paragraphs}, at, page));
+  assert.deepEqual(said(cite("3")), {_Ref1: "4"}, "même sans table");
+  assert.deepEqual(said(cite("4")), {});
+  assert.deepEqual(said(cite("3", {turns: undefined})), {}, "celui de Word attend F9");
+  assert.deepEqual(said(cite("3", {rev: "del"})), {}, "barré");
+  assert.deepEqual(said(cite("3", {refers: "_Ref9"})), {}, "sa légende n'est plus là");
+});
+
 test("les rangs suivent les lignes ajoutées et retirées plus haut", () => {
   assert.equal(shifted(7), 7);
   assert.equal(shifted(7, [{from: 3, by: 1}]), 8);

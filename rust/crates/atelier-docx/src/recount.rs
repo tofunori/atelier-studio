@@ -12,6 +12,7 @@
 //! compte pas, un champ verrouillé compte sans changer, une zone de texte compte
 //! là où elle est ancrée.
 
+use crate::caption::Words;
 use crate::field::{Bookmark, Code, Field, bookmarks, fields, show};
 use crate::lists::{Numbers, numeral};
 use crate::model::Sheet;
@@ -69,10 +70,27 @@ fn sequence(src: &str) -> Option<u64> {
         for tag in ["<w:pStyle ", "<w:outlineLvl ", "<w:numId ", "<w:ilvl "] {
             seen.extend(src.match_indices(tag).map(|(at, _)| (at, &src[at..src[at..].find('>').map_or(src.len(), |n| at + n)])));
         }
-        seen.sort_unstable_by_key(|(at, _)| *at);
     }
+    // « ci-dessus » suit ce qu'il cite, qui change de place sans changer de numéro.
+    let sides = sides(src);
+    if !sides.is_empty() {
+        let marks = src.match_indices("<w:bookmarkStart ").map(|(at, _)| (at, &src[at..src[at..].find('>').map_or(src.len(), |n| at + n)]));
+        let named = |tag: &str| tag.split("w:name=\"").nth(1).and_then(|t| t.split('"').next()).is_some_and(|name| sides.iter().any(|(_, code)| code.split_whitespace().nth(1).is_some_and(|w| w.eq_ignore_ascii_case(name))));
+        seen.extend(marks.filter(|(_, tag)| named(tag)));
+        seen.extend(sides);
+    }
+    seen.sort_unstable_by_key(|(at, _)| *at);
     seen.iter().for_each(|(_, text)| text.hash(&mut hash));
     Some(hash.finish())
+}
+
+/// Les renvois qui disent où est ce qu'ils citent (`REF _Ref1 \p`), et leur place.
+fn sides(src: &str) -> Vec<(usize, &str)> {
+    if !src.contains(r"\p") {
+        return Vec::new();
+    }
+    let code = |at: usize| &src[at..src[at..].find(['<', '"']).map_or(src.len(), |n| at + n)];
+    src.match_indices("REF ").map(|(at, _)| (at, code(at))).filter(|(_, code)| code.split_whitespace().any(|w| w == r"\p")).collect()
 }
 
 /// Recompte les numéros du corps, puis les renvois qui les citent. Dit si l'un
@@ -102,13 +120,14 @@ pub(crate) fn settle_and_check_offsets(docx: &mut Docx) -> Result<(bool, bool)> 
         docx.set_part(DOCUMENT, xml::splice(&src, edits)?);
     }
     echo(docx, &mut same_offsets)?;
+    turn(docx, &mut same_offsets)?;
     Ok((docx.edits() != start, same_offsets))
 }
 
 /// Où sont, sous `n`, les numéros qui suivent : une légende et sa copie barrée,
 /// d'où elle vient, peuvent ne différer que par eux.
 pub(crate) fn told(n: Node) -> Vec<Range<usize>> {
-    let ours = |f: &Field| ["SEQ", "STYLEREF", "REF"].contains(&Code::read(&f.code).name());
+    let ours = |f: &Field| ["SEQ", "STYLEREF", "REF", "PAGEREF"].contains(&Code::read(&f.code).name());
     fields(n).into_iter().filter(ours).filter_map(|f| f.shown).collect()
 }
 
@@ -249,6 +268,40 @@ fn echo(docx: &mut Docx, same_offsets: &mut bool) -> Result<()> {
         if !edits.is_empty() {
             docx.set_part(&part, xml::splice(&src, edits)?);
         }
+    }
+    Ok(())
+}
+
+/// Un renvoi qui dit seulement où est ce qu'il cite, « ci-dessus » ou « ci-dessous »,
+/// le dit de là où ils sont maintenant tous les deux. Un autre mot reste.
+fn turn(docx: &mut Docx, same_offsets: &mut bool) -> Result<()> {
+    if sides(docx.document_xml()).is_empty() {
+        return Ok(());
+    }
+    let src = docx.document_xml().to_string();
+    let doc = xml::parse(&src)?;
+    // Une légende barrée laisse au renvoi ce qu'il disait.
+    let marks: HashMap<String, usize> = bookmarks(doc.root()).iter().filter(|b| !b.text().is_empty()).map(|b| (b.name.to_lowercase(), b.start.range().start)).collect();
+    let mut edits = Vec::new();
+    for f in fields(doc.root()).iter().filter(|f| !f.locked && !gone(f)) {
+        let code = Code::read(&f.code);
+        if code.name() != "REF" || !code.has(r"\p") || [r"\r", r"\n", r"\w"].iter().any(|s| code.has(s)) {
+            continue;
+        }
+        let Some(at) = code.arg(0).and_then(|n| marks.get(&n.to_lowercase())) else { continue };
+        let said = f.text.to_lowercase();
+        let Some(words) = [true, false].map(Words::of).into_iter().find(|w| [w.above, w.below].contains(&said.as_str())) else { continue };
+        let now = if *at < f.at.start { words.above } else { words.below };
+        if now != said {
+            let mut rest = now.chars();
+            let first = rest.next().filter(|_| f.text.starts_with(char::is_uppercase)).map(|c| c.to_uppercase().chain(rest).collect::<String>());
+            let text = first.unwrap_or_else(|| now.to_string());
+            *same_offsets &= text.chars().count() == f.text.chars().count();
+            edits.extend(show(&src, f, &text));
+        }
+    }
+    if !edits.is_empty() {
+        docx.set_part(DOCUMENT, xml::splice(&src, edits)?);
     }
     Ok(())
 }

@@ -80,7 +80,7 @@ fn le_mot_d_une_legende_qu_on_vient_d_ecrire_change_sans_trace() {
     // Un renvoi posé avant tient encore.
     play(&mut d, json!({"op": "insert_ref", "paragraph": "p0", "at": 0, "to": "p2"}), true, "Thierry");
     let r = play(&mut d, word("p2", "Carte"), true, "Thierry");
-    assert_eq!((said(&mut d)[..2].to_vec(), &r["changes"]), (vec!["Carte 1Avant.".to_string(), "Carte 1. La zone.".to_string()], &json!([])));
+    assert_eq!((said(&mut d)[..2].to_vec(), &r["changes"]), (vec!["Carte 1Avant.".to_string(), "Carte 1\u{a0}: La zone.".to_string()], &json!([])));
     assert_eq!(changes(&mut d).len(), before + 1, "le renvoi seulement");
     play(&mut d, json!({"op": "reject_all"}), true, "Thierry");
     assert_eq!(texts(&mut d), ["Avant.", "▣", "Fin."]);
@@ -129,7 +129,7 @@ fn au_dessus_de_son_image_et_retour() {
     // Le signet a suivi : une figure devant, et le renvoi se décale.
     play(&mut d, json!({"op": "insert_images", "paragraph": "p0", "at": 14, "place": "own", "images": [{"data": data(80, 60)}]}), false, "Thierry");
     play(&mut d, json!({"op": "insert_caption", "paragraph": "p1", "index": 0}), false, "Thierry");
-    assert_eq!(said(&mut d)[..3], ["Voir Figure 2.", "Figure 1. ", "Figure 2. Un."]);
+    assert_eq!(said(&mut d)[..3], ["Voir Figure 2.", "Figure 1\u{a0}: ", "Figure 2. Un."]);
     // Et au-dessous de nouveau, comme avant.
     let mut back = start.clone();
     play(&mut back, side("p2", "above"), false, "Thierry");
@@ -165,7 +165,7 @@ fn une_legende_neuve_passe_sans_trace() {
     let before = changes(&mut d).len();
     let r = play(&mut d, side("p2", "above"), true, "Thierry");
     assert_eq!((r, changes(&mut d).len()), (json!({"paragraph": "p1", "changes": []}), before));
-    assert_eq!(texts(&mut d), ["Avant.", "Figure 1. La zone.", "▣", "Fin."]);
+    assert_eq!(texts(&mut d), ["Avant.", "Figure 1\u{a0}: La zone.", "▣", "Fin."]);
     play(&mut d, json!({"op": "reject_all"}), true, "Thierry");
     assert_eq!(texts(&mut d), ["Avant.", "▣", "Fin."]);
 }

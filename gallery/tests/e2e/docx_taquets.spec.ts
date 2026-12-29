@@ -65,3 +65,32 @@ test('docx: taper avant une tabulation laisse la suite à son taquet', async ({p
   near((await pieces(page, 0)).at(-1)!.from, 300, 'passé au second');
   await asNew(page, desk);
 });
+
+test('docx: une légende justifiée s\'aligne sous son texte, et se coupe là où Word la coupe', async ({page, desk}) => {
+  const look = (jc: string) => `<w:tabs><w:tab w:val="left" w:pos="1418"/></w:tabs><w:ind w:left="1418" w:hanging="1418"/><w:jc w:val="${jc}"/>`;
+  // Les étiquettes laissent plus ou moins de place à leur tabulation, et chaque texte se coupe ailleurs.
+  const all = Array.from({length: 18}, (_, k) => run(['Figure\u00a02.1', 'Figure 2. 12', 'Fig.'][k % 3]) + tab + run(words(3).split(' ').slice(k).join(' ')));
+  // Chacune deux fois : justifiée, d'elle-même ou par son style, puis à gauche, où aucune espace ne s'étire.
+  await desk.open([...all.flatMap((body, k) => [para(body, k % 2 ? look('both') : '<w:pStyle w:val="Caption"/>'), para(body, look('left'))]), para(run('Fin.'))],
+    [], 15, true, `<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/><w:basedOn w:val="Normal"/><w:pPr>${look('both')}</w:pPr></w:style>`);
+  /** Où commencent les lignes d'un paragraphe, après sa tabulation, et leur premier mot. */
+  const starts = (idx: number) => page.evaluate((i) => {
+    const p = document.querySelector<HTMLElement>(`#paper .d-p[data-idx="${i}"]`)!, walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), range = document.createRange(), out: {x: number; top: number; word: string}[] = [];
+    let after = false;
+    for (let t = walk.nextNode() as Text | null; t; t = walk.nextNode() as Text | null) for (const w of t.data.matchAll(/\t|[^\s]+/g)) {
+      if (w[0] === '\t') { after = true; continue; }
+      range.setStart(t, w.index);
+      range.setEnd(t, w.index + 1);
+      // En tête de ligne, WebKit rend d'abord un rectangle vide au bout de la ligne d'avant.
+      const r = Array.from(range.getClientRects()).at(-1);
+      if (r && after && !(Math.abs(r.top - (out.at(-1)?.top ?? -99)) < 3)) out.push({x: r.left, top: r.top, word: w[0]});
+    }
+    return out;
+  }, idx);
+  for (const k of all.keys()) {
+    const [both, left] = [await starts(2 * k), await starts(2 * k + 1)];
+    expect(both.length, `légende ${k}`).toBeGreaterThan(1);
+    expect(both.map((l) => l.word), `légende ${k}`).toEqual(left.map((l) => l.word));
+    for (const {x} of both) expect(Math.abs(x - both[0].x), `légende ${k} : ${both.map((l) => l.x.toFixed(1))}`).toBeLessThan(0.6);
+  }
+});

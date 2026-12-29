@@ -237,7 +237,7 @@ fn un_geste_qui_ne_change_aucun_numero_laisse_tout_tel_quel() {
     assert_eq!((shown(&mut d).0, r), (["Voir la figure 1.", "", "Au milieu.", "Figure 1. Deux.", "Une ligne de trop."].map(String::from).to_vec(), json!({"captions": 2, "mentions": 1})));
     // Mais une légende neuve entre les deux, oui.
     let (mut d, r) = after(&with_body(&[&body[..4], &[figure()], &body[4..]].concat()), json!({"op": "insert_caption", "paragraph": "p4"}));
-    assert_eq!(shown(&mut d).0[1..5], ["Figure 1. Un.", "Au milieu.", "Figure 2. ", "Figure 3. Deux."]);
+    assert_eq!(shown(&mut d).0[1..5], ["Figure 1. Un.", "Au milieu.", "Figure 2\u{a0}: ", "Figure 3. Deux."]);
     assert_eq!(r, json!({"captions": 2, "mentions": 1}));
 }
 
@@ -383,7 +383,7 @@ fn une_legende_en_suivi_ou_dans_un_tableau() {
     ];
     let (mut d, r) = after(&with_body(&body), json!({"op": "insert_caption", "paragraph": "p1"}));
     let (said, _) = shown(&mut d);
-    assert_eq!(said, ["Voir la figure 2 et la figure 3.", "Figure 1. ", "", "Figure 2. Ajoutée.", "Figure 3. Corrigée."]);
+    assert_eq!(said, ["Voir la figure 2 et la figure 3.", "Figure 1\u{a0}: ", "", "Figure 2. Ajoutée.", "Figure 3. Corrigée."]);
     assert_eq!(r, json!({"captions": 2, "mentions": 2}));
     // Deux figures rangées dans un tableau, qui s'en vont avec lui.
     let cell = |k: u32| format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>{}{}</w:tc>", figure(), typed(&format!("Figure {k}. Case {k}.")));

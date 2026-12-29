@@ -173,6 +173,8 @@
     tables?: Table[]; table_styles?: { id: string; name: string }[];
     /** Les mots de ses légendes. */
     words?: import("./docx_captions").DocxWords;
+    /** Leur allure commune ; absente, il n'en a pas. */
+    captions?: import("./docx_captions").DocxLooks;
     /** Ses tables des matières, et listes des figures et des tableaux. */
     tocs?: import("./docx_toc").DocxToc[];
     /** Ce que serait un tableau neuf : largeur et retrait en points, allure de ses cellules et d'une ligne vide à côté. */
@@ -502,11 +504,20 @@
     if (data?.result) tellNumbered(data.result);
     return data;
   }
-  /** Des numéros tapés à la main qu'un geste a rendus automatiques : dit une fois, après ce que le geste dit lui-même. */
+  /** Des numéros tapés à la main qu'un geste a rendus automatiques : dit une fois, après ce que le geste dit lui-même.
+   *  Puis des légendes qui n'ont pas l'allure de celle qu'on vient de poser. */
   function tellNumbered(result: any) {
     const sum = { captions: 0, mentions: 0 };
-    for (const { numbered: n } of result.results || [result]) if (n) { sum.captions += n.captions; sum.mentions += n.mentions; }
-    if (sum.captions + sum.mentions) setTimeout(() => toast(AtelierDocxCaptions.told(sum), false, 6000, { label: "Annuler", kbd: keys("⌘Z"), run: () => void undo(false) }));
+    let others = 0;
+    for (const { numbered: n, others: apart } of result.results || [result]) {
+      if (n) { sum.captions += n.captions; sum.mentions += n.mentions; }
+      others = apart || others;
+    }
+    const news = sum.captions + sum.mentions > 0;
+    if (news) setTimeout(() => toast(AtelierDocxCaptions.told(sum), false, 6000, { label: "Annuler", kbd: keys("⌘Z"), run: () => void undo(false) }));
+    // Annulée entre-temps, la légende n'a plus rien à dire des autres.
+    const count = serverModel?.captions?.count || 0;
+    if (others) setTimeout(() => (model?.captions?.count || 0) >= count && toast(others > 1 ? `${others} légendes ont une autre allure.` : "Une légende a une autre allure.", false, 8000, { label: "Tout uniformiser", plain: true, run: sameCaptions }), news ? 6200 : 0);
   }
   const enc = encodeURIComponent;
 
@@ -2845,7 +2856,7 @@
    *  négatif s'y arrête à la marge. */
   function tabRule({ look = {}, align }: Para): import("./docx_tabs").DocxTabRule {
     const { compat } = model!;
-    return { left: Math.max(0, look.left || 0), right: Math.max(0, look.right || 0), first: look.first || 0, tabs: look.tabs || [], every: compat?.tab ?? 36, align, old: (compat?.mode ?? 15) < 15 };
+    return { left: Math.max(0, look.left || 0), right: Math.max(0, look.right || 0), first: look.first || 0, tabs: look.tabs || [], every: compat?.tab ?? 36, align: align || look.align, old: (compat?.mode ?? 15) < 15 };
   }
   const tabHost = (): import("./docx_tabs").DocxTabHost => ({ pt: ptPx, sheet: paper.getBoundingClientRect().left, key: `${ptPx}|${view}`, lines: (el) => AtelierDocxCaret.lines(el, true) });
   /** Pose les tabulations sous ces boîtes. Vrai si l'une d'elles a bougé. Un paragraphe
@@ -4642,13 +4653,14 @@
   }
   const toastEl = $("toast");
   let toastTimer = 0;
-  /** Un toast peut porter une action (« Annuler ») : il capte alors le clic. */
-  function toast(text: string, err = false, ms?: number, action?: { label: string; kbd?: string; run: () => void }) {
+  /** Un toast peut porter une action (« Annuler ») : il capte alors le clic. `plain` : un bouton, pour ce qu'on propose. */
+  function toast(text: string, err = false, ms?: number, action?: { label: string; kbd?: string; plain?: boolean; run: () => void }) {
     toastEl.textContent = text;
     toastEl.classList.toggle("act", !!action);
+    toastEl.classList.toggle("ask", !!action?.plain);
     if (action) {
       const b = document.createElement("button");
-      b.className = "ub";
+      b.className = action.plain ? "btn" : "ub";
       b.innerHTML = `${esc(action.label)}${action.kbd ? `<kbd>${esc(action.kbd)}</kbd>` : ""}`;
       b.addEventListener("click", () => { toastEl.classList.remove("show"); clearTimeout(toastTimer); action.run(); });
       toastEl.append(" ", b);
@@ -4833,7 +4845,7 @@
       return out.every(Boolean) ? { ...op, paragraphs: out } : null;
     }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
-    if (op.op === "style_set") return op; // un style, où que soient ses paragraphes
+    if (op.op === "style_set" || op.op === "caption_style") return op; // un style, où que soient ses paragraphes
     if (op.op === "insert_ref") {
       // La légende citée se retrouve à part : elle est ailleurs dans le document.
       const { to, ...rest } = op, home = foundAgain(base, fresh, idxOfRef(base, String(to)));
@@ -7385,11 +7397,31 @@
   const field = (key: FormKey, name: string) => `<input data-f="${key}" aria-label="${name}" autocomplete="off" spellcheck="false" placeholder="–">`;
   const two = (group: string, a: [FormKey, string], b: [FormKey, string], cls = "") => `<span class="${cls}">${group}</span><div class="p-two ${cls}">${[a, b].map(([key, name]) => `<label>${name}</label>${field(key, `${name} (${group.toLowerCase()})`)}`).join("")}</div>`;
   /** Un choix, côte à côte : chaque case dit son nom, ou le montre d'un dessin. */
-  const seg = (key: FormKey, group: string, choices: [v: string, name: string, icon?: string][], cls = "") => `<div class="p-seg${cls}" role="radiogroup" aria-label="${group}" data-f="${key}">${
+  const seg = (key: string, group: string, choices: [v: string, name: string, icon?: string][], cls = "") => `<div class="p-seg${cls}" role="radiogroup" aria-label="${group}" data-f="${key}">${
     choices.map(([v, name, icon]) => `<button role="radio" data-v="${v}"${icon ? ` aria-label="${name}" data-tooltip="${name}"` : ""}>${icon || name}</button>`).join("")}</div>`;
   const pick = (key: FormKey, group: string, value: [FormKey, string], choices: [string, string][]) => `<span>${group}</span><div class="p-pick">${seg(key, group, choices)}${field(...value)}</div>`;
   const box = (key: FormKey, name: string, cls = "") => `<label class="p-chk ${cls}"><input type="checkbox" data-f="${key}">${name}</label>`;
   const LEADING: Parameters<typeof pick> = ["rule", "Interligne", ["gap", "Valeur de l'interligne"], [["line", "Multiple"], ["line_exact", "Exact"], ["line_min", "Au moins"]]];
+  /** Montre la case `v` d'un choix, et y mène le clavier. */
+  function showSeg(g: HTMLElement, v: unknown) {
+    const l = Array.from(g.children) as HTMLButtonElement[], cur = l.find((b) => b.dataset.v === v);
+    for (const b of l) { b.setAttribute("aria-checked", String(b === cur)); b.tabIndex = b === (cur || l[0]) ? 0 : -1; }
+  }
+  /** Anime un choix : un clic (`hand`), ou les flèches. */
+  function wireSeg(g: HTMLElement, choose: (v: string, hand: boolean) => void) {
+    g.addEventListener("click", (e) => {
+      const b = (e.target as Element).closest<HTMLButtonElement>("button");
+      if (b) choose(b.dataset.v!, true);
+    });
+    g.addEventListener("keydown", (e) => {
+      const way = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+      if (!way) return;
+      e.preventDefault();
+      const l = Array.from(g.querySelectorAll<HTMLButtonElement>("button:enabled")), b = l[(l.indexOf(e.target as HTMLButtonElement) + way + l.length) % l.length];
+      choose(b.dataset.v!, false);
+      b.focus();
+    });
+  }
   /** Anime les champs, les choix et les cases de la petite fenêtre. `now` : ce
    *  qu'elle montre ; une clé absente, ce qui diffère d'un paragraphe à
    *  l'autre. `set` reçoit ce qu'on règle, et le met dans `now`. `size` : la
@@ -7401,10 +7433,7 @@
     /** Écrit ce que la fenêtre sait, sauf le champ où l'on tape. */
     const paint = (but?: HTMLInputElement) => {
       for (const i of fields) if (i !== but) { i.value = shown(keyOf(i)); i.removeAttribute("aria-invalid"); }
-      for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) {
-        const v = now[keyOf(g)], l = Array.from(g.children) as HTMLButtonElement[], cur = l.find((b) => b.dataset.v === v);
-        for (const b of l) { b.setAttribute("aria-checked", String(b === cur)); b.tabIndex = b === (cur || l[0]) ? 0 : -1; }
-      }
+      for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) showSeg(g, now[keyOf(g)]);
     };
     for (const i of pop.querySelectorAll<HTMLInputElement>("[type=checkbox]")) {
       const key = keyOf(i);
@@ -7436,20 +7465,10 @@
     };
     for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) {
       const value = g.nextElementSibling;
-      g.addEventListener("click", (e) => {
-        const b = (e.target as Element).closest<HTMLButtonElement>("button");
-        if (!b) return;
-        choose(keyOf(g), b.dataset.v!);
+      wireSeg(g, (v, hand) => {
+        choose(keyOf(g), v);
         // Le type choisi à la souris, on tape sa valeur.
-        if (b.dataset.v !== "none" && value instanceof HTMLInputElement) { value.focus(); value.select(); }
-      });
-      g.addEventListener("keydown", (e) => {
-        const way = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
-        if (!way) return;
-        e.preventDefault();
-        const l = Array.from(g.children) as HTMLButtonElement[], b = l[(l.indexOf(e.target as HTMLButtonElement) + way + l.length) % l.length];
-        choose(keyOf(g), b.dataset.v!);
-        b.focus();
+        if (hand && v !== "none" && value instanceof HTMLInputElement) { value.focus(); value.select(); }
       });
     }
     for (const i of fields) {
@@ -7556,8 +7575,9 @@
     const n = model!.paragraphs.filter((p) => (p.style || "Normal") === id).length, what = heading ? "titre" : "paragraphe";
     return n ? `${n.toLocaleString("fr-CA")} ${what}${n > 1 ? "s" : ""}` : "";
   }
-  function askStyle(id: string) {
-    if (waits(() => askStyle(id))) return;
+  /** `first` : une retouche qu'on règle encore, et qui part avec celle-ci. */
+  function askStyle(id: string, first?: Op) {
+    if (waits(() => askStyle(id, first))) return;
     if (!model || locked()) return;
     const at = readSel(), s = styleOf({ style: id } as Para), look = s.look || currentPara()?.look || {}, name = esc(styleLabel(s.name)), many = stylePlaces(s);
     const was: StyleForm = { ...formOf({ look } as Para), align: look.align || "left", font: look.font, size: look.size, b: !!look.b, i: !!look.i, u: !!s.u, color: look.color || "auto" };
@@ -7570,19 +7590,24 @@
       two("Espacement", ["before", "Avant"], ["after", "Après"], "p-new")}${pick(...LEADING)}${box("keep_next", "Garder avec le paragraphe suivant", "p-new")}</div>${foot2("Enregistrer")}</div>`;
     closeMenu();
     hideSelbar();
+    // La page garde ce qu'elle montre déjà de la première.
+    const held = first ? trial : null;
+    if (held) trial = null;
     // À droite de la vue, à la hauteur du curseur : ce qui change se voit à côté.
     const view = scroller.getBoundingClientRect(), from = at && passBox(at), top = Math.max(view.top, Math.min(from?.height ? from.top - 32 : view.top, view.bottom - 320));
     showPopAt(() => new DOMRect(scroller.getBoundingClientRect().right - 408, top, 0, 0), html, 392);
     pop.setAttribute("aria-label", `Modifier « ${styleLabel(s.name)} »`);
 
-    const mine: Trial = { base: model, op: null, busy: false, again: false, done: false };
+    const mine: Trial = { base: held?.base || model, op: first || null, busy: false, again: false, done: false };
     trial = mine;
+    if (first && !held) void showTrial();
     /** Ce qui n'est plus comme dans le style, et rien d'autre. */
     const change = (): Op | null => {
       const pick = (keys: (keyof StyleForm)[]) => Object.fromEntries(keys.filter((k) => now[k] !== was[k]).map((k) => [k, now[k]]));
       const para: Props = pick(["align", "before", "after", "keep_next"]), run: Props = pick(["font", "size", "b", "i", "u", "color"]);
       if (now.rule !== was.rule || now.gap !== was.gap) para[now.rule] = now.gap;
-      return Object.keys(para).length || Object.keys(run).length ? { op: "style_set", style: id, para, run } : null;
+      const own: Op | null = Object.keys(para).length || Object.keys(run).length ? { op: "style_set", style: id, para, run } : null;
+      return first && own ? { op: "batch", ops: [first, own] } : own || first || null;
     };
     const set = (more: Partial<StyleForm>) => {
       // Le nuancier du système peut parler encore, la fenêtre fermée.
@@ -7632,6 +7657,93 @@
     });
     const root = pop.querySelector<HTMLElement>(".p-style")!;
     root.focus({ preventScroll: true });
+  }
+  // --------------------------------------------- fenêtre « Style des légendes »
+  // Comme dans wordcraft et dans Word, toutes les légendes ont la même allure. La
+  // page montre chaque réglage ; « Appliquer » les change toutes d'un seul geste.
+  type LookOp = import("./docx_captions").DocxLook;
+  /** Sous la légende `idx`, sinon à droite de la vue. */
+  function askCaptions(idx?: number) {
+    if (waits(() => askCaptions(idx))) return;
+    const all = model?.captions;
+    if (!all || locked()) return;
+    const from = idx === undefined ? null : paraNode(idx)?.getBoundingClientRect(), { sample, JOINTS } = AtelierDocxCaptions, words = model!.words!;
+    const now: LookOp = { look: all.look, chapter: all.chapter || null, after: all.after };
+    /** Ce qui sépare le chapitre, gardé quand on y revient ; ce qui suit le numéro, si on l'a choisi ici. */
+    let joint = all.chapter || ".", chosen = false;
+    const html = `<div class="p-style" tabindex="-1"><div class="p-title"><span>Légendes</span><em>${all.count > 1 ? `S'applique aux ${all.count.toLocaleString("fr-CA")} légendes` : "S'applique à la légende"}</em></div><div class="p-form">
+      <span>Style</span>${seg("look", "Style des légendes", [["word", "Word"], ["template", "Gabarit du document"]])}
+      <span>Numéro</span><div class="p-pick">${seg("chapter", "Numéro", [["", "À la suite"], ["on", "Par chapitre"]])}<button class="p-list" data-m="joint" aria-haspopup="menu"><span></span>${ic("down", 12)}</button></div>
+      <span>Puis</span>${seg("after", "Ce qui suit le numéro", [["colon", "Deux-points", " "], ["dot", "Point", " "], ["tab", "Tabulation", " "]])}</div>
+      <div class="c-foot"><button class="btn q" data-x="font">Police et taille…</button><button class="btn p" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Appliquer</button></div></div>`;
+    closeMenu();
+    const view = scroller.getBoundingClientRect();
+    showPopAt(() => from ? new DOMRect(from.left, from.top, 0, from.height) : new DOMRect(scroller.getBoundingClientRect().right - 408, view.top, 0, 0), html, 392);
+    pop.setAttribute("aria-label", "Style des légendes");
+    const root = pop.querySelector<HTMLElement>(".p-style")!, seat = (key: string) => pop.querySelector<HTMLElement>(`.p-seg[data-f="${key}"]`)!;
+    const list = pop.querySelector<HTMLButtonElement>('[data-m="joint"]')!, op = (): Op => ({ op: "caption_style", ...now });
+
+    const mine: Trial = { base: model!, op: op(), busy: false, again: false, done: false };
+    trial = mine;
+    const face = () => {
+      showSeg(seat("look"), now.look);
+      showSeg(seat("chapter"), now.chapter ? "on" : "");
+      for (const b of Array.from(seat("after").children) as HTMLElement[]) b.textContent = sample({ chapter: now.chapter, after: b.dataset.v as LookOp["after"] }, words);
+      showSeg(seat("after"), now.after);
+      list.disabled = !now.chapter;
+      list.firstElementChild!.textContent = `2${joint}1`;
+      list.setAttribute("aria-label", `Entre le chapitre et le numéro : 2${joint}1`);
+    };
+    const set = (more: Partial<LookOp>) => {
+      if (trial !== mine || mine.done) return;
+      Object.assign(now, more);
+      face();
+      mine.op = op();
+      void showTrial();
+    };
+    /** Un choix que ce document ne permet pas, et pourquoi. */
+    const shut = (key: string, v: string, why: string) => {
+      pop.querySelector<HTMLButtonElement>(`.p-seg[data-f="${key}"] [data-v="${v}"]`)!.disabled = true;
+      seat(key).dataset.tooltip = why;
+    };
+    if (!all.template) shut("look", "template", "Les légendes de ce document ont déjà le style de Word");
+    if (!all.chapters) shut("chapter", "on", "Les titres de ce document n'ont pas de numéro de chapitre");
+    // Chaque style a sa ponctuation d'usage, tant qu'on n'en choisit pas une.
+    wireSeg(seat("look"), (look) => set({ look: look as LookOp["look"], ...(chosen ? {} : { after: look === "template" ? all.template! : "colon" }) }));
+    wireSeg(seat("chapter"), (on) => set({ chapter: on ? joint : null }));
+    wireSeg(seat("after"), (after) => { chosen = true; set({ after: after as LookOp["after"] }); });
+    list.addEventListener("click", () => showMenu(list, JOINTS.map((x) => ({ label: `2${x}1`, on: x === joint, run: () => { joint = x; set({ chapter: x }); } })), false, 84));
+    pop.querySelector('[data-x="font"]')!.addEventListener("click", () => {
+      const at = AtelierDocxCaptions.list(model as Model).find((c) => c.legend.label)?.at;
+      if (at !== undefined) askStyle(styleOf(model!.paragraphs[at]).id, op());
+    });
+    formFoot(() => {
+      if (mine.done) return;
+      mine.done = true;
+      submitFrom(popSel(), () => sendOp(op(), () => {
+        const back = popSel();
+        hidePop(false);
+        return back;
+      }), () => {
+        mine.done = false;
+        trial = mine;
+        root.focus();
+        void showTrial();
+      });
+    });
+    face();
+    root.focus({ preventScroll: true });
+    void showTrial();
+  }
+  /** Toutes les légendes prennent l'allure de celle qu'on vient de poser. */
+  function sameCaptions() {
+    if (waits(sameCaptions)) return;
+    const all = model?.captions, sel = pageSel();
+    if (!all || locked()) return;
+    const op: Op = { op: "caption_style", look: all.look, chapter: all.chapter || null, after: all.after };
+    structural(async () => {
+      if (await sendOp(op, sel ? samePlace(sel) : undefined)) toast(`${all.count.toLocaleString("fr-CA")} légendes ont la même allure.`, false, 6000, { label: "Annuler", kbd: keys("⌘Z"), run: () => void undo(false) });
+    });
   }
   /** Le style du paragraphe prend l'allure du texte où est le curseur ; tout ce qui le porte suit. */
   function adoptLook() {
@@ -8103,6 +8215,7 @@
       { label: "Table des matières", icon: ic("toc", 14), disabled: off || note || cell, run: () => insertToc("contents") },
       { label: "Liste des figures", disabled: off || note || cell, run: () => insertToc("figure") },
       { label: "Liste des tableaux", disabled: off || note || cell, run: () => insertToc("table") },
+      ...(model?.captions ? [{ label: "", sep: true }, { label: "Style des légendes…", disabled: locked(), run: () => askCaptions() }] : []),
     ];
   }
   /** Pose une table au curseur, ou met à jour celle que le document a déjà. */
@@ -11162,6 +11275,7 @@
     ref: (idx) => ref(idx),
     send: (op) => sendOp(op as Op),
     copy: copyRef,
+    look: (idx) => askCaptions(idx),
     icon: (name, size) => ic(name, size),
     follow: FOLLOW,
   });
@@ -11210,11 +11324,11 @@
   }
   /** Le geste qui pose, à la place de `sel`, un renvoi à la légende du
    *  paragraphe `to` ; `spaced`, avec l'espace qu'on taperait devant. */
-  function refOp(sel: Sel, to: number, form: DocxForm, spaced: boolean): Op {
+  function refOp(sel: Sel, to: number, form: DocxForm, spaced: boolean, page = ""): Op {
     const { a, b } = wholeSel(sel), before = Array.from(virtualText(a.idx))[a.off - 1];
     const gap = spaced && before && !/[\s([«“' ]/.test(before) ? 1 : 0, paragraph = ref(a.idx);
     const over = collapsed(sel) ? {} : { over: { to: ref(b.idx), end: b.off + (a.idx === b.idx ? gap : 0) } };
-    const cite: Op = { op: "insert_ref", paragraph, at: a.off + gap, to: ref(to), form, ...over };
+    const cite: Op = { op: "insert_ref", paragraph, at: a.off + gap, to: ref(to), form, ...(form === "page" ? { page } : {}), ...over };
     return gap ? { op: "batch", ops: [{ op: "insert", paragraph, at: a.off, with: " " }, cite] } : cite;
   }
   /** « Renvoi… » : au curseur, la liste de ce qu'on peut citer. */
@@ -11230,11 +11344,11 @@
     pop.setAttribute("aria-label", "Renvoi");
     const box = pop.firstElementChild as HTMLElement;
     let sent = false;
-    Captions.choose(box, sel.a.idx, (idx, form) => {
+    Captions.choose(box, sel.a.idx, (idx, form, page) => {
       if (sent) return;
       sent = true;
       const at = { idx, off: 0 };
-      submitFrom(popSel(), async () => sent = await sendOp(refOp(on(), selFrom(was, model!.paragraphs, { a: at, b: at }).a.idx, form, true), (m, r) => {
+      submitFrom(popSel(), async () => sent = await sendOp(refOp(on(), selFrom(was, model!.paragraphs, { a: at, b: at }).a.idx, form, true, page), (m, r) => {
         hidePop(false);
         return landed(m, r.results?.at(-1) || r);
       }), () => box.querySelector("input")!.focus());

@@ -46,6 +46,13 @@ async function askRef(page: Page) {
 const refs = (page: Page) => page.locator('.pop.show .refs');
 const options = (page: Page) => refs(page).locator('.rf-r:visible');
 const mentions = (page: Page) => page.locator('#paper [data-refers]');
+/** La taille, en points, et la pente des mots d'une légende ; puis la graisse de son étiquette, si elle est grasse. */
+const dress = (page: Page, idx: number) => page.evaluate((i) => {
+  const p = document.querySelector<HTMLElement>(`#paper .d-p[data-idx="${i}"]`)!, walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), all: Text[] = [];
+  for (let t = walk.nextNode() as Text | null; t; t = walk.nextNode() as Text | null) if (t.data.trim()) all.push(t);
+  const pt = parseFloat(getComputedStyle(document.getElementById('paper')!).getPropertyValue('--pt')), of = (t: Text) => getComputedStyle(t.parentElement!), last = of(all.at(-1)!);
+  return [Math.round(parseFloat(last.fontSize) / pt * 2) / 2, last.fontStyle === 'italic' ? 'italique' : 'droit', ...(Number(of(all[0]).fontWeight) > 500 ? ['étiquette grasse'] : [])].join(' ');
+}, idx);
 /** Note les numéros que la page teinte. */
 const watch = (page: Page) => page.evaluate(() => {
   const seen: string[] = (window as any).tinted = [];
@@ -62,19 +69,21 @@ test('docx: un clic légende une image, et les numéros déjà tapés suivent', 
   await expect(nameButton(page)).toHaveCount(0);
   await take(page);
   await nameButton(page).click();
-  await expect.poll(() => said(page)).toEqual(['Les deux glaciers perdent de la masse (Figure 2).', 'Figure 1.', 'Figure 2. Bilan de masse.', 'Fin.']);
+  await expect.poll(() => said(page)).toEqual(['Les deux glaciers perdent de la masse (Figure 2).', 'Figure 1 :', 'Figure 2. Bilan de masse.', 'Fin.']);
   await expect(toast(page)).toContainText('1 légende et 1 renvoi se numérotent maintenant tout seuls.');
   expect(await tinted(page)).toEqual(['0 2', '5 2']);
   expect(desk.sent()).toEqual(['insert_caption']);
   // La légende attend ses mots, le curseur dedans, là où elle sera.
   await expect(page.locator('#paper .d-hint')).toHaveCount(1);
-  expect(await caret(page)).toBe('2 « Figure 1.  »');
+  expect((await caret(page)).replace(/\s+/g, ' ')).toBe('2 « Figure 1 : »');
   await still(page);
-  const [img] = images(await shown(page)), [line] = lines(await shown(page), 2);
-  expect(Math.abs(img.x + img.w / 2 - line.x - line.w / 2), 'centrée sous l\'image, au ¶ du suivi près').toBeLessThan(5);
+  // Elle a le style de Word, et non l'allure de sa voisine : petit italique, à la marge.
+  const [line] = lines(await shown(page), 2);
+  expect(Math.abs(line.x - 72), 'à la marge').toBeLessThan(1);
+  expect(await dress(page, 2)).toEqual('9 italique');
   await write(page, desk, 'La zone.');
   await expect(page.locator('#paper .d-hint')).toHaveCount(0);
-  await expect.poll(() => said(page)).toContain('Figure 1. La zone.');
+  await expect.poll(() => said(page)).toContain('Figure 1 : La zone.');
   await asNew(page, desk);
 
   // Ses mots, puis elle : le document redevient ce qu'il était.
@@ -242,7 +251,7 @@ test('docx: une figure ne montre pas de bulle, qui couvrirait son menu ; son tex
 });
 
 test('docx: « Légende » du menu Tableau la pose au-dessus, dans les mots du document', async ({page, desk}) => {
-  await desk.open([para('Table 1 lists the sites.'), caption(1, 'Sites.', 'Table'), table(['Site', 'Altitude'], ['Col', '2 840 m']), para('Between them.'), table(['Basin', 'June'], ['North', '0.71']), para('End.')]);
+  await desk.open([para('Table 1 lists the sites and the altitude of the stations.'), caption(1, 'Sites.', 'Table'), table(['Site', 'Altitude'], ['Col', '2 840 m']), para('Between them.'), table(['Basin', 'June'], ['North', '0.71']), para('End.')]);
   const was = await shown(page);
   await page.locator('#paper td', {hasText: 'Altitude'}).click();
   await page.click('#ddTable');
@@ -251,9 +260,9 @@ test('docx: « Légende » du menu Tableau la pose au-dessus, dans les mots du d
   await page.keyboard.press('Escape');
   await page.locator('#paper td', {hasText: 'North'}).click();
   await tableMenu(page, 'Légende');
-  await expect.poll(async () => (await said(page)).slice(6, 9)).toEqual(['Between them.', 'Table 2.', 'Basin']);
+  await expect.poll(async () => (await said(page)).slice(6, 9)).toEqual(['Between them.', 'Table 2:', 'Basin']);
   await write(page, desk, 'Albedo.');
-  await expect.poll(async () => (await said(page))[7]).toBe('Table 2. Albedo.');
+  await expect.poll(async () => (await said(page))[7]).toBe('Table 2: Albedo.');
   await asNew(page, desk);
   await undo(page);
   await undo(page);
@@ -262,7 +271,7 @@ test('docx: « Légende » du menu Tableau la pose au-dessus, dans les mots du d
   expect(apart(await shown(page), was)).toEqual([]);
 });
 
-test('docx: « Renvoi… » cite une figure ou un tableau, sous trois formes', async ({page, desk}) => {
+test('docx: « Renvoi… » cite une figure ou un tableau, sous l\'une de ses formes', async ({page, desk}) => {
   await desk.open([para('Les deux bassins foncent. Voir la suite.'), picture(), caption(1, 'Carte du glacier.'), para(words(2)),
     caption(1, 'Sites.', 'Table', 2), table(['Site', 'Altitude'], ['Col', '2 840 m']), picture(), caption(2, 'Bilan de masse.', 'Figure', 3), para('Fin.')]);
   const was = await shown(page);
@@ -293,7 +302,8 @@ test('docx: « Renvoi… » cite une figure ou un tableau, sous trois formes', a
   await page.locator('#paper .d-p', {hasText: 'Fin.'}).dblclick({position: {x: 8, y: 8}});
   await askRef(page);
   await page.keyboard.type('carte');
-  await expect(refs(page).getByRole('radio')).toHaveText(['Figure 1', 'Fig. 1', '1']);
+  await expect(refs(page).getByRole('radio')).toHaveText(['Figure 1', 'Fig. 1', '1', 'page 1', 'ci-dessus']);
+  expect(await refs(page).locator('.rf-f').evaluate((e) => e.scrollWidth - e.clientWidth), 'tout tient sur la rangée').toBe(0);
   await refs(page).getByRole('radio', {name: 'Fig. 1'}).click();
   await options(page).click();
   await expect.poll(async () => (await said(page)).at(-1)).toContain('Fig. 1');
@@ -356,7 +366,7 @@ test('docx: le numéro d\'une légende règle son mot et sa place, et donne un r
   const was = await shown(page), start = await said(page), number = (idx: number) => page.locator(`#paper .d-p[data-idx="${idx}"] [data-field="seq"]`);
   await watch(page);
   await number(2).click();
-  await expect(menu(page).getByRole('menuitem')).toHaveText(['Figure', 'Tableau', 'Équation', 'Au-dessus', 'Au-dessous', 'Copier un renvoi']);
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Figure', 'Tableau', 'Équation', 'Au-dessus', 'Au-dessous', 'Copier un renvoi', 'Style des légendes…']);
   await expect(menu(page).locator('[aria-current="true"]')).toHaveText(['Figure', 'Au-dessous']);
   await row(page, 'Tableau').click();
   await expect.poll(() => said(page)).toEqual(['Voir Tableau 1 et Figure 1.', 'Tableau 1. Carte du glacier.', 'Figure 1. Bilan de masse.', 'Fin']);
@@ -521,7 +531,7 @@ test('docx: les équations se numérotent à la suite, et un renvoi à l\'une d\
   await select(page, 3, -1);
   await askRef(page);
   await expect(refs(page).locator('.mi-head')).toHaveText(['Équations']);
-  await expect(refs(page).getByRole('radio')).toHaveText(['Équation (1)', 'Éq. (1)', '(1)']);
+  await expect(refs(page).getByRole('radio')).toHaveText(['Équation (1)', 'Éq. (1)', '(1)', 'page 1', 'ci-dessus']);
   await refs(page).getByRole('radio', {name: '(1)', exact: true}).click();
   await page.keyboard.press('Enter');
   await expect.poll(() => said(page)).toContain('Voir l\'équation (1)');
@@ -627,4 +637,149 @@ test('docx: dans un long document, citer et suivre une figure lointaine ne réve
   await still(other);
   expect(here.length).toBeGreaterThan(8);
   expect(apart(here, lines(await shown(other)).filter((s) => s.idx > 295))).toEqual([]);
+});
+
+// ------------------------------------------------ un seul style pour toutes
+/** Un titre de chapitre numéroté, et le style « Légende » de ce document. */
+const SHEET = '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>'
+  + '<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="1418"/></w:tabs><w:spacing w:after="240"/><w:ind w:left="1418" w:hanging="1418"/></w:pPr></w:style>';
+const LISTS = '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="432" w:hanging="432"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+const chapter = (text: string) => para(text, '<w:pStyle w:val="Heading1"/>');
+/** Une légende de gabarit : l'étiquette grasse, une tabulation, et la suite sous son texte. */
+const styled = (n: number, said: string, word = 'Figure', id = n) => para(`<w:bookmarkStart w:id="${500 + id}" w:name="_Ref${id}"/>${[run(`${word} `), field(`SEQ ${word} \\* ARABIC`, String(n))].join('').replaceAll('<w:r>', '<w:r><w:rPr><w:b/></w:rPr>')}<w:bookmarkEnd w:id="${500 + id}"/><w:r><w:tab/></w:r>${run(said)}`, '<w:pStyle w:val="Caption"/>');
+const looks = (page: Page) => page.locator('.pop.show[aria-label="Style des légendes"]');
+const choice = (page: Page, name: string) => looks(page).getByRole('radio', {name, exact: true});
+/** Ouvre la fenêtre depuis le numéro de la légende `idx`. */
+async function askLook(page: Page, idx: number) {
+  await page.locator(`#paper .d-p[data-idx="${idx}"] [data-field="seq"]`).click();
+  await row(page, 'Style des légendes…').click();
+  await expect(looks(page)).toBeVisible();
+}
+/** Deux chapitres : une légende du gabarit, une autre centrée, un tableau, et une phrase qui en cite deux. */
+const THESIS = [chapter('Introduction'), para(words(1)), chapter('Résultats'), para(`${run('La suie s\'accumule (')}${cite(1, 'Figure 1')}${run('), puis fond (')}${cite(2, 'Figure 2')}${run(').')}`),
+  picture(), styled(1, 'Carte du glacier.'), picture(), caption(2, 'Bilan de masse.'), styled(1, 'Sites.', 'Tableau', 3), table(['Site', 'Altitude'], ['Col', '2 840 m']), para('Fin.')];
+const captions = async (page: Page) => (await said(page)).filter((t) => /^(Figure|Tableau) /.test(t));
+
+test('docx: « Style des légendes… » les montre toutes sous chaque réglage, et un seul ⌘Z rend tout', async ({page, desk}) => {
+  await desk.open(THESIS, [], 15, true, SHEET, {}, LISTS);
+  const was = await shown(page), start = await captions(page);
+  expect(start).toEqual(['Figure 1 Carte du glacier.', 'Figure 2. Bilan de masse.', 'Tableau 1 Sites.']);
+  await askLook(page, 5);
+  await expect(looks(page).locator('.p-title')).toHaveText('LégendesS\'applique aux 3 légendes');
+  // Elle s'ouvre sur le style de Word, et la page le montre déjà.
+  await expect(choice(page, 'Word')).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(() => captions(page)).toEqual(['Figure 1 : Carte du glacier.', 'Figure 2 : Bilan de masse.', 'Tableau 1 : Sites.']);
+  expect([await dress(page, 5), await dress(page, 7), await dress(page, 8)]).toEqual(['9 italique', '9 italique', '9 italique']);
+
+  // Par chapitre : les renvois suivent, et le séparateur est celui qu'on choisit.
+  const joint = looks(page).locator('.p-list');
+  await expect(joint).toBeDisabled();
+  await choice(page, 'Par chapitre').click();
+  await expect.poll(() => captions(page)).toEqual(['Figure 2.1 : Carte du glacier.', 'Figure 2.2 : Bilan de masse.', 'Tableau 2.1 : Sites.']);
+  await expect(mentions(page)).toHaveText(['Figure 2.1', 'Figure 2.2']);
+  await joint.click();
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['2.1', '2-1', '2:1', '2–1', '2—1']);
+  await row(page, '2-1').click();
+  await expect.poll(() => captions(page)).toEqual(['Figure 2-1 : Carte du glacier.', 'Figure 2-2 : Bilan de masse.', 'Tableau 2-1 : Sites.']);
+  await expect(looks(page).getByRole('radiogroup', {name: 'Ce qui suit le numéro'}).getByRole('radio')).toHaveText(['Figure 2-1 :', 'Figure 2-1.', 'Figure 2-1 →']);
+
+  // Le gabarit du document garde l'étiquette grasse, et sa tabulation.
+  await choice(page, 'Gabarit du document').click();
+  await expect.poll(() => captions(page)).toEqual(['Figure 2-1 Carte du glacier.', 'Figure 2-2 Bilan de masse.', 'Tableau 2-1 Sites.']);
+  await expect.poll(() => dress(page, 7)).toBe('12 droit étiquette grasse');
+  await expect(choice(page, 'Tabulation')).toHaveAttribute('aria-checked', 'true');
+
+  // Rien n'est écrit tant qu'on n'applique pas.
+  expect(desk.sent()).toEqual([]);
+  await looks(page).getByRole('button', {name: 'Annuler'}).click();
+  await expect(looks(page)).toHaveCount(0);
+  await still(page);
+  expect(apart(await shown(page), was)).toEqual([]);
+
+  // Appliqué, tout change d'un seul geste, que Word retrouve ; et la fenêtre s'en souvient.
+  await askLook(page, 5);
+  await choice(page, 'Par chapitre').click();
+  await looks(page).getByRole('button', {name: 'Appliquer'}).click();
+  await expect(looks(page)).toHaveCount(0);
+  await expect.poll(desk.sent).toEqual(['caption_style']);
+  await expect.poll(() => captions(page)).toEqual(['Figure 2.1 : Carte du glacier.', 'Figure 2.2 : Bilan de masse.', 'Tableau 2.1 : Sites.']);
+  await expect(page.locator('#paper .ins, #paper .del')).toHaveCount(0);
+  await asNew(page, desk);
+  await askLook(page, 7);
+  await expect(choice(page, 'Par chapitre')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(looks(page)).toHaveCount(0);
+  await undo(page);
+  await expect.poll(() => captions(page)).toEqual(start);
+  await still(page);
+  expect(apart(await shown(page), was)).toEqual([]);
+});
+
+test('docx: une nouvelle légende naît dans ce style, et « Tout uniformiser » range les autres', async ({page, desk}) => {
+  await desk.open([...THESIS.slice(0, 6), picture(), ...THESIS.slice(8)].map((p) => p.replace(cite(2, 'Figure 2'), run('ailleurs'))), [], 15, true, SHEET, {}, LISTS);
+  await take(page, 1);
+  await nameButton(page).click();
+  await expect.poll(() => captions(page)).toEqual(['Figure 1 Carte du glacier.', 'Figure 2 :', 'Tableau 1 Sites.']);
+  expect(await dress(page, 7)).toBe('9 italique');
+  await expect(toast(page)).toContainText('2 légendes ont une autre allure.');
+  await write(page, desk, 'Bilan.');
+  await toast(page).getByRole('button', {name: 'Tout uniformiser'}).click();
+  await expect.poll(() => captions(page)).toEqual(['Figure 1 : Carte du glacier.', 'Figure 2 : Bilan.', 'Tableau 1 : Sites.']);
+  expect(await dress(page, 5)).toBe('9 italique');
+  await expect(toast(page)).toContainText('3 légendes ont la même allure.');
+  // On écrit toujours dans la sienne.
+  await write(page, desk, ' Fin');
+  await expect.poll(() => captions(page)).toContain('Figure 2 : Bilan. Fin');
+  await asNew(page, desk);
+
+  // Une de plus : elles ont toutes la même allure, il n'y a plus rien à dire.
+  await undo(page);
+  await undo(page);
+  await expect.poll(() => captions(page)).toEqual(['Figure 1 Carte du glacier.', 'Figure 2 : Bilan.', 'Tableau 1 Sites.']);
+});
+
+test('docx: un choix que le document ne permet pas est éteint, et dit pourquoi', async ({page, desk}) => {
+  await desk.open([para(words(1)), picture(), para('Fin.')]);
+  // Sans légende, pas de rangée.
+  await page.click('#btnInsert');
+  await expect(row(page, 'Renvoi…')).toBeVisible();
+  await expect(row(page, 'Style des légendes…')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await take(page);
+  await nameButton(page).click();
+  await expect.poll(() => captions(page)).toEqual(['Figure 1 :']);
+  // Seule de son espèce, elle n'a personne à qui ressembler.
+  await page.waitForTimeout(300);
+  await expect(page.locator('#toast.show', {hasText: 'autre allure'})).toHaveCount(0);
+  await page.click('#btnInsert');
+  await row(page, 'Style des légendes…').click();
+  await expect(looks(page).locator('.p-title')).toHaveText('LégendesS\'applique à la légende');
+  await expect(choice(page, 'Par chapitre')).toBeDisabled();
+  await expect(choice(page, 'Gabarit du document')).toBeDisabled();
+  await expect(looks(page).getByRole('radiogroup', {name: 'Numéro', exact: true})).toHaveAttribute('data-tooltip', 'Les titres de ce document n\'ont pas de numéro de chapitre');
+});
+
+test('docx: un renvoi à la page, ou « ci-dessus », suit la légende qui bouge', async ({page, desk}) => {
+  await desk.open([para('Voir la carte'), para(words(20)), picture(200, 200), caption(1, 'Carte du glacier.'), para('Fin.')]);
+  const cited = () => said(page).then((all) => all[0]);
+  await select(page, 0, -1);
+  await askRef(page);
+  await refs(page).getByRole('radio', {name: 'page 1'}).click();
+  await page.keyboard.press('Enter');
+  await expect.poll(cited).toBe('Voir la carte page 1');
+  await page.keyboard.type(', ');
+  await askRef(page);
+  // La forme choisie la dernière fois l'est encore.
+  await expect(refs(page).getByRole('radio', {name: 'page 1'})).toHaveAttribute('aria-checked', 'true');
+  await refs(page).getByRole('radio', {name: 'ci-dessous'}).click();
+  await page.keyboard.press('Enter');
+  await expect.poll(cited).toBe('Voir la carte page 1, ci-dessous');
+  await asNew(page, desk);
+
+  // La légende passe à la page suivante : le numéro de page aussi, sans qu'on y touche.
+  await select(page, 2, 0);
+  await page.keyboard.press(`${MOD}+Enter`);
+  await expect.poll(cited).toBe('Voir la carte page 2, ci-dessous');
+  await undo(page);
+  await expect.poll(cited).toBe('Voir la carte page 1, ci-dessous');
 });

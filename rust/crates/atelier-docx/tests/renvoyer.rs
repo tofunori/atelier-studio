@@ -306,3 +306,74 @@ fn le_journal_rejoue_le_meme_renvoi() {
     drop(s);
     assert_eq!(full(&Session::open(&path).unwrap()), again);
 }
+
+/// « page 3 » et « ci-dessus » : où est ce qu'on cite, dans la langue du document.
+#[test]
+fn ou_est_ce_qu_on_cite() {
+    let field = |d: &mut Docx| shown(d).1.into_iter().find(|(c, _)| c.contains("MERGEFORMAT")).unwrap();
+    // Plus bas que « Voir . », plus haut que « Fin. ».
+    let start = article();
+    for (paragraph, at, want) in [("p0", 5, "Voir ci-dessous."), ("p8", 3, "Finci-dessus.")] {
+        let op = json!({"op": "insert_ref", "paragraph": paragraph, "at": at, "to": "p4", "form": "above"});
+        let (mut d, r) = done(&start, &op);
+        assert!(said(&mut d).iter().any(|t| t == want), "{:?}", said(&mut d));
+        assert_eq!(r["at"], json!(want.chars().count() - 1));
+        assert!(field(&mut d).0.contains(r" \p \h "), "{:?}", field(&mut d));
+    }
+    // La page, c'est l'éditeur qui la connaît.
+    let page = |page: Value| json!({"op": "insert_ref", "paragraph": "p0", "at": 5, "to": "p4", "form": "page", "page": page});
+    let (mut d, _) = done(&start, &page(json!("12")));
+    assert_eq!(said(&mut d)[0], "Voir page\u{a0}12.");
+    let (code, number) = field(&mut d);
+    assert!(code.starts_with("PAGEREF _Ref") && number == "12", "{code} {number}");
+    for bad in [json!(null), json!(""), json!("p. 3")] {
+        assert_eq!(refused(&start, page(bad), false, "Thierry"), "la page de cette légende n'est pas connue");
+    }
+    // En anglais.
+    let english = with_body(&[text("The melt of the glacier is highest in the ablation zone."), figure(), caption(1, "1", "One.")]);
+    let (mut d, _) = done(&english, &json!({"op": "insert_ref", "paragraph": "p0", "at": 0, "to": "p2", "form": "above"}));
+    assert!(said(&mut d)[0].starts_with("belowThe"), "{:?}", said(&mut d));
+    // Une note n'est ni plus haut ni plus bas.
+    let (call, notes) = note("Voir .");
+    let noted = with_body_and(&[para(&(run("Fin.") + &call)), figure(), caption(1, "1", "Un.")], &[("word/footnotes.xml", &notes)]);
+    assert_eq!(refused(&noted, json!({"op": "insert_ref", "paragraph": "n1.p0", "at": 5, "to": "p2", "form": "above"}), false, "Thierry"), "« ci-dessus » ne se dit que dans le corps du texte");
+}
+
+/// « ci-dessous » devient « ci-dessus » quand le texte passe sous la figure, même si
+/// aucun numéro ne change ; accepté ou refusé, il reste juste.
+#[test]
+fn ci_dessus_suit_ce_qui_bouge() {
+    let below = json!({"op": "insert_ref", "paragraph": "p0", "at": 5, "to": "p2", "form": "above"});
+    let (d, _) = done(&article(), &below);
+    let (mut d, _) = done(&d, &json!({"op": "move_figure", "paragraph": "p1", "to": "p0"}));
+    assert_eq!(said(&mut d)[..2], ["Figure 1. Un.", "Voir ci-dessus."]);
+    // Un renvoi de Word aussi, avec sa majuscule ; un mot qu'on ne connaît pas reste.
+    let word = |code: &str, was: &str| with_body(&[para(&(field(code, was) + &run(", voir."))), figure(), caption(1, "1", "Un.")]);
+    for (code, was, want) in [
+        (r"REF _Ref1 \p \h", "Ci-dessous", "Ci-dessus, voir."),
+        (r"REF _Ref1 \h \p", "below", "above, voir."),
+        (r"REF _Ref1 \p \h", "plus bas", "plus bas, voir."),
+        (r"REF _Ref1 \r \p \h", "1.2 ci-dessous", "1.2 ci-dessous, voir."),
+    ] {
+        let (mut d, _) = done(&word(code, was), &json!({"op": "move_figure", "paragraph": "p1", "to": "p0"}));
+        assert_eq!(said(&mut d)[1], want, "{code}");
+    }
+}
+
+/// La page d'un renvoi suit comme celles d'une table des matières ; ceux que Word a
+/// posés attendent Word.
+#[test]
+fn la_page_d_un_renvoi_se_tourne() {
+    let (call, notes) = note("Voir .");
+    let start = with_body_and(&[para(&(run("Voir ") + &field(r"PAGEREF _Ref1 \h", "3") + &call)), figure(), caption(1, "1", "Un.")], &[("word/footnotes.xml", &notes)]);
+    let page = |paragraph: &str, at: usize| json!({"op": "insert_ref", "paragraph": paragraph, "at": at, "to": "p2", "form": "page", "page": "3"});
+    let (d, _) = done(&start, &page("p0", 0));
+    let (mut d, _) = done(&d, &page("n1.p0", 5));
+    // La page sait lesquels sont à tourner.
+    let turns = |d: &mut Docx| d.model().unwrap().all_paragraphs().flat_map(|p| &p.segments).filter(|s| s.refers.is_some()).map(|s| s.turns).collect::<Vec<_>>();
+    assert_eq!(turns(&mut d), [true, false, true]);
+    let told = play(&mut d, json!({"op": "toc_pages", "pages": {"_Ref1": "4"}}), true, "Thierry");
+    assert_eq!((&told["changed"], changes(&mut d).len()), (&json!(2), 0));
+    assert_eq!(said(&mut d), ["page\u{a0}4Voir 31", "Figure 1. Un.", "Voir page\u{a0}4."]);
+    assert_eq!(play(&mut d, json!({"op": "toc_pages", "pages": {"_Ref1": "4"}}), true, "Thierry")["changed"], json!(0));
+}
