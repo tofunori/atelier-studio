@@ -173,6 +173,8 @@ struct SegmentBar<Value: Hashable>: View {
     /// Beside the chosen one: what touching it again changes.
     var symbol: String?
     var again: (() -> Void)?
+    /// What stands for the words, that stay the name of the button.
+    var glyph: ((Value) -> AnyView)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Namespace private var thumb
@@ -186,7 +188,7 @@ struct SegmentBar<Value: Hashable>: View {
                 let selected = item.value == selection
                 Button { if selected, let again { again() } else { selection = item.value } } label: {
                     HStack(spacing: 4) {
-                        Text(item.title)
+                        if let glyph { glyph(item.value) } else { Text(item.title) }
                         if selected, let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
                     }
                         .font(.subheadline.weight(selected ? .medium : .regular)).lineLimit(1)
@@ -195,7 +197,7 @@ struct SegmentBar<Value: Hashable>: View {
                         .background { if selected { Capsule().fill(chosen).matchedGeometryEffect(id: "thumb", in: thumb) } }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).accessibilityLabel(item.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

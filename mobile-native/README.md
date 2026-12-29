@@ -31,8 +31,13 @@ et tout le reste s'ouvre par-dessus : Accueil, Galerie, Bibliothèque.
 - **Bibliothèque** : celle de Zotero sur le Mac, par vues (en lecture, annotés,
   favoris), par collections et par groupes, avec ses étiquettes et ses plans de
   lecture. Une étoile, « lu » ou un classement fait ici se retrouve sur le Mac.
-- **PDF** : surligneur en main, notes, recherche, lecture en texte. Les
-  annotations sont gardées ici puis envoyées au Mac.
+- **PDF** : surligneur en main, notes, recherche. Les annotations sont gardées
+  ici puis envoyées au Mac.
+- **Mode lecture** : le texte d'un article remis à la taille qu'on aime, sur une
+  colonne. Les figures, les tableaux et les équations restent des images du PDF,
+  à leur place ; un paragraphe coupé par une colonne ou une page se lit d'un
+  trait. On y surligne et on y note comme sur la page, et on passe de l'un à
+  l'autre au même endroit.
 - **Calculs** : ceux du Mac, du NAS et de Narval. Chacun a sa page : où il en
   est, ce que dit son journal, pourquoi il s'est arrêté.
 - **iPad** : la colonne des projets, le chat et le travail côte à côte, comme la

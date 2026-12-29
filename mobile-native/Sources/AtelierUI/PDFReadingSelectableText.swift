@@ -26,7 +26,16 @@ struct PDFReadingSelectableText: UIViewRepresentable {
     var onFigure: (String) -> Void = { _ in }
     /// A touch on plain text, that nothing else takes.
     var onTap: () -> Void = {}
+    /// The words one chooses, and where they are in the window. An empty range: none any more.
+    /// With it the menu of the system stays away, and the palette of the reader takes its place.
+    var onSelect: ((UITextView, NSRange, CGRect) -> Void)? = nil
+    /// The room between two lines, in parts of the size of the text.
+    var leading: CGFloat = PDFReadingSelectableText.leading
+    var tone: UIColor = .label
+    /// The first letters set stronger: « Figure 2. » at the head of its caption.
+    var label = 0
 
+    static let leading: CGFloat = 0.3
     static let figureScheme = "atelier-figure"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -43,17 +52,17 @@ struct PDFReadingSelectableText: UIViewRepresentable {
     }
     func updateUIView(_ view: PDFReadingTextView, context: Context) {
         context.coordinator.parent = self
-        let content = Self.attributed(text, font: font, levels: levels, highlights: highlights)
+        let content = Self.attributed(text, font: font, levels: levels, highlights: highlights, leading: leading, tone: tone, label: label)
         // The paper one reads on may be darker or lighter than the phone.
         let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
         if view.overrideUserInterfaceStyle != style { view.overrideUserInterfaceStyle = style }
-        view.linkTextAttributes = [.foregroundColor: UIColor(AtelierTheme.accent),
-                                   .underlineStyle: NSUnderlineStyle.single.rawValue,
-                                   .underlineColor: UIColor(AtelierTheme.accent).withAlphaComponent(0.45)]
+        view.linkTextAttributes = [.foregroundColor: UIColor(AtelierTheme.blue)]
         if !content.isEqual(to: view.attributedText) {
             let selection = view.selectedRange
+            context.coordinator.quiet = true
             view.attributedText = content
             if NSMaxRange(selection) <= content.length { view.selectedRange = selection }
+            context.coordinator.quiet = false
         }
         // SwiftUI refreshes this view when the reading appearance changes.
         let opacity = context.environment.colorScheme == .dark ? 0.30 : 0.28
@@ -64,9 +73,14 @@ struct PDFReadingSelectableText: UIViewRepresentable {
 
     /// Text with the reading font, its superscripts and subscripts, muted paragraph numbers, figure links,
     /// and the marks drawn as text attributes (underline, strikethrough). Highlights are drawn by the view.
-    static func attributed(_ text: String, font: UIFont, levels: [Int8], highlights: [PDFReadingHighlight]) -> NSAttributedString {
-        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = font.pointSize * 0.3
-        let content = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph])
+    static func attributed(_ text: String, font: UIFont, levels: [Int8], highlights: [PDFReadingHighlight],
+                           leading: CGFloat = leading, tone: UIColor = .label, label: Int = 0) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = font.pointSize * leading
+        let content = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: tone, .paragraphStyle: paragraph])
+        if label > 0, label <= content.length {
+            content.addAttributes([.font: UIFont.systemFont(ofSize: font.pointSize, weight: .medium), .foregroundColor: UIColor.label],
+                                  range: NSRange(location: 0, length: label))
+        }
         if levels.count == content.length {
             var index = 0
             while index < levels.count {
@@ -85,10 +99,12 @@ struct PDFReadingSelectableText: UIViewRepresentable {
         if let number = try? NSRegularExpression(pattern: #"^\[\d{1,3}\]"#).firstMatch(in: text, range: whole) {
             content.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: number.range)
         }
-        let figures = try? NSRegularExpression(pattern: #"\b(?:Figures?|Figs?\.)\s?(\d{1,2})[a-z]?\b"#)
-        for match in figures?.matches(in: text, range: whole) ?? [] {
-            let number = (text as NSString).substring(with: match.range(at: 1))
-            if let url = URL(string: "\(figureScheme)://\(number)") { content.addAttribute(.link, value: url, range: match.range) }
+        for (pattern, sign) in [(#"\b(?:Figures?|Figs?\.)\s?(\d{1,2})[a-z]?\b"#, ""), (#"\b(?:Tables?|Tableaux?)\s([A-Z]?\d{1,2})\b"#, "t")] {
+            guard let mentions = try? NSRegularExpression(pattern: pattern) else { continue }
+            for match in mentions.matches(in: text, range: whole) where match.range.location >= label {
+                let number = (text as NSString).substring(with: match.range(at: 1)).lowercased()
+                if let url = URL(string: "\(figureScheme)://\(sign)\(number)") { content.addAttribute(.link, value: url, range: match.range) }
+            }
         }
         for mark in highlights where mark.range.location >= 0 && NSMaxRange(mark.range) <= content.length {
             if mark.strikethrough {
@@ -107,9 +123,20 @@ struct PDFReadingSelectableText: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: PDFReadingSelectableText
+        /// The text itself is changing: its selection says nothing.
+        var quiet = false
         init(_ parent: PDFReadingSelectableText) { self.parent = parent }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !quiet, let choose = parent.onSelect else { return }
+            let range = textView.selectedRange
+            guard range.length > 0, let chosen = textView.selectedTextRange else { choose(textView, NSRange(location: 0, length: 0), .zero); return }
+            var box = CGRect.null
+            for part in textView.selectionRects(for: chosen) where part.rect.width > 0.5 && !part.rect.isInfinite { box = box.union(part.rect) }
+            choose(textView, range, box.isNull ? .zero : textView.convert(box, to: nil))
+        }
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard SelectableChatText.passage(in: parent.text, range: range) != nil else { return UIMenu(children: suggestedActions) }
+            if parent.onSelect != nil { return UIMenu(children: []) }
             // Capture the current value: a delayed menu action cannot annotate a newly displayed block.
             let current = parent
             func action(_ title: String, icon: String, callback: @escaping (NSRange) -> Void) -> UIAction {

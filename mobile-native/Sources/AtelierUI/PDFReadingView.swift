@@ -39,44 +39,133 @@ import PDFKit
         // Rebuilding an unchanged page would redraw its text and lose the reader's selection.
         if blocks == nil || blocks!.map(\.text) != page.blocks.map(\.text) || pages[index]?.continued != page.continued { pages[index] = page }
     }
+
+    // MARK: Places
+
+    /// The rows of the text, one for each block: a page that has not come yet holds one row.
+    func rows(pageCount: Int, documentID: UUID, fingerprint: String?) -> [Row] {
+        guard self.documentID == documentID, self.fingerprint == fingerprint else {
+            return (0..<pageCount).map { Row(id: Place(page: $0, block: 0), kind: .waiting, opens: true) }
+        }
+        var rows: [Row] = []
+        for index in 0..<pageCount {
+            let first = Place(page: index, block: 0)
+            if let page = pages[index] {
+                if page.blocks.isEmpty {
+                    if !page.continued { rows.append(Row(id: first, kind: .picture, opens: true)) }
+                } else {
+                    for (order, block) in page.blocks.enumerated() {
+                        rows.append(Row(id: Place(page: index, block: block.id), kind: .block(block), opens: order == 0 && !page.continued))
+                    }
+                }
+            } else if let error = errors[index] { rows.append(Row(id: first, kind: .failed(error), opens: true)) }
+            else { rows.append(Row(id: first, kind: .waiting, opens: true)) }
+        }
+        return rows
+    }
+    struct Place: Hashable, Sendable { let page: Int; let block: Int }
+    struct Row: Identifiable {
+        enum Kind { case block(PDFReadingBlock), picture, waiting, failed(String) }
+        let id: Place
+        let kind: Kind
+        /// The page begins here: its number stands in the margin.
+        let opens: Bool
+    }
+
+    /// The row of a place of the PDF: the section one names, the words that stand there, or what one reads next.
+    func place(of spot: PDFSpot) -> Place {
+        let page = pages[spot.page]
+        if let words = spot.words.map(Self.key), !words.isEmpty,
+           let named = page?.blocks.first(where: { $0.heading && Self.key($0.text).hasPrefix(words) }) { return Place(page: spot.page, block: named.id) }
+        if let point = spot.point {
+            // A paragraph begun on the page before is read there, whole.
+            for index in [spot.page, spot.page - 1] {
+                if let found = pages[index]?.blocks.first(where: { (index == spot.page || $0.visual == nil) && $0.holds(point, page: spot.page) }) { return Place(page: index, block: found.id) }
+            }
+            if let next = page?.block(at: point) { return Place(page: spot.page, block: next) }
+            if let last = page?.blocks.last { return Place(page: spot.page, block: last.id) }
+        }
+        return Place(page: spot.page, block: page?.blocks.first?.id ?? 0)
+    }
+    /// Where a row stands in the PDF.
+    func spot(of place: Place) -> PDFSpot {
+        PDFSpot(page: place.page, point: pages[place.page]?.blocks.first { $0.id == place.block }?.start(on: place.page))
+    }
+    private nonisolated static func key(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains)) }
+
+    /// The sections the pages name themselves, for a PDF that carries no plan.
+    func headings(in document: PDFDocument?) -> [PDFHeading] {
+        var found: [PDFHeading] = []
+        for index in pages.keys.sorted() {
+            guard let sheet = document?.page(at: index) else { continue }
+            for block in pages[index]?.blocks ?? [] where block.heading && !block.title && block.text.count < 140 && block.text.contains(where: \.isLetter) {
+                let point = spot(of: Place(page: index, block: block.id)).point
+                found.append(PDFHeading(id: found.count, title: block.text, level: Self.level(block.text), page: index,
+                                        destination: point.map { PDFDestination(page: sheet, at: $0) }))
+            }
+        }
+        return found
+    }
+    /// « 2.3 Equilibrium line » stands under « 2 Methods ».
+    nonisolated static func level(_ title: String) -> Int {
+        guard let number = title.range(of: #"^\d+(\.\d+)*"#, options: .regularExpression) else { return 0 }
+        return title[number].filter { $0 == "." }.count
+    }
 }
 
 struct PDFReadingView: View {
     let workspace: WorkspaceModel
     let model: PDFReadingModel
+    let hand: ReadingHand
     /// The places of the words one looks for, and the one in hand.
     var matches: [PDFFinder.Match] = []
     var match: PDFFinder.Match? = nil
-    let highlight: (DocumentPassage) -> Void
+    /// The bars are aside: only the clock stays over the text.
+    var calm = false
+    var paper = ReadingPaper.auto
+    let highlight: (DocumentPassage, AnnotationInk) -> Void
     let mac: (SharedPDFMark) -> Void
     let tapped: () -> Void
-    @State private var position: Int?
-    @State private var restored = false
+    @State private var position: PDFReadingModel.Place?
+    @State private var aim = Aim(spot: PDFSpot(page: 0), request: nil)
+    /// The place one asked for is on the screen: from here on, the screen says where one is.
+    @State private var settled = false
+    /// The bars at their largest: the text does not move when they leave.
+    @State private var top: CGFloat = 0
     @State private var lost: Int?
     @State private var figure: Figure?
     @AppStorage("atelier.documentSize") private var size = 19.0
     @AppStorage("atelier.readingFont") private var readingFont = "serif"
+    @AppStorage("atelier.readingSpacing") private var spacing = 1
+    @AppStorage("atelier.notesInText") private var notesInText = true
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Figure: Identifiable { let id = UUID(); let name: String; let image: UIImage; let page: Int }
+    private struct Aim: Equatable { let id = UUID(); let spot: PDFSpot; let request: UUID? }
+    private typealias Place = PDFReadingModel.Place
+    private typealias Row = PDFReadingModel.Row
+
+    private var letters: CGFloat { size * scale }
+    private var pageCount: Int { workspace.pdfDocument?.pageCount ?? 0 }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(0..<(workspace.pdfDocument?.pageCount ?? 0), id: \.self) { index in
-                    page(index).id(index)
+        GeometryReader { room in
+            text(width: min(680, room.size.width - 48), top: max(top, room.safeAreaInsets.top))
+                .overlay(alignment: .top) { edge(height: room.safeAreaInsets.top + 14, solid: 0.8, from: .top).ignoresSafeArea(edges: .top) }
+                .overlay(alignment: .bottom) {
+                    edge(height: room.safeAreaInsets.bottom + 24, solid: 0.55, from: .bottom).opacity(calm ? 0 : 1).ignoresSafeArea(edges: .bottom)
                 }
-            }.scrollTargetLayout().padding(.horizontal, 24).padding(.vertical, 16)
+                .onChange(of: room.safeAreaInsets.top, initial: true) { _, inset in top = max(top, inset) }
+                .onChange(of: room.size.width) { _, _ in top = room.safeAreaInsets.top }
         }
-        .scrollPosition(id: $position, anchor: .top)
-        .onAppear { if !restored { restored = true; position = workspace.pdfPage } }
-        .onChange(of: position) { _, page in
-            if let page, workspace.documentMode == .reading, workspace.shows(.document) { workspace.pdfPage = page }
-        }
-        .onChange(of: workspace.documentID) { _, _ in position = workspace.pdfPage }
-        .onChange(of: match?.page) { _, page in if let page { position = page } }
-        .onTapGesture(perform: tapped)
-        .accessibilityIdentifier("pdfReadingView")
+        .overlay { ReadingPalette(hand: hand, mark: highlight, note: note, cite: { workspace.citePDF($0, note: "") }) }
+        .onChange(of: workspace.pdfNavigationRequest, initial: true) { _, request in aim = Aim(spot: asked, request: request) }
+        .onChange(of: match.map { ObjectIdentifier($0.selection) }) { _, _ in if let match { aim = Aim(spot: spot(of: match), request: nil) } }
+        .task(id: aim.id) { await settle(aim.spot) }
+        .task(id: position?.page) { await prepare(around: position?.page) }
+        .onChange(of: position) { _, place in follow(place) }
+        .onDisappear { hand.clear() }
         .alert("Passage à choisir dans le PDF", isPresented: Binding(get: { lost != nil }, set: { if !$0 { lost = nil } })) {
             Button("Voir le PDF") {
                 if let index = lost { workspace.showPDFPage(index) }
@@ -84,76 +173,164 @@ struct PDFReadingView: View {
             }
             Button("Annuler", role: .cancel) { lost = nil }
         } message: { Text("La place exacte de ces mots n’est pas sûre dans le texte. Rien n’a été annoté.") }
-        .sheet(item: $figure) { figure in
-            FigureCanvas(image: figure.image, name: figure.name)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    SheetBar(figure.name) {
-                        RoundGlassButton("Voir dans le PDF", symbol: "doc.text") { self.figure = nil; workspace.showPDFPage(figure.page) }
-                    }
+        .sheet(item: $figure) { figure in closer(figure) }
+    }
+
+    private func text(width: CGFloat, top: CGFloat) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(model.rows(pageCount: pageCount, documentID: workspace.documentID, fingerprint: workspace.pdfFingerprint)) { row in
+                    line(row, width: width)
                 }
-                .background(AtelierTheme.background)
-                .presentationDetents([.medium, .large]).presentationCornerRadius(36)
+            }
+            .scrollTargetLayout()
+            .frame(width: max(0, width)).padding(.horizontal, 24).frame(maxWidth: .infinity).padding(.bottom, 32)
+        }
+        .scrollPosition(id: $position, anchor: .top)
+        .contentMargins(.top, top + 8, for: .scrollContent)
+        .scrollEdgeEffectHidden(true, for: .all)
+        .onScrollGeometryChange(for: ReadingHand.Travel.self) { page in
+            ReadingHand.Travel(offset: page.contentOffset.y + page.contentInsets.top, left: page.contentSize.height - page.visibleRect.maxY)
+        } action: { old, new in hand.moved(from: old, to: new) }
+        .onScrollPhaseChange { _, phase in hand.moving = phase == .interacting || phase == .decelerating }
+        .onTapGesture(perform: tapped)
+        .ignoresSafeArea(edges: .top)
+        .accessibilityIdentifier("pdfReadingView")
+    }
+    /// The words fade before they reach the bars.
+    private func edge(height: CGFloat, solid: CGFloat, from side: UnitPoint) -> some View {
+        LinearGradient(stops: [.init(color: paper.background, location: 0), .init(color: paper.background, location: solid), .init(color: paper.background.opacity(0), location: 1)],
+                       startPoint: side, endPoint: side == .top ? .bottom : .top)
+            .frame(height: height).allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    // MARK: Where one is
+
+    private var asked: PDFSpot {
+        if let spot = workspace.pdfSpot, spot.page == workspace.pdfPage { return spot }
+        return PDFSpot(page: workspace.pdfPage)
+    }
+    private func spot(of match: PDFFinder.Match) -> PDFSpot {
+        guard let sheet = workspace.pdfDocument?.page(at: match.page) else { return PDFSpot(page: match.page) }
+        let box = match.selection.selectionsByLine().first?.bounds(for: sheet) ?? match.selection.bounds(for: sheet)
+        return PDFSpot(page: match.page, point: CGPoint(x: box.minX + min(4, box.width / 2), y: box.midY))
+    }
+    /// The page one asks for and its neighbours come first: a paragraph cut by a page is then whole.
+    private func settle(_ spot: PDFSpot) async {
+        settled = false
+        let waiting = Place(page: spot.page, block: 0)
+        if model.content(spot.page, documentID: workspace.documentID, fingerprint: workspace.pdfFingerprint) == nil { position = waiting }
+        for index in [spot.page, spot.page - 1, spot.page + 1] {
+            await load(index)
+            if Task.isCancelled { return }
+        }
+        let place = model.place(of: spot)
+        // Asked again for the row it already holds, the list would not move.
+        if position == place { position = nil; await Task.yield() }
+        position = place
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled else { return }
+        settled = true
+    }
+    /// The next pages, then those above, so that nothing arrives under the eyes.
+    private func prepare(around page: Int?) async {
+        guard let page else { return }
+        for index in [page, page + 1, page - 1, page + 2, page - 2, page + 3] {
+            if Task.isCancelled { return }
+            await load(index)
+        }
+    }
+    private func load(_ index: Int) async {
+        guard index >= 0, index < pageCount else { return }
+        await model.load(page: index, documentID: workspace.documentID, bytes: workspace.documentBytes, fingerprint: workspace.pdfFingerprint)
+    }
+    private func follow(_ place: Place?) {
+        guard settled, let place, workspace.documentMode == .reading, workspace.shows(.document) else { return }
+        workspace.pdfSpot = model.spot(of: place)
+        if workspace.pdfPage != place.page { workspace.pdfPage = place.page }
+    }
+
+    // MARK: A row
+
+    private func line(_ row: Row, width: CGFloat) -> some View {
+        content(row, width: width)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topTrailing) {
+                if row.opens, row.id.page > 0 {
+                    Text(verbatim: "\(row.id.page + 1)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(AtelierTheme.secondaryText)
+                        .fixedSize().frame(width: 22, alignment: .trailing).offset(x: 19, y: 4).accessibilityLabel("Page \(row.id.page + 1)")
+                }
+            }
+    }
+    @ViewBuilder private func content(_ row: Row, width: CGFloat) -> some View {
+        switch row.kind {
+        case .block(let block):
+            if let visual = block.visual { picture(visual, row: row.id, width: width) } else { words(block, row: row.id) }
+        case .picture:
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Cette page est une image. Son texte se lit dans le PDF.").foregroundStyle(AtelierTheme.secondaryText)
+                Button("Voir la page") { workspace.showPDFPage(row.id.page) }.buttonStyle(.atelierSecondary)
+            }
+            .padding(.vertical, 24)
+        case .failed(let error):
+            NoticeLine(text: error, action: ("Réessayer", { Task { await load(row.id.page) } })).padding(.vertical, 24)
+        case .waiting:
+            WorkRing(side: 22).frame(maxWidth: .infinity, minHeight: 420).accessibilityLabel("Le texte arrive")
         }
     }
 
-    private func page(_ index: Int) -> some View {
-        let documentID = workspace.documentID
-        let fingerprint = workspace.pdfFingerprint
-        let bytes = workspace.documentBytes
-        let content = model.content(index, documentID: documentID, fingerprint: fingerprint)
-        return VStack(alignment: .leading, spacing: 14) {
-            if let page = content {
-                if page.blocks.isEmpty && !page.continued {
-                    Text("Cette page est une image : son texte ne se lit que dans le PDF.").foregroundStyle(AtelierTheme.secondaryText)
-                } else {
-                    ForEach(page.blocks) { block in
-                        if let visual = block.visual, let image = UIImage(data: visual.image) {
-                            Button { figure = Figure(name: visual.figure.map { "Figure \($0)" } ?? "Dans le PDF", image: image, page: index) } label: {
-                                Image(uiImage: image).resizable().scaledToFit().contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).accessibilityLabel(visual.label).accessibilityIdentifier("pdfReadingVisual.\(index).\(block.id)")
-                        } else {
-                            PDFReadingSelectableText(text: block.text, font: font(for: block),
-                                highlights: highlights(in: block), levels: block.levels,
-                                pageBreaks: block.pageBreaks.map { (offset: $0.offset, label: "p. \($0.page + 1)") },
-                                onHighlight: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint, then: highlight) },
-                                onAnnotate: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint) { workspace.annotationDraft = AnnotationDraft(passage: $0) } },
-                                onQuote: { use($0, block: block, page: index, documentID: documentID, fingerprint: fingerprint) { workspace.citePDF($0, note: "") } },
-                                onOpenMark: open, onFigure: showFigure, onTap: tapped)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("pdfReadingText.\(index).\(block.id)")
-                        }
-                    }
-                }
-                if !page.margins.isEmpty {
-                    DisclosureGroup("En-tête et pied de page") {
-                        ForEach(page.margins) { block in Text(verbatim: block.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                    }.font(.footnote).foregroundStyle(AtelierTheme.secondaryText).tint(AtelierTheme.secondaryText)
-                }
-            } else if let error = model.failure(index, documentID: documentID, fingerprint: fingerprint) {
-                NoticeLine(text: error, action: ("Réessayer", { Task { await model.load(page: index, documentID: documentID, bytes: bytes, fingerprint: fingerprint) } }))
-            } else {
-                WorkRing(side: 22).frame(maxWidth: .infinity, minHeight: 320).accessibilityLabel("Le texte arrive")
-            }
+    private func words(_ block: PDFReadingBlock, row: Place) -> some View {
+        let caption = block.label > 0
+        let notes = notes(under: block, page: row.page)
+        return VStack(alignment: .leading, spacing: 4) {
+            PDFReadingSelectableText(text: block.text, font: font(for: block), highlights: highlights(in: block), levels: block.levels,
+                pageBreaks: block.pageBreaks.map { (offset: $0.offset, label: "\($0.page + 1)") },
+                onAnnotate: { _ in }, onQuote: { _ in },
+                onOpenMark: open, onFigure: showFigure, onTap: tapped,
+                onSelect: { view, range, box in choose(view, range: range, box: box, block: block, page: row.page) },
+                leading: caption ? 0.2 : block.heading ? 0.12 : ReadingPanel.leading(spacing),
+                tone: UIColor(caption ? AtelierTheme.secondaryText : AtelierTheme.text), label: block.label)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(block.heading ? .isHeader : [])
+                .accessibilityIdentifier("pdfReadingText.\(row.page).\(row.block)")
+            ForEach(notes) { note in NoteUnder(ink: note.ink, text: note.text) { open(note.id) } }
         }
-        // The page number sits in the margin; a page whose first paragraph began earlier shows it inside that paragraph.
-        .overlay(alignment: .topTrailing) {
-            if content?.continued != true {
-                Text("p. \(index + 1)").font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(AtelierTheme.secondaryText)
-                    .fixedSize().rotationEffect(.degrees(-90)).frame(width: 12, height: 30).offset(x: 18, y: 2)
-                    .accessibilityLabel("Page \(index + 1)")
+        .padding(.top, block.title ? 4 : block.heading ? letters * 0.5 : 0)
+        .padding(.bottom, after(block, notes: !notes.isEmpty))
+    }
+    private func after(_ block: PDFReadingBlock, notes: Bool) -> CGFloat {
+        if block.heading { return letters * 0.35 }
+        if block.label > 0 { return letters * 1.4 }
+        return notes ? letters * 0.5 : letters * 0.85
+    }
+    @ViewBuilder private func picture(_ visual: PDFReadingVisual, row: Place, width: CGFloat) -> some View {
+        if let image = ReadingPictures.picture(visual, key: "\(workspace.documentID):\(workspace.pdfFingerprint):\(row.page).\(row.block)") {
+            VStack(alignment: .leading, spacing: 4) {
+                ReadingPicture(visual: visual, image: image, letters: letters, width: width) { show(visual, image: image, page: row.page) }
+                    .accessibilityIdentifier("pdfReadingVisual.\(row.page).\(row.block)")
+                ForEach(notes(on: visual, page: row.page)) { note in NoteUnder(ink: note.ink, text: note.text) { open(note.id) } }
             }
-        }
-        .task(id: "\(documentID):\(fingerprint):\(index)") {
-            await model.load(page: index, documentID: documentID, bytes: bytes, fingerprint: fingerprint)
+            .padding(.top, 4).padding(.bottom, visual.kind == .equation ? letters * 0.75 : letters * 0.6)
         }
     }
 
     private func font(for block: PDFReadingBlock) -> UIFont {
-        let side = size * scale * (block.heading ? 1.12 : 1)
+        // The words of a figure are those of the app; the article keeps its own letters.
+        if block.label > 0 { return .systemFont(ofSize: max(13, letters * 0.763), weight: .regular) }
+        let side = letters * (block.title ? 1.35 : block.heading ? 1.1 : 1)
         let base = UIFont.systemFont(ofSize: side, weight: block.heading ? .semibold : .regular)
         return readingFont == "system" ? base : UIFont(descriptor: base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: side)
     }
+
+    // MARK: The words one chooses
+
+    private func choose(_ view: UITextView, range: NSRange, box: CGRect, block: PDFReadingBlock, page: Int) {
+        let documentID = workspace.documentID, fingerprint = workspace.pdfFingerprint
+        hand.choose(view, range: range, text: SelectableChatText.passage(in: block.text, range: range), box: box) { act in
+            use(range, block: block, page: page, documentID: documentID, fingerprint: fingerprint, then: act)
+        }
+    }
+    private func note(_ passage: DocumentPassage) { workspace.annotationDraft = AnnotationDraft(passage: passage) }
 
     /// The chosen words, with their place in the PDF; none is guessed.
     private func use(_ range: NSRange, block: PDFReadingBlock, page: Int, documentID: UUID, fingerprint: String?, then act: (DocumentPassage) -> Void) {
@@ -192,12 +369,37 @@ struct PDFReadingView: View {
                 result += block.ranges(inside: regions, page: index).map { PDFReadingHighlight(range: $0, color: color, underline: false) }
             }
         }
+        // The note is written under the passage, or its sign stands in the margin.
+        if notesInText { for index in result.indices { result[index].hasNote = false } }
         // A note sign once, at the end of the passage, even when the mark spans several pieces.
         var noted = Set<String>()
         for index in result.indices.reversed() where result[index].hasNote {
             if !noted.insert(result[index].markID ?? "").inserted { result[index].hasNote = false }
         }
         return result
+    }
+
+    private struct Note: Identifiable { let id: String; let ink: AnnotationInk; let text: String }
+    /// The notes whose passage ends in this block, one time each.
+    private func notes(under block: PDFReadingBlock, page: Int) -> [Note] {
+        guard notesInText else { return [] }
+        let pages = block.pages
+        return notes { index, box in pages.contains(index) && !block.ranges(inside: [box], page: index).isEmpty }
+    }
+    private func notes(on visual: PDFReadingVisual, page: Int) -> [Note] {
+        guard notesInText else { return [] }
+        return notes { index, box in index == page && visual.bounds.contains(CGPoint(x: box.midX, y: box.midY)) }
+    }
+    private func notes(where ends: (Int, CGRect) -> Bool) -> [Note] {
+        var found: [Note] = []
+        for mark in workspace.documentPDFMarks where !mark.note.isEmpty {
+            if let last = mark.regions.last, ends(last.page, last.bounds) { found.append(Note(id: mark.id.uuidString, ink: mark.color, text: mark.note)) }
+        }
+        for mark in workspace.documentSharedPDFMarks where !mark.displayNote.isEmpty {
+            guard let sheet = workspace.pdfDocument?.page(at: mark.page - 1), let last = mark.rects.last.flatMap({ SharedPDFMark.bounds($0, on: sheet) }) else { continue }
+            if ends(mark.page - 1, last) { found.append(Note(id: "mac:" + mark.id, ink: mark.ink, text: mark.displayNote)) }
+        }
+        return found
     }
 
     private func open(_ id: String) {
@@ -208,21 +410,47 @@ struct PDFReadingView: View {
         }
     }
 
+    // MARK: Figures
+
+    private func show(_ visual: PDFReadingVisual, image: UIImage, page: Int) {
+        let name = switch visual.kind {
+        case .figure: visual.figure.map { "Figure \($0)" } ?? "Figure"
+        case .table: visual.figure.map { "Tableau \($0.dropFirst().uppercased())" } ?? "Tableau"
+        case .equation: visual.number.map { "Équation \($0)" } ?? "Équation"
+        case .page: "Page \(page + 1)"
+        }
+        figure = Figure(name: name, image: visual.inked ? ReadingPictures.onWhite(image) : image, page: page)
+    }
+    private func closer(_ figure: Figure) -> some View {
+        FigureCanvas(image: figure.image, name: figure.name)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                SheetBar(figure.name) {
+                    RoundGlassButton("Voir dans le PDF", symbol: "doc.text") { self.figure = nil; workspace.showPDFPage(figure.page) }
+                }
+            }
+            .background(AtelierTheme.background)
+            .presentationDetents([.medium, .large]).presentationCornerRadius(36)
+    }
+
+    /// The caption of a figure, « 9 », or of a table, « t2 », at the start of a line of the PDF.
+    static func caption(of number: String) -> NSRegularExpression? {
+        let table = number.hasPrefix("t"), digits = NSRegularExpression.escapedPattern(for: table ? String(number.dropFirst()) : number)
+        return try? NSRegularExpression(pattern: #"(?mi)^\s*(?:"# + (table ? "Table|Tableau|Tab\\." : "Figure|Fig\\.") + #")\s*"# + digits + #"\s*(?:[.:|]|$)"#)
+    }
     /// A mention such as « Figure 9a » opens that figure, found by its caption anywhere in the article.
     private func showFigure(_ number: String) {
-        guard let document = workspace.pdfDocument else { return }
-        let caption = try? NSRegularExpression(pattern: #"(?m)^\s*(?:Figure|Fig\.)\s*"# + NSRegularExpression.escapedPattern(for: number) + #"\s*[.:]"#)
-        guard let index = (0..<document.pageCount).first(where: { index in
+        guard let document = workspace.pdfDocument, let caption = Self.caption(of: number) else { return }
+        let index = (0..<document.pageCount).first { index in
             guard let text = document.page(at: index)?.string else { return false }
-            return caption?.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
-        }) else { return }
-        let documentID = workspace.documentID, fingerprint = workspace.pdfFingerprint, bytes = workspace.documentBytes
+            return caption.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
+        }
+        guard let index else { return }
         Task {
-            await model.load(page: index, documentID: documentID, bytes: bytes, fingerprint: fingerprint)
-            if let visual = model.content(index, documentID: documentID, fingerprint: fingerprint)?.blocks.compactMap(\.visual).first(where: { $0.figure == number }),
-               let image = UIImage(data: visual.image) {
-                figure = Figure(name: "Figure \(number)", image: image, page: index)
-            } else { position = index }
+            await load(index)
+            let page = model.content(index, documentID: workspace.documentID, fingerprint: workspace.pdfFingerprint)
+            if let block = page?.blocks.first(where: { $0.visual?.figure == number }), let visual = block.visual, let image = UIImage(data: visual.image) {
+                show(visual, image: image, page: index)
+            } else { workspace.show(PDFSpot(page: index)) }
         }
     }
 }

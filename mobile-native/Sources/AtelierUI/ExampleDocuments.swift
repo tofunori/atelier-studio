@@ -308,67 +308,25 @@ extension ExampleWorkspace {
         workspace.pdfPassage = nil
     }
     private static func mark(_ words: String, ink: AnnotationInk, note: String = "", in workspace: WorkspaceModel) {
-        guard let document = workspace.pdfDocument, let pattern = PDFFinder.pattern(words) else { return }
+        guard let found = find(words, in: workspace.pdfDocument), let passage = workspace.passage(of: found.words) else { return }
+        try? workspace.savePDFMark(passage: passage, style: .highlight, note: note, ink: ink)
+    }
+    private static func find(_ words: String, in document: PDFDocument?) -> (page: Int, words: PDFSelection)? {
+        guard let document, let pattern = PDFFinder.pattern(words) else { return nil }
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index), let text = page.string,
                   let found = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]),
-                  let passage = workspace.passage(of: page.selection(for: NSRange(found, in: text))) else { continue }
-            try? workspace.savePDFMark(passage: passage, style: .highlight, note: note, ink: ink)
-            return
+                  let selection = page.selection(for: NSRange(found, in: text)) else { continue }
+            return (index, selection)
         }
+        return nil
     }
-    /// Four pages of an invented article, with a figure and an outline.
-    static func article() -> Data {
-        let size = CGSize(width: 420, height: 595)
-        func face(_ points: CGFloat, _ traits: UIFontDescriptor.SymbolicTraits = []) -> UIFont {
-            let plain = UIFont(name: "TimesNewRomanPSMT", size: points) ?? .systemFont(ofSize: points)
-            return plain.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: points) } ?? plain
-        }
-        let pages: [(heading: String, paragraphs: [String])] = [
-            ("1  Introduction", ["Dust layers exposed late in the season lower the albedo of bare ice. The effect is small while snow covers the glacier and grows as soon as the ice is exposed. We ask how much of the change seen in an invented record follows the deposition of the previous weeks.",
-                                 "Discharge peaked in the afternoon of the warmest days, two to three hours after the lowest albedo. This delay is short enough for daily data to keep the two signals together."]),
-            ("2  Data and methods", ["Nine summers are used. Each value is the mean of the clear days of July and August. The albedo of snow and that of ice are kept apart, because a mixture of both would follow the snow line and not the surface.",
-                                     "The decline is strongest where snow leaves first. We therefore fit one slope for each region and let the regions share what they have in common. A region with few glaciers is drawn toward the mean, and its interval stays wide."]),
-            ("3  Results", ["Two summers carry most of the trend. Without them the slope keeps its sign and loses a third of its size. The figure shows the albedo of both surfaces for the nine summers."]),
-            ("4  Discussion", ["The model does not separate the effect of deposition from that of temperature. Both are high in the same summers. We treat this as an uncertainty of the result and not as a correction.",
-                               "Rain can wash the surface within a day, and fresh snow hides it for a week. A record of the days after such events would help more than a longer series."])
-        ]
-        let drawn = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
-            for (index, page) in pages.enumerated() {
-                context.beginPage()
-                var top: CGFloat = 44
-                func write(_ text: String, _ font: UIFont, gap: CGFloat, color: UIColor = .black) {
-                    let style = NSMutableParagraphStyle(); style.lineSpacing = 2.5
-                    let line = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
-                    let height = ceil(line.boundingRect(with: CGSize(width: size.width - 88, height: 500), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
-                    line.draw(with: CGRect(x: 44, y: top, width: size.width - 88, height: height + 2), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                    top += height + gap
-                }
-                if index == 0 {
-                    write("Glacier albedo and wildfire smoke in western Canada", face(17, .traitBold), gap: 10)
-                    write("A. Exemple, B. Solberg and C. Roy", face(10.5), gap: 18)
-                    write("Abstract. We follow the summer albedo of an invented set of glaciers over nine years. Dust and soot lower it most where bare ice is exposed early, and little where snow lasts.", face(10, .traitItalic), gap: 18)
-                }
-                write(page.heading, face(12.5, .traitBold), gap: 7)
-                for paragraph in page.paragraphs { write(paragraph, face(11), gap: 9) }
-                if index == 2, let chart = figure(seed: 3).flatMap(UIImage.init(data:)) {
-                    chart.draw(in: CGRect(x: 44, y: top + 6, width: 332, height: 221)); top += 238
-                    write("Figure 1. Albedo of snow (top) and of ice (bottom), invented data.", face(9.5), gap: 9)
-                }
-                let number = NSAttributedString(string: "\(index + 1)", attributes: [.font: face(9.5), .foregroundColor: UIColor.darkGray])
-                number.draw(at: CGPoint(x: size.width / 2 - 2, y: size.height - 34))
-            }
-        }
-        guard let document = PDFDocument(data: drawn) else { return drawn }
-        let root = PDFOutline()
-        for (index, page) in pages.enumerated() {
-            guard let sheet = document.page(at: index) else { continue }
-            let entry = PDFOutline()
-            entry.label = page.heading.replacingOccurrences(of: "  ", with: ". ")
-            entry.destination = PDFDestination(page: sheet, at: CGPoint(x: 0, y: size.height))
-            root.insertChild(entry, at: index)
-        }
-        document.outlineRoot = root
-        return document.dataRepresentation() ?? drawn
+    /// Where words of the article stand.
+    static func place(of words: String, in workspace: WorkspaceModel) -> PDFSpot? {
+        guard let found = find(words, in: workspace.pdfDocument), let page = workspace.pdfDocument?.page(at: found.page) else { return nil }
+        let line = found.words.selectionsByLine().first ?? found.words, box = line.bounds(for: page)
+        return PDFSpot(page: found.page, point: CGPoint(x: box.midX, y: box.midY))
     }
+    /// An invented article in two columns, with a figure, a table, an equation and an outline.
+    static func article() -> Data { ExampleArticle.data(figure: figure(seed: 3)) }
 }

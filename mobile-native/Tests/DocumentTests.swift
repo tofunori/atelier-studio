@@ -160,7 +160,7 @@ final class DocumentTests: XCTestCase {
     @MainActor func testThePlanOfAPdfNamesItsPages() throws {
         let headings = PDFHeading.all(in: try XCTUnwrap(PDFDocument(data: ExampleWorkspace.article())))
         XCTAssertEqual(headings.map(\.title), ["1. Introduction", "2. Data and methods", "3. Results", "4. Discussion"])
-        XCTAssertEqual(headings.map(\.page), [0, 1, 2, 3])
+        XCTAssertEqual(headings.map(\.page), [0, 0, 1, 1])
     }
     @MainActor func testAFingerAlongALineMarksWholeWords() throws {
         let document = try XCTUnwrap(PDFDocument(data: ExampleWorkspace.article())), page = try XCTUnwrap(document.page(at: 0))

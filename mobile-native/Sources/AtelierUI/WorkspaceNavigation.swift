@@ -200,9 +200,9 @@ extension WorkspaceModel {
         let known = savedDocuments[LibraryModel.documentID(article.key)] != nil
         try await library.open(article, workspace: self)
         pdfSought = words
-        if let page { showPDFPage(page - 1) }
+        if let page { show(PDFSpot(page: page - 1)) }
         // Read further on the Mac, and never here.
-        else if !known, let place = article.at { showPDFPage(place.page - 1) }
+        else if !known, let place = article.at { show(PDFSpot(page: place.page - 1)) }
     }
     func openArticle(_ article: LibraryArticle, page: Int? = nil, finding words: String? = nil) async {
         do { try await read(article, page: page, finding: words) }

@@ -351,9 +351,12 @@ struct LibraryNote: Codable, Identifiable {
     func open(_ article: LibraryArticle, workspace: WorkspaceModel) async throws {
         let data = try await pdf(article.key, using: workspace.gallery)
         let item = GalleryArtifact(id: Self.documentID(article.key), name: article.pdfFile ?? "\(article.title).pdf", data: data)
+        let known = workspace.documentID == item.id || workspace.savedDocuments[item.id] != nil
         try workspace.openArtifact(item, data: data)
         workspace.currentArticle = article
         workspace.documentOrigin = .articles
+        // An article one has already read stays as one left it.
+        if !known, PDFSpot.opensText, workspace.pdfReadable { workspace.documentMode = .reading }
         workspace.nameOpenFile(article)
     }
     func sync(_ draft: AnnotationDraft, using gallery: GalleryModel) async throws {

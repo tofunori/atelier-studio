@@ -315,8 +315,6 @@ struct PaperPanel<Top: View>: View {
     var sized = true
     let close: () -> Void
     @ViewBuilder let top: Top
-    @AppStorage("atelier.documentSize") private var size = 19.0
-    @AppStorage("atelier.paper") private var paper = ReadingPaper.auto
     private var alone: Bool { Top.self == EmptyView.self }
     private var done: some View { DockButton(label: "Fermer", symbol: "checkmark", action: close) }
     var body: some View {
@@ -324,24 +322,41 @@ struct PaperPanel<Top: View>: View {
             if !alone { HStack(spacing: 10) { top; done } }
             if sized {
                 HStack(spacing: 14) {
-                    Text("A").font(.system(size: 15, design: .serif)).foregroundStyle(AtelierTheme.text2)
-                    Slider(value: $size, in: 15...29, step: 1).tint(AtelierTheme.text2).accessibilityLabel("Taille du texte")
-                    Text("A").font(.system(size: 25, design: .serif)).foregroundStyle(AtelierTheme.text2)
+                    TextSizeSlider()
                     if alone { done }
                 }
             }
-            HStack(spacing: 8) {
-                ForEach(ReadingPaper.allCases, id: \.self) { value in
-                    Button { paper = value } label: {
-                        HStack(spacing: 8) {
-                            swatch(value).frame(width: 20, height: 20).clipShape(Circle()).overlay { Circle().strokeBorder(AtelierTheme.separator) }
-                            Text(value.title).font(.subheadline.weight(paper == value ? .medium : .regular)).foregroundStyle(AtelierTheme.text)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(paper == value ? AtelierTheme.fill : .clear, in: Capsule()).contentShape(Capsule())
+            PaperChoice()
+        }
+    }
+}
+/// From a small « A » to a large one.
+struct TextSizeSlider: View {
+    @AppStorage("atelier.documentSize") private var size = 19.0
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("A").font(.system(size: 15, design: .serif))
+            Slider(value: $size, in: 15...29, step: 1).tint(AtelierTheme.text2).accessibilityLabel("Taille du texte")
+            Text("A").font(.system(size: 25, design: .serif))
+        }
+        .foregroundStyle(AtelierTheme.text2)
+    }
+}
+/// The three papers: that of the phone, cream, night.
+struct PaperChoice: View {
+    @AppStorage("atelier.paper") private var paper = ReadingPaper.auto
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(ReadingPaper.allCases, id: \.self) { value in
+                Button { paper = value } label: {
+                    HStack(spacing: 8) {
+                        swatch(value).frame(width: 20, height: 20).clipShape(Circle()).overlay { Circle().strokeBorder(AtelierTheme.separator) }
+                        Text(value.title).font(.subheadline.weight(paper == value ? .medium : .regular)).foregroundStyle(AtelierTheme.text)
                     }
-                    .buttonStyle(.plain).accessibilityAddTraits(paper == value ? .isSelected : [])
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(paper == value ? AtelierTheme.fill : .clear, in: Capsule()).contentShape(Capsule())
                 }
+                .buttonStyle(.plain).accessibilityAddTraits(paper == value ? .isSelected : [])
             }
         }
     }

@@ -72,7 +72,8 @@ extension WorkspaceModel {
         if !note.isEmpty { pendingDocumentPrompt = note }
         addDocumentPassageToChat(passage)
     }
-    func showPDFPage(_ index: Int) { pdfPage = max(0, min(index, (pdfDocument?.pageCount ?? 1) - 1)); pdfNavigationRequest = UUID(); documentMode = .pdf }
+    /// The page itself, even while one reads the text.
+    func showPDFPage(_ index: Int) { documentMode = .pdf; show(PDFSpot(page: index)) }
 
     /// The notes of a PDF, in the order of its pages, those of the Mac among them.
     var pdfEntries: [NoteEntry] {
@@ -94,7 +95,7 @@ extension WorkspaceModel {
     }
     private func entry(for mark: SharedPDFMark) -> NoteEntry {
         var entry = NoteEntry(id: "mac-" + mark.id, quote: mark.text, note: mark.displayNote, ink: mark.ink, place: "p. \(mark.page)",
-                              fromMac: true, open: { self.showPDFPage(mark.page - 1) })
+                              fromMac: true, open: { self.showPDFMark(mark) })
         entry.cite = { self.citePDF(self.passage(for: mark), note: mark.displayNote) }
         return entry
     }

@@ -128,6 +128,9 @@ final class WorkspaceModel {
     @ObservationIgnored var sendPDFMarksAgain = false
     var pdfFingerprint = ""
     var pdfNavigationRequest = UUID()
+    /// Where one reads on the page, for the text to open there, and the page after the text.
+    @ObservationIgnored var pdfSpot: PDFSpot?
+    @ObservationIgnored var pdfWords: (fingerprint: String, enough: Bool)?
     /// Words to find in the PDF that opens.
     var pdfSought: String?
     var pendingDocumentPrompt: String?
@@ -208,12 +211,14 @@ final class WorkspaceModel {
         // Reuse a still mounted PDFKit page and its transient markings,
         // without keeping the reader alive on behalf of the history.
         weak var reader: PDFDocument? = nil
+        /// The place one had reached on that page.
+        var spot: PDFSpot? = nil
     }
     func saveCurrentDocument() {
         guard sourceAvailable || !pdfFingerprint.isEmpty else { return }
         savedDocuments[documentID] = DocumentState(source: source, sourceName: sourceName, pdfName: pdfName,
             sourceAvailable: sourceAvailable, page: pdfPage, mode: documentMode, pdfFingerprint: pdfFingerprint,
-            reader: pdfDocument)
+            reader: pdfDocument, spot: pdfSpot?.page == pdfPage ? pdfSpot : nil)
     }
     func openArtifact(_ item: GalleryArtifact, data: Data) throws {
         if let documentReview { documentReviewSessions[documentID] = documentReview }
@@ -227,6 +232,7 @@ final class WorkspaceModel {
         let incomingFingerprint = item.ext == "pdf" ? PDFAnnotations.fingerprint(data) : ""
         let drawn = item.isImage || item.isDrawing(data)
         let incomingText = incomingFingerprint.isEmpty && !drawn ? String(data: data, encoding: .utf8) : nil
+        var place: PDFSpot?
         if let saved = savedDocuments[item.id], saved.sourceAvailable,
            originalSources[item.id] != saved.source || originalSources[item.id] == incomingText {
             source = saved.source; sourceName = saved.sourceName; pdfName = saved.pdfName
@@ -239,6 +245,7 @@ final class WorkspaceModel {
             if let document = pdfDocument, let saved = savedDocuments[item.id], saved.pdfFingerprint == incomingFingerprint {
                 pdfPage = max(0, min(saved.page, document.pageCount - 1))
                 documentMode = saved.mode
+                place = saved.spot?.page == pdfPage ? saved.spot : nil
             }
             if sourceAvailable, let previous = originalSources[item.id], previous != source {
                 comparisonSources[item.id] = previous
@@ -247,6 +254,7 @@ final class WorkspaceModel {
             }
             if sourceAvailable { originalSources[item.id] = source }
         }
+        pdfSpot = place
         currentArticle = nil; documentOrigin = .gallery; editingSource = false
         remoteDocumentChanged = sourceAvailable && incomingText != nil && originalSources[item.id] != incomingText
         if remoteDocumentChanged, let incomingText {
