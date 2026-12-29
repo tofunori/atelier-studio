@@ -9,6 +9,8 @@ import SwiftUI
         var pinned: Set<String> = []
         /// Hidden until something new happens in the chat.
         var archivedAt: [String: Date] = [:]
+        /// The starred models, by assistant. Optional: older preferences have none.
+        var favoriteModels: [String: Set<String>]?
     }
     var settings: Settings { didSet { if settings != oldValue { save() } } }
     @ObservationIgnored private let defaults: UserDefaults
@@ -36,6 +38,13 @@ import SwiftUI
     func setPinned(_ id: String, _ on: Bool) { if on { settings.pinned.insert(id) } else { settings.pinned.remove(id) } }
     func archive(_ id: String, at date: Date = .now) { settings.archivedAt[id] = date; settings.pinned.remove(id) }
     func unarchive(_ id: String) { settings.archivedAt[id] = nil }
+    func favoriteModels(of assistant: String) -> Set<String> { settings.favoriteModels?[assistant] ?? [] }
+    func isFavorite(_ model: String, of assistant: String) -> Bool { favoriteModels(of: assistant).contains(RemoteChatModel.Provider.base(model)) }
+    func setFavorite(_ model: String, of assistant: String, _ on: Bool) {
+        var models = favoriteModels(of: assistant)
+        if on { models.insert(RemoteChatModel.Provider.base(model)) } else { models.remove(RemoteChatModel.Provider.base(model)) }
+        settings.favoriteModels = (settings.favoriteModels ?? [:]).merging([assistant: models]) { _, new in new }
+    }
     func isArchived(_ thread: RemoteChatModel.Thread) -> Bool {
         guard let date = settings.archivedAt[thread.conversationID] else { return false }
         return (thread.lastActivity ?? .distantPast) <= date
@@ -85,8 +94,10 @@ struct HomeFeed: Equatable {
     var recent: [RemoteChatModel.Thread] = []
 
     @MainActor static func make(threads: [RemoteChatModel.Thread], conversations: [RemoteChatModel.Thread], reviews: [DocumentReviewNotice],
-                                answered: Set<String>, preferences: ChatPreferences, project: String? = nil, hidden: Set<String> = [], limit: Int = 12) -> HomeFeed {
+                                answered: Set<String>, preferences: ChatPreferences, project: String? = nil, hidden: Set<String> = [], folders: Set<String> = [], limit: Int = 12) -> HomeFeed {
         var feed = HomeFeed()
+        /// A chat without a project works in a folder of its own.
+        func place(_ thread: RemoteChatModel.Thread) -> String { thread.projectId.map { folders.contains($0) ? "" : $0 } ?? "" }
         var requests: [String: Waiting] = [:]
         for thread in threads {
             for request in thread.attention?.requests ?? [] where !answered.contains(request.requestId) {
@@ -110,7 +121,7 @@ struct HomeFeed: Equatable {
         let busy = Set(feed.working.map(\.conversationID))
         let quiet = conversations.filter { thread in
             thread.parentId == nil && !busy.contains(thread.conversationID) && !preferences.isArchived(thread)
-                && (project.map { $0 == thread.projectId ?? "" } ?? !hidden.contains(thread.projectId ?? ""))
+                && (project.map { $0 == place(thread) } ?? !hidden.contains(place(thread)))
         }
         let pinned = quiet.filter { preferences.settings.pinned.contains($0.conversationID) }
         let others = quiet.filter { !preferences.settings.pinned.contains($0.conversationID) }
@@ -156,6 +167,9 @@ struct HomeFeed: Equatable {
         var threads: [RemoteChatModel.Thread]
         var projects: [Project]
         var at: Date
+        /// The assistants and their models, and when the Mac gave them.
+        var assistants: RemoteChatModel.ProviderList?
+        var assistantsAt: Date?
     }
     nonisolated static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("home.json")
 
@@ -172,6 +186,7 @@ struct HomeFeed: Equatable {
               let data = try? Data(contentsOf: file), let copy = try? JSONDecoder().decode(Copy.self, from: data) else { return }
         workspace.chat.threads = copy.threads
         if workspace.gallery.projects.isEmpty { workspace.gallery.projects = copy.projects.map { .init(projectId: $0.id, name: $0.name) } }
+        if let assistants = copy.assistants { workspace.chat.restore(assistants, at: copy.assistantsAt) }
         seenAt = copy.at
     }
     func save(_ workspace: WorkspaceModel, to file: URL = HomeModel.file) {
@@ -181,7 +196,10 @@ struct HomeFeed: Equatable {
             threads[index].attention?.step = nil
         }
         let projects = workspace.gallery.projects.map { Copy.Project(id: $0.id, name: $0.name) }
-        guard let data = try? JSONEncoder().encode(Copy(threads: threads, projects: projects, at: seenAt ?? .now)) else { return }
+        let chat = workspace.chat, assistants = RemoteChatModel.ProviderList(providers: chat.providers, accepts: chat.accepts)
+        let copy = Copy(threads: threads, projects: projects, at: seenAt ?? .now,
+                        assistants: chat.providers.isEmpty ? nil : assistants, assistantsAt: chat.providersAt)
+        guard let data = try? JSONEncoder().encode(copy) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
@@ -195,6 +213,9 @@ struct HomeFeed: Equatable {
             if workspace.gallery.projects.isEmpty || everything { try await workspace.gallery.loadProjects() }
             reach = .live; tailscaleOff = false; seenAt = now
             if workspace.chat.threads != before { save(workspace) }
+            // Asked again each time it is missing: a phone that woke before the
+            // Mac used to stay without any model until the app was closed.
+            Task { await refreshAssistants(workspace, now: now) }
         } catch is CancellationError { return }
         catch {
             guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
@@ -210,6 +231,11 @@ struct HomeFeed: Equatable {
             // minute: the list of chats never waits for them.
             Task { await calculations.refresh(using: workspace.gallery) }
         }
+    }
+    private func refreshAssistants(_ workspace: WorkspaceModel, now: Date) async {
+        let chat = workspace.chat, before = chat.providersAt
+        try? await chat.refreshProviders(using: workspace.gallery, olderThan: 600, now: now)
+        if chat.providersAt != before { save(workspace) }
     }
     private func refreshReviews(_ gallery: GalleryModel) async {
         guard reviewsMissing != gallery.connectionRevision else { return }
@@ -228,6 +254,8 @@ struct HomeFeed: Equatable {
         do {
             try await workspace.chat.respond(to: request.requestId, in: request.forThreadId ?? thread.id, with: response, using: workspace.gallery)
             if opened == "request:" + request.requestId { opened = nil }
+            // The plan is accepted: the chat goes back to work with its usual permissions.
+            if request.isPlan, request.approves(response) { workspace.chat.leavePlan(thread.conversationID) }
         } catch is CancellationError {}
         catch { failures[request.requestId] = error.localizedDescription }
     }

@@ -840,6 +840,9 @@ struct SendBody {
     effort: Option<String>,
     #[serde(default)]
     permission_mode: Option<String>,
+    /// Le mode que reprend le chat une fois son plan accepté.
+    #[serde(default)]
+    permission_mode_before_plan: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -853,15 +856,18 @@ struct EditMessageBody {
     model: Option<String>,
     effort: Option<String>,
     #[serde(default)] permission_mode: Option<String>,
+    #[serde(default)] permission_mode_before_plan: Option<String>,
 }
 
+/// Ce que la passerelle laisse passer avec un message. `live_providers` le dit
+/// à l'iPhone : il ne propose rien qu'un Mac plus ancien refuserait.
+const PERMISSION_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "bypassPermissions", "auto"];
+const EFFORTS: [&str; 9] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"];
+
 fn requested_permission_mode(mode: Option<&str>) -> ApiResult<&'static str> {
-    match mode {
-        None | Some("default") => Ok("default"),
-        Some("acceptEdits") => Ok("acceptEdits"),
-        Some("bypassPermissions") => Ok("bypassPermissions"),
-        _ => Err(ApiError::bad_request("invalid_permission_mode", "Mode d’autorisation invalide")),
-    }
+    let mode = mode.unwrap_or("default");
+    PERMISSION_MODES.into_iter().find(|known| *known == mode)
+        .ok_or_else(|| ApiError::bad_request("invalid_permission_mode", "Mode d’autorisation invalide"))
 }
 
 fn check_provider_permission(provider: &str, mode: &str) -> ApiResult<()> {
@@ -886,7 +892,7 @@ async fn edit_message(State(state): State<GatewayState>, headers: HeaderMap,
     }
     if body.file_ids.len() > 6 { return Err(ApiError::bad_request("too_many_files", "Six pièces jointes maximum")); }
     if let Some(effort) = body.effort.as_deref() {
-        if !["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&effort) {
+        if !EFFORTS.contains(&effort) {
             return Err(ApiError::bad_request("invalid_effort", "Niveau de réflexion invalide"));
         }
     }
@@ -919,6 +925,7 @@ async fn edit_message(State(state): State<GatewayState>, headers: HeaderMap,
             thread_id:body.request_id.clone(), prompt:body.prompt, client_request_id:body.request_id.clone(),
             client_message_id:Some(body.request_id.clone()), file_ids:body.file_ids,
             model:body.model.clone(), effort:body.effort, permission_mode:body.permission_mode,
+            permission_mode_before_plan:body.permission_mode_before_plan,
         })).await?;
         if sent.0["proxied"] != true { return Err(ApiError::new(StatusCode::BAD_GATEWAY, "edit_unconfirmed", "Envoi non confirmé. La version originale est conservée ; réessaie pour vérifier.")); }
     }
@@ -962,8 +969,16 @@ async fn send_msg(
         if let Some(thread) = g.threads.get(&body.thread_id) { check_provider_permission(&thread.provider, requested_permission)?; }
         requested_permission
     };
+    let before_plan = match body.permission_mode_before_plan.as_deref() {
+        Some(mode) if permission_mode == "plan" => {
+            let mode = requested_permission_mode(Some(mode))?;
+            if let Some(thread) = g.threads.get(&body.thread_id) { check_provider_permission(&thread.provider, mode)?; }
+            Some(mode)
+        }
+        _ => None,
+    };
     if let Some(effort) = body.effort.as_deref() {
-        if !["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&effort) {
+        if !EFFORTS.contains(&effort) {
             return Err(ApiError::bad_request("invalid_effort", "niveau de réflexion invalide"));
         }
     }
@@ -1088,6 +1103,7 @@ async fn send_msg(
                 "attachments": image_paths.iter().map(|path| json!({"path":path})).collect::<Vec<_>>(),
                 "title": thread.title,
                 "permissionMode": permission_mode,
+                "permissionModeBeforePlan": before_plan,
                 "clientMessageId": body.client_message_id,
             }),
         )
@@ -1826,7 +1842,9 @@ async fn query_readonly(state: &GatewayState, device: &str, query: Value, expect
 async fn live_providers(State(state): State<GatewayState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     guard_headers(&state, &headers).await?;
     let device = require_device(&state, &headers, Scope::ChatRead).await?;
-    query_readonly(&state, &format!("{}-catalog",device.device_id), json!({"type":"providerStatus"}), "providerStatus").await.map(Json)
+    let mut catalog = query_readonly(&state, &format!("{}-catalog",device.device_id), json!({"type":"providerStatus"}), "providerStatus").await?;
+    catalog["accepts"] = json!({"permissionModes": PERMISSION_MODES, "efforts": EFFORTS});
+    Ok(Json(catalog))
 }
 
 async fn live_events(State(state): State<GatewayState>, headers: HeaderMap, Path(thread_id): Path<String>) -> ApiResult<Response> {

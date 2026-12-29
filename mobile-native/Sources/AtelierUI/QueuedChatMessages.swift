@@ -106,11 +106,13 @@ private struct WaitingBubble: View {
 
 /// The small button inside a pill or beside a status.
 struct PillButtonStyle: ButtonStyle {
+    /// On a ground that already has the colour of a control.
+    var strong = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.medium)).foregroundStyle(AtelierTheme.text)
             .padding(.horizontal, 13).frame(minHeight: 34)
-            .background(AtelierTheme.control, in: Capsule())
+            .background(strong ? AtelierTheme.controlStrong : AtelierTheme.control, in: Capsule())
             .frame(minHeight: 44).contentShape(Rectangle())
             .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
     }

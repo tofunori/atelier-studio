@@ -139,11 +139,11 @@ struct HomeView: View {
 
     @ViewBuilder private func recent(_ threads: [RemoteChatModel.Thread]) -> some View {
         SectionTitle("Chats récents") {
-            if workspace.gallery.projects.count > 1 {
+            if workspace.gallery.namedProjects.count > 1 {
                 Menu {
                     Picker("Projet", selection: $workspace.home.project) {
                         Text("Tous les projets").tag(String?.none)
-                        ForEach(workspace.gallery.projects) { Text($0.name).tag(String?.some($0.id)) }
+                        ForEach(workspace.gallery.namedProjects) { Text($0.name).tag(String?.some($0.id)) }
                         Text("Sans projet").tag(String?.some(""))
                     }
                 } label: {
@@ -315,7 +315,7 @@ struct ProjectPicker: View {
     var body: some View {
         SheetFrame("Projet") {
             VStack(spacing: 0) {
-                ForEach(workspace.gallery.projects) { project in row(project.name, id: project.id, letters: workspace.projectSymbols[project.name]) }
+                ForEach(workspace.gallery.namedProjects) { project in row(project.name, id: project.id, letters: workspace.projectSymbols[project.name]) }
                 row("Sans projet", id: "", letters: nil)
             }
         }
@@ -337,14 +337,23 @@ struct SheetBar<Trailing: View>: View {
     var back: (() -> Void)?
     @ViewBuilder var trailing: Trailing
     @Environment(\.dismiss) private var dismiss
-    init(_ title: String, back: (() -> Void)? = nil, @ViewBuilder trailing: () -> Trailing) { self.title = title; self.back = back; self.trailing = trailing() }
+    /// What the cross does when it must do more than close.
+    var close: (() -> Void)?
+    var subtitle: String?
+    init(_ title: String, subtitle: String? = nil, back: (() -> Void)? = nil, close: (() -> Void)? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title; self.subtitle = subtitle; self.back = back; self.close = close; self.trailing = trailing()
+    }
     var body: some View {
         ZStack {
-            Text(title).font(.body.weight(.semibold)).foregroundStyle(AtelierTheme.text).lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, 58).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 1) {
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(AtelierTheme.text).lineLimit(1).truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
+                if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1) }
+            }
+            .padding(.horizontal, 58)
             HStack {
                 if let back { RoundGlassButton("Retour", symbol: "chevron.left", action: back) }
-                else { RoundGlassButton("Fermer", symbol: "xmark") { dismiss() } }
+                else { RoundGlassButton("Fermer", symbol: "xmark") { if let close { close() } else { dismiss() } } }
                 Spacer()
                 trailing
             }
@@ -356,24 +365,43 @@ struct SheetBar<Trailing: View>: View {
 /// Every sheet of the app: its head, and its content that slides under it.
 struct SheetFrame<Content: View, Trailing: View>: View {
     let title: String
+    var subtitle: String?
     /// A page inside the sheet goes back; the first one closes it.
     var back: (() -> Void)?
+    var close: (() -> Void)?
+    /// The sheet is as tall as what it holds, and no more.
+    var fits = false
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
-    init(_ title: String, back: (() -> Void)? = nil, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title; self.back = back; self.content = content(); self.trailing = trailing()
+    @State private var height: CGFloat = 0
+    init(_ title: String, subtitle: String? = nil, back: (() -> Void)? = nil, close: (() -> Void)? = nil, fits: Bool = false, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title; self.subtitle = subtitle; self.back = back; self.close = close; self.fits = fits; self.content = content(); self.trailing = trailing()
     }
     var body: some View {
         VStack(spacing: 0) {
-            SheetBar(title, back: back) { trailing }
-            ScrollView { content.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24) }
-                .scrollBounceBehavior(.basedOnSize)
+            SheetBar(title, subtitle: subtitle, back: back, close: close) { trailing }
+            ScrollView {
+                content.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if fits { height = $0 } }
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .modifier(FittedSheet(fits: fits, height: height))
         .background(AtelierTheme.background)
         .presentationCornerRadius(36)
         .presentationBackground(AtelierTheme.background)
     }
 }
 extension SheetFrame where Trailing == EmptyView {
-    init(_ title: String, @ViewBuilder content: () -> Content) { self.init(title, content: content) { EmptyView() } }
+    init(_ title: String, subtitle: String? = nil, fits: Bool = false, @ViewBuilder content: () -> Content) {
+        self.init(title, subtitle: subtitle, fits: fits, content: content) { EmptyView() }
+    }
+}
+private struct FittedSheet: ViewModifier {
+    let fits: Bool
+    let height: CGFloat
+    func body(content: Content) -> some View {
+        // The head of the sheet : 14 above, 44, 8 below.
+        if fits { content.presentationDetents(height > 0 ? [.height(height + 66)] : [.large]) } else { content }
+    }
 }

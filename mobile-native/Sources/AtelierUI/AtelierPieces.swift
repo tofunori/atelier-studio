@@ -287,6 +287,14 @@ enum AtelierText {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
         return "\(parts.hour ?? 0):" + String(format: "%02d", parts.minute ?? 0)
     }
+    /// In a sentence: « à 21 h 24 », « hier à 21 h 24 », « le 12 déc. à 21 h 24 ».
+    static func at(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        let hour = "à \(parts.hour ?? 0) h " + String(format: "%02d", parts.minute ?? 0)
+        if calendar.isDate(date, inSameDayAs: now) { return hour }
+        let day = moment(date, now: now, calendar: calendar)
+        return (day == "hier" || day.hasSuffix(".") && day.count <= 4 ? day : "le " + day) + " " + hour
+    }
     /// « 5 s », « 2 min », « 1 h 05 ».
     static func duration(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded()))

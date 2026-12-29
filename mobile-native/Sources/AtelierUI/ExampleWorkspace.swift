@@ -47,13 +47,19 @@ import UIKit
         ]) ?? []
         workspace.chatPreferences.markRead("t5", at: now)
         workspace.chat.providers = decode([RemoteChatModel.Provider].self, [
-            ["id": "claude", "label": "Claude", "models": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"], "defaultModel": "claude-opus-5-6",
-             "efforts": ["low", "medium", "high", "xhigh", "max"], "ok": true, "modelLabels": ["claude-opus-5-6": "Opus 5.6", "claude-sonnet-5-6": "Sonnet 5.6", "claude-haiku-5-5": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2"],
-             "capabilities": ["permissionModes": ["default", "acceptEdits", "bypassPermissions"], "steering": true]],
-            ["id": "codex", "label": "Codex", "models": [String](), "defaultModel": "", "efforts": ["low", "medium", "high"], "ok": true, "capabilities": ["permissionModes": ["default", "bypassPermissions"]]],
-            ["id": "opencode", "label": "OpenCode", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true],
-            ["id": "antigravity", "label": "Antigravity", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true]
+            // As the gateway gives them: no names, only identifiers.
+            ["id": "claude", "label": "Claude Code", "models": ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], "defaultModel": "claude-opus-5-6[1m]",
+             "efforts": ["low", "medium", "high", "xhigh", "max", "ultracode"], "ok": true, "modelLabels": [String: String](),
+             "capabilities": ["permissionModes": ["default", "acceptEdits", "plan", "bypassPermissions", "auto"], "steering": true]],
+            ["id": "codex", "label": "Codex", "models": ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"], "defaultModel": "gpt-5.6-sol",
+             "efforts": ["low", "medium", "high", "xhigh", "max"], "ok": true, "capabilities": ["permissionModes": ["default", "acceptEdits", "plan", "bypassPermissions"], "steering": true]],
+            ["id": "opencode", "label": "OpenCode", "models": ["opencode-go/kimi-k3", "kimi-for-coding/k3", "opencode-go/kimi-k2.7-code", "opencode-go/glm-5.2", "opencode-go/minimax-m3", "openrouter/qwen/qwen3-coder", "openrouter/tencent/hy3:free", "openrouter/cohere/north-mini-code:free"],
+             "defaultModel": "opencode-go/kimi-k3", "efforts": ["minimal", "low", "medium", "high", "max"], "ok": true],
+            ["id": "antigravity", "label": "Antigravity", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true, "capabilities": ["permissionModes": ["default", "acceptEdits", "plan", "bypassPermissions"]]]
         ]) ?? []
+        workspace.chat.accepts = .init(permissionModes: ["default", "acceptEdits", "plan", "bypassPermissions", "auto"], efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"])
+        workspace.chat.providersAt = now
+        workspace.chatPreferences.settings.favoriteModels = ["claude": ["claude-fable-5-2", "claude-opus-5-6"], "opencode": ["opencode-go/kimi-k3", "opencode-go/glm-5.2"]]
         fillLibrary(workspace.library, now: now)
         workspace.home.reviews = [DocumentReviewNotice(fileId: "f-chapitre1.docx", projectId: "p1", name: "chapitre1.docx", count: 4, agent: "Claude", at: minutes(9))]
         workspace.home.calculations.snapshot = decode(CalculationSnapshot.self, [
@@ -117,8 +123,8 @@ import UIKit
         case "calculation-stopped": workspace.open(.calculations); workspace.open(.calculation("c4"))
         case "settings": workspace.open(.settings(.main))
         case "appearance": workspace.open(.settings(.appearance))
-        case "new-chat", "new-chat-place":
-            workspace.newChat = NewChatDraft(text: "Refais la carte de la figure 1, mais seulement avec les glaciers de plus de cinq kilomètres carrés.", files: Array(workspace.gallery.remoteItems.filter(\.isImage).prefix(1)), project: "p1", provider: "claude", model: "claude-opus-5-6", effort: "high")
+        case "new-chat", "new-chat-place", "new-chat-settings":
+            workspace.newChat = NewChatDraft(text: "Refais la carte de la figure 1, mais seulement avec les glaciers de plus de cinq kilomètres carrés.", files: Array(workspace.gallery.remoteItems.filter(\.isImage).prefix(1)), project: "p1", provider: scene == "new-chat-settings" ? "codex" : "claude", effort: scene == "new-chat-settings" ? "xhigh" : "high")
             workspace.path = WorkspacePath(tab: .home, routes: []); workspace.newChatRequested = true
         case _ where scene.hasPrefix("chat"): openChat(scene, in: workspace)
         case _ where scene.hasPrefix("pad"): fillPad(scene, in: workspace)
@@ -194,6 +200,12 @@ import UIKit
             workspace.draft = "Refais la figure avec cette pente et mets l’étiquette 2018 au-dessus"
             workspace.chat.attachments = Array(workspace.gallery.remoteItems.filter { $0.isImage || $0.ext == "csv" }.prefix(2))
             workspace.chat.quotePassage("L’été 2021 accentue la pente, il ne la crée pas.", from: "e8")
+        case "chat-settings-old":
+            workspace.home.reach = .asleep
+            workspace.chat.providersAt = Calendar.current.date(bySettingHour: 21, minute: 24, second: 0, of: .now)
+        case "chat-models":
+            workspace.chat.threads[0].provider = "opencode"; workspace.chat.selected?.provider = "opencode"
+            workspace.chat.model = "opencode-go/kimi-k3"
         case "chat-asleep":
             workspace.home.reach = .asleep; workspace.chat.connection = .reconnecting; workspace.chat.live = false
             workspace.draft = "Refais la figure avec l’intervalle à 95 %."

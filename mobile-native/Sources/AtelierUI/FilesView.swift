@@ -15,7 +15,7 @@ struct FilesView: View {
                     }
                     .foregroundStyle(AtelierTheme.text).accessibilityLabel("Chercher partout")
                 }
-                if gallery.projects.count > 1 { ProjectChips(gallery: gallery) }
+                if gallery.namedProjects.count > 1 { ProjectChips(gallery: gallery) }
                 if workspace.home.reach == .asleep { MacAsleepNotice(workspace: workspace) }
                 else if let problem = gallery.error { NoticeLine(text: problem, action: ("Réessayer", { Task { await gallery.refresh() } })) }
                 if files.all.isEmpty { nothing } else {
@@ -72,7 +72,7 @@ struct FilesView: View {
 struct ProjectChips: View {
     @Bindable var gallery: GalleryModel
     var body: some View {
-        ChipRow(items: gallery.projects.map { (value: $0.id, title: $0.name) }, selection: $gallery.selectedProject).padding(.top, 2)
+        ChipRow(items: gallery.namedProjects.map { (value: $0.id, title: $0.name) }, selection: $gallery.selectedProject).padding(.top, 2)
     }
 }
 

@@ -614,7 +614,7 @@ final class ChatTests: XCTestCase {
         chat.selected = .init(id: "permission-caps", title: "Caps", provider: "codex", model: nil, projectId: nil, status: "idle")
         let data = Data(#"{"id":"codex","label":"Codex","models":[],"defaultModel":"","efforts":[],"ok":true,"capabilities":{"permissionModes":["default","acceptEdits","plan","bypassPermissions"]}}"#.utf8)
         chat.providers = [try JSONDecoder().decode(RemoteChatModel.Provider.self, from: data)]
-        XCTAssertEqual(chat.availablePermissionModes, [.ask, .edits, .full])
+        XCTAssertEqual(chat.availablePermissionModes, [.full, .edits, .ask], "a Mac that does not say what it accepts has no plan")
         chat.providers = []
         XCTAssertTrue(chat.availablePermissionModes.isEmpty)
     }

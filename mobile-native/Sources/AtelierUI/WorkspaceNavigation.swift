@@ -81,17 +81,17 @@ extension WorkspaceModel {
 
     func project(named id: String?) -> String? {
         guard let id, !id.isEmpty else { return nil }
-        return gallery.projects.first { $0.id == id }?.name
+        return gallery.namedProjects.first { $0.id == id }?.name
     }
     /// The two letters of a chat's project, `nil` without one.
     func symbol(for id: String?) -> String? {
         project(named: id).flatMap { projectSymbols[$0] }
     }
-    var projectSymbols: [String: String] { ProjectSymbols.make(gallery.projects.map(\.name)) }
+    var projectSymbols: [String: String] { ProjectSymbols.make(gallery.namedProjects.map(\.name)) }
     /// How the assistant of a chat is called: « Claude ».
     func assistant(_ provider: String) -> String {
-        let label = chat.providers.first { $0.id == provider }?.label ?? provider.capitalized
-        return provider == "claude" ? "Claude" : label
+        chat.providers.first { $0.id == provider }?.shortLabel
+            ?? ["codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"][provider] ?? provider.capitalized
     }
     /// The answer on screen is read.
     func markChatRead() {
@@ -108,7 +108,7 @@ extension WorkspaceModel {
     func feed(project: String? = nil, limit: Int = 12) -> HomeFeed {
         HomeFeed.make(threads: chat.threads, conversations: chat.conversationThreads, reviews: home.reviews,
                       answered: chat.answeredRequests, preferences: chatPreferences, project: project,
-                      hidden: sidebarPreferences.settings.hidden, limit: limit)
+                      hidden: sidebarPreferences.settings.hidden, folders: Set(gallery.workFolders.map(\.id)), limit: limit)
     }
 
     /// A Mac is known, or the app shows its own example.
@@ -127,7 +127,7 @@ extension WorkspaceModel {
     func forgetMac() {
         gallery.forget()
         chat.showConversations(workspace: self)
-        chat.threads = []; chat.providers = []; openFiles = []
+        chat.threads = []; chat.forgetProviders(); openFiles = []
         home.connected()
         home.seenAt = nil
         HomeModel.discardCopy()

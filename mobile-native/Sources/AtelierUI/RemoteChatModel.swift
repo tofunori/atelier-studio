@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor @Observable final class RemoteChatModel {
     struct Thread: Codable, Identifiable, Sendable, Equatable {
-        let id: String; var title: String; let provider: String
+        let id: String; var title: String; var provider: String
         let model: String?; var projectId: String?; let status: String
         var messageRevision: MessageRevision? = nil
         var updatedAt: String? = nil
@@ -13,12 +13,6 @@ import SwiftUI
         var conversationID: String { messageRevision?.rootThreadId ?? id }
         /// Its other name on the home screen, among the chats whose messages wait for the Mac.
         var preparedID: String { "prepared:" + id }
-    }
-    struct Provider: Decodable, Identifiable {
-        struct Capabilities: Decodable { var permissionModes: [String]?; var steering: Bool? = nil }
-        let id: String; let label: String; let models: [String]; let defaultModel: String
-        let efforts: [String]; let ok: Bool; let modelLabels: [String: String]?
-        var capabilities: Capabilities? = nil
     }
     struct Row: Identifiable, Codable, Sendable, Equatable {
         let id: String; let kind: String; var text: String; let turn: String
@@ -100,22 +94,23 @@ import SwiftUI
     var isPreview = false
     var threads: [Thread] = []
     var providers: [Provider] = []
+    /// What the Mac lets a message ask, when it says it.
+    var accepts: ProviderList.Accepts?
+    /// When the Mac last gave the list of its assistants.
+    var providersAt: Date?
+    /// The last reading of that list failed.
+    private(set) var providersFailed = false
+    @ObservationIgnored private var providersRead: (revision: UUID, task: Task<ProviderList, Error>)?
     var selected: Thread?
     var rows: [Row] = []
     var activityDisclosure: [String: Bool] = [:]
     func isTurnRunning(_ turn: String) -> Bool { activeTurns.contains(turn) }
     var model = "" { didSet { scheduleSave() } }
     var effort = "" { didSet { scheduleSave() } }
+    /// The choice of the phone, for every chat.
     var permissionMode: ChatPermissionMode = .full { didSet { scheduleSave() } }
-    var effectivePermissionMode: ChatPermissionMode {
-        // Providers with no adjustable policy must not erase the global choice.
-        if provider != nil && availablePermissionModes.isEmpty { return .ask }
-        return permissionMode
-    }
-    var availablePermissionModes: [ChatPermissionMode] {
-        let supported = provider?.capabilities?.permissionModes ?? []
-        return ChatPermissionMode.allCases.filter { supported.contains($0.rawValue) }
-    }
+    /// The chats that plan before they change anything.
+    var planning: Set<String> = [] { didSet { scheduleSave() } }
     var sending = false
     var running = false
     var completedResponse = UUID()
@@ -261,7 +256,7 @@ import SwiftUI
             settings[selected.id] = ChatSettings(model: model, effort: effort, permissionMode: permissionMode.rawValue)
         }
         return ChatResumeSnapshot(selected: selected, pendingAttachments: selected == nil ? attachments : [], drafts: drafts, quotes: quotes, attachments: files,
-                                  settings: settings, bookmarks: bookmarks, galleryProjectID: galleryProjectID, historyFiles: historyFiles, prepared: prepared, pins: pins, sendAttempts: sendAttempts, pausedQueues: Array(pausedQueues), globalPermissionMode: permissionMode.rawValue, lastSequences: lastSequences, transcript: currentTranscript())
+                                  settings: settings, bookmarks: bookmarks, galleryProjectID: galleryProjectID, historyFiles: historyFiles, prepared: prepared, pins: pins, sendAttempts: sendAttempts, pausedQueues: Array(pausedQueues), globalPermissionMode: permissionMode.rawValue, planning: Array(planning), lastSequences: lastSequences, transcript: currentTranscript())
     }
     func scheduleSave() {
         guard resumeStore != nil, !restoring, !replayingHistory, !restoreFailed, !isPreview else { return }
@@ -282,6 +277,7 @@ import SwiftUI
         do {
             guard let saved = try await resumeStore.load() else { return }
             permissionMode = saved.globalPermissionMode.flatMap(ChatPermissionMode.init(rawValue:)) ?? .full
+            planning = Set(saved.planning ?? [])
             drafts = saved.drafts; threadQuotes = saved.quotes; threadAttachments = saved.attachments
             settings = saved.settings; bookmarks = saved.bookmarks; galleryProjectID = saved.galleryProjectID; historyFiles = saved.historyFiles
             pausedQueues = Set(saved.pausedQueues ?? [])
@@ -310,14 +306,57 @@ import SwiftUI
             try await gateway.loadProjects()
             try Task.checkCancellation()
             if refreshed != threads { threads = refreshed }
-            if refreshProviders || providers.isEmpty {
-                struct Providers: Decodable { let providers: [Provider] }
-                providers = try JSONDecoder().decode(Providers.self, from: await gateway.chatRequest(["providers"])).providers
-            }
+            if refreshProviders || providers.isEmpty { try await self.refreshProviders(using: gateway) }
             if refreshProviders { error = nil }
         } catch {
             if (refreshProviders || threads.isEmpty) && !Task.isCancelled && !(error is CancellationError) && (error as? URLError)?.code != .cancelled { self.error = error.localizedDescription }
         }
+    }
+    /// Reads the assistants of the Mac. One reading for everyone who asks, and
+    /// it goes on when the sheet that asked for it closes.
+    func refreshProviders(using gateway: GalleryModel, olderThan age: TimeInterval = 0, now: Date = .now) async throws {
+        guard !isPreview, gateway.connected else { return }
+        if age > 0, !providers.isEmpty, let providersAt, now.timeIntervalSince(providersAt) < age { return }
+        let revision = gateway.connectionRevision
+        let read: Task<ProviderList, Error>
+        if let current = providersRead, current.revision == revision { read = current.task }
+        else {
+            read = Task { try JSONDecoder().decode(ProviderList.self, from: await gateway.chatRequest(["providers"], timeout: 12)) }
+            providersRead = (revision, read)
+        }
+        let result = await read.result
+        if providersRead?.task == read { providersRead = nil }
+        // Another Mac since then: its own list is on its way.
+        guard revision == gateway.connectionRevision else { throw CancellationError() }
+        switch result {
+        case .success(let list): keep(list, at: now)
+        case .failure(let error):
+            if !(error is CancellationError), (error as? URLError)?.code != .cancelled { providersFailed = true }
+            throw error
+        }
+    }
+    private func keep(_ list: ProviderList, at date: Date) {
+        providersFailed = false; providersAt = date
+        if accepts != list.accepts { accepts = list.accepts }
+        if providers != list.providers { providers = list.providers }
+        adoptDefaultModel()
+    }
+    /// The list kept from last time, until the Mac answers.
+    func restore(_ list: ProviderList, at date: Date?) {
+        guard providers.isEmpty else { return }
+        providers = list.providers; accepts = list.accepts; providersAt = date
+        adoptDefaultModel()
+    }
+    func forgetProviders() { providers = []; accepts = nil; providersAt = nil; providersFailed = false }
+    /// A chat opened before the list was known had no model yet.
+    private func adoptDefaultModel() {
+        guard model.isEmpty, selected != nil, let known = provider?.defaultModel, !known.isEmpty else { return }
+        model = known
+    }
+    /// A message must not leave without knowing what the assistant accepts.
+    func readMissingProviders(using gateway: GalleryModel) async {
+        guard provider == nil, effectivePermissionMode != .ask else { return }
+        try? await refreshProviders(using: gateway)
     }
     func showConversations(workspace: WorkspaceModel) {
         cachedTranscript = currentTranscript()
@@ -714,6 +753,10 @@ import SwiftUI
                 if let asked = ChatRequest(event: event) { rows[index].request = asked.completing(rows[index].request) }
                 if let state = event["state"] as? String, interactionStates[request] == nil || interactionStates[request] == "pending" { interactionStates[request] = state }
                 rows[index].resolved = completedTurns.contains(turn) || interactionStates[request].map { $0 != "pending" } == true
+                // Accepted on the Mac: this phone stops planning too.
+                if !replayingHistory, let plan = rows[index].request, plan.isPlan, plan.state == "answered", plan.outcome.allowed, let selected {
+                    leavePlan(selected.conversationID)
+                }
                 // A request that arrives live (never a replayed one) asks for the
                 // user's answer: alert once per request while the app is away.
                 if kind == "interaction", event["state"] as? String == "pending", !rows[index].resolved,
@@ -727,9 +770,12 @@ import SwiftUI
     }
     @discardableResult func send(_ prompt: String, using gateway: GalleryModel, includingAttachments: Bool = false, explicitFiles: [GalleryArtifact] = [], requestID: String? = nil, permissionOverride: ChatPermissionMode? = nil, onWillTransmit: (() -> Void)? = nil) async -> Bool {
         guard !isPreview, let thread = selected, !sending, !running, (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !explicitFiles.isEmpty || (includingAttachments && (!attachments.isEmpty || quote != nil))) else { return false }
-        let requestPermission = permissionOverride ?? effectivePermissionMode
-        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { error = "Ce mode d’autorisation n’est pas proposé par cet assistant. Choisis-en un autre dans les réglages du chat."; return false }
         sending = true; error = nil; defer { sending = false }
+        await readMissingProviders(using: gateway)
+        guard selected?.id == thread.id else { return false }
+        let requestPermission = permissionOverride ?? effectivePermissionMode
+        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { error = missingModeMessage; return false }
+        let effort = effectiveEffort
         let files = includingAttachments ? attachments : explicitFiles
         let sentQuote = includingAttachments ? quote : nil
         let composedPrompt = Self.promptWithQuote(prompt, quote: sentQuote)
@@ -741,6 +787,7 @@ import SwiftUI
         rows.append(Row(id: "pending:\(request)", kind: "user", text: display, turn: request, messageID: request))
         running = true
         var body: [String: Any] = ["threadId": thread.id, "prompt": composedPrompt, "clientRequestId": request, "clientMessageId": request, "permissionMode": requestPermission.rawValue]
+        if requestPermission == .plan { body["permissionModeBeforePlan"] = settledPermissionMode.rawValue }
         if !model.isEmpty { body["model"] = model }
         if !effort.isEmpty { body["effort"] = effort }
         do {

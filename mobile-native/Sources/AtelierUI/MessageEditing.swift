@@ -46,14 +46,17 @@ extension RemoteChatModel {
 
     func commitRevision(_ draft: MessageEditDraft, text: String, requestID: String, workspace: WorkspaceModel) async throws {
         guard selected?.id == draft.thread.id, !running, !sending else { throw ChatError.notSent }
-        let requestPermission = effectivePermissionMode
-        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { throw ChatError.notSent }
         sending = true
         defer { sending = false }
+        await readMissingProviders(using: workspace.gallery)
+        guard selected?.id == draft.thread.id else { throw ChatError.notSent }
+        let requestPermission = effectivePermissionMode, effort = effectiveEffort
+        guard requestPermission == .ask || availablePermissionModes.contains(requestPermission) else { throw GalleryModel.GalleryError.message(missingModeMessage) }
         var ids: [String] = []
         for file in draft.files { ids.append(try await workspace.gallery.attachmentID(file)) }
         var body: [String: Any] = ["eventId":draft.row.id, "originalText":draft.row.text,
             "prompt":text, "requestId":requestID, "fileIds":ids, "permissionMode":requestPermission.rawValue]
+        if requestPermission == .plan { body["permissionModeBeforePlan"] = settledPermissionMode.rawValue }
         if !model.isEmpty { body["model"] = model }
         if !effort.isEmpty { body["effort"] = effort }
         struct Reply: Decodable { let proxied: Bool; let thread: Thread }
@@ -114,7 +117,7 @@ struct InlineMessageEditor: View {
                 Button("Annuler") { focused = false; onClose() }.buttonStyle(.atelierSecondary).disabled(submitting)
                 Button {
                     let message = asked.composed(text)
-                    let payload = [message, workspace.chat.model, workspace.chat.effort, workspace.chat.permissionMode.rawValue].joined(separator: "\u{1f}")
+                    let payload = [message, workspace.chat.model, workspace.chat.effort, workspace.chat.effectivePermissionMode.rawValue].joined(separator: "\u{1f}")
                     if let attemptedPayload, attemptedPayload != payload { requestID = UUID().uuidString }
                     attemptedPayload = payload; submitting = true; error = nil
                     Task {

@@ -2,45 +2,6 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
-// MARK: Settings of the chat
-
-/// Model, effort and permissions, in one sheet.
-struct ChatSettingsSheet: View {
-    @Bindable var chat: RemoteChatModel
-    var body: some View {
-        SheetFrame("Réglages du chat") {
-            VStack(alignment: .leading, spacing: 0) {
-                if let provider = chat.provider {
-                    let models = provider.models.isEmpty ? [provider.defaultModel] : provider.models
-                    SectionTitle("Modèle")
-                    ForEach(models, id: \.self) { model in
-                        ChoiceRow(title: chat.name(of: model, by: provider), selected: model == chat.model) { chat.model = model }
-                    }
-                    if !models.contains(chat.model), !chat.model.isEmpty { ChoiceRow(title: chat.name(of: chat.model, by: provider), selected: true) {} }
-                    EffortPicker(efforts: provider.efforts, effort: $chat.effort)
-                } else {
-                    EmptyNote(title: "Les modèles viennent du Mac", detail: "Ils paraîtront dès qu’il répondra.")
-                }
-                SectionTitle("Autorisations")
-                ForEach(ChatPermissionMode.allCases) { mode in
-                    if mode == .ask || mode == chat.permissionMode || chat.availablePermissionModes.contains(mode) {
-                        ChoiceRow(title: mode.title, detail: mode.detail, selected: chat.effectivePermissionMode == mode) { chat.permissionMode = mode }
-                    }
-                }
-                if let note { Text(note).font(.footnote).foregroundStyle(AtelierTheme.secondaryText).padding(.horizontal, AtelierTheme.margin).padding(.top, 10) }
-            }
-            .disabled(chat.sending)
-        }
-        .presentationDetents([.large])
-        .accessibilityIdentifier("chat.settingsSheet")
-    }
-    private var note: String? {
-        if let provider = chat.provider, chat.availablePermissionModes.isEmpty { return "\(provider.label) décide lui-même de ce qu’il demande." }
-        if chat.running { return "Ces choix vaudront pour ton prochain message." }
-        return nil
-    }
-}
-
 /// A line one chooses: a check mark says which, nothing else changes.
 struct ChoiceRow: View {
     let title: String
@@ -54,61 +15,6 @@ struct ChoiceRow: View {
             }
         }
         .buttonStyle(.atelierRow).accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-/// From « Auto » to the most the model can do, by steps.
-struct EffortPicker: View {
-    let efforts: [String]
-    @Binding var effort: String
-    private var levels: [String] { [""] + efforts.filter { !$0.isEmpty && $0 != "auto" } }
-    var body: some View {
-        if levels.count > 1 {
-            let index = levels.firstIndex(of: effort == "auto" ? "" : effort) ?? 0
-            VStack(spacing: 0) {
-                SectionTitle("Effort") { Text(ThinkingEffortLevel(effort).label).foregroundStyle(AtelierTheme.text) }
-                rail(index).padding(.horizontal, AtelierTheme.margin).padding(.top, 2)
-                HStack {
-                    Text(ThinkingEffortLevel("").label); Spacer(); Text(ThinkingEffortLevel(levels.last ?? "").label)
-                }
-                .font(.footnote).foregroundStyle(AtelierTheme.secondaryText).padding(.horizontal, AtelierTheme.margin).accessibilityHidden(true)
-            }
-        }
-    }
-    private func rail(_ index: Int) -> some View {
-        GeometryReader { geometry in
-            let inset: CGFloat = 13, last = CGFloat(levels.count - 1)
-            let travel = max(1, geometry.size.width - inset * 2), middle = geometry.size.height / 2
-            let place: (Int) -> CGFloat = { inset + travel * CGFloat($0) / last }
-            ZStack(alignment: .topLeading) {
-                Capsule().fill(AtelierTheme.controlStrong).frame(width: travel, height: 4).position(x: geometry.size.width / 2, y: middle)
-                Capsule().fill(AtelierTheme.text2).frame(width: max(4, place(index) - inset), height: 4)
-                    .position(x: inset + (place(index) - inset) / 2, y: middle)
-                ForEach(levels.indices, id: \.self) { step in
-                    Circle().fill(AtelierTheme.tertiaryText).frame(width: 6, height: 6).position(x: place(step), y: middle).opacity(step == index ? 0 : 1)
-                }
-                Circle().fill(AtelierTheme.text2).frame(width: 26, height: 26)
-                    .overlay { Circle().strokeBorder(AtelierTheme.background, lineWidth: 3) }
-                    .shadow(color: AtelierTheme.shadow, radius: 4, y: 1).position(x: place(index), y: middle)
-            }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
-                let fraction = min(1, max(0, (gesture.location.x - inset) / travel))
-                let step = Int((fraction * last).rounded())
-                if levels[step] != levels[index] { effort = levels[step] }
-            })
-        }
-        .frame(height: 44)
-        .sensoryFeedback(.selection, trigger: effort) { _, _ in UserDefaults.standard.object(forKey: "atelier.haptics") as? Bool != false }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Effort de réflexion").accessibilityValue(ThinkingEffortLevel(effort).label)
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: effort = levels[min(levels.count - 1, index + 1)]
-            case .decrement: effort = levels[max(0, index - 1)]
-            @unknown default: break
-            }
-        }
     }
 }
 
@@ -155,10 +61,10 @@ struct ThisChatSheet: View {
                 }
                 SectionTitle("Réglages")
                 Button { settings = true } label: {
-                    ListRow(title: chat.modelName) { icon("sparkles") } trailing: { Text(ThinkingEffortLevel(chat.effort).label) }
-                }.buttonStyle(.atelierRow).accessibilityLabel("Modèle").accessibilityValue(chat.modelName + ", effort " + ThinkingEffortLevel(chat.effort).label)
+                    ListRow(title: chat.modelName) { icon("sparkles") } trailing: { Text(ThinkingEffortLevel(chat.effectiveEffort).label) }
+                }.buttonStyle(.atelierRow).accessibilityLabel("Modèle").accessibilityValue(chat.modelName + ", effort " + ThinkingEffortLevel(chat.effectiveEffort).label)
                 Button { settings = true } label: {
-                    ListRow(title: "Autorisations") { icon("checkmark.shield") } trailing: { Text(chat.effectivePermissionMode.short) }
+                    ListRow(title: "Autorisations") { icon(chat.effectivePermissionMode.symbol) } trailing: { Text(chat.effectivePermissionMode.title) }
                 }.buttonStyle(.atelierRow)
                 Button { title = chat.title; renaming = true } label: {
                     ListRow(title: "Renommer") { icon("pencil") } trailing: { EmptyView() }
@@ -168,7 +74,7 @@ struct ThisChatSheet: View {
         .presentationDetents([.large])
         .accessibilityIdentifier("chat.panel")
         .sheet(item: $shown) { ChangedFileSheet(file: $0, workspace: workspace) }
-        .sheet(isPresented: $settings) { ChatSettingsSheet(chat: chat) }
+        .sheet(isPresented: $settings) { ChatSettingsSheet(workspace: workspace) }
         .alert("Renommer le chat", isPresented: $renaming) {
             TextField("Titre", text: $title)
             Button("Annuler", role: .cancel) {}
@@ -359,7 +265,7 @@ struct ProjectFilePicker: View {
         let gallery = workspace.gallery, shown = shown
         VStack(alignment: .leading, spacing: 0) {
             SheetSearchField(prompt: figures ? "Chercher une figure" : "Chercher un fichier", text: $query)
-            if gallery.projects.count > 1 { ChipRow(items: gallery.projects.map { (value: $0.id, title: $0.name) }, selection: $project).padding(.bottom, 6) }
+            if gallery.namedProjects.count > 1 { ChipRow(items: gallery.namedProjects.map { (value: $0.id, title: $0.name) }, selection: $project).padding(.bottom, 6) }
             if let problem { NoticeLine(text: problem) }
             else if loading { WorkRing().frame(maxWidth: .infinity).padding(.top, 40) }
             else if shown.isEmpty { EmptyNote(title: query.isEmpty ? (figures ? "Aucune figure dans ce projet" : "Aucun fichier dans ce projet") : "Rien de ce nom").padding(.top, 24) }

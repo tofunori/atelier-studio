@@ -456,7 +456,7 @@ extension WorkspaceModel {
         let start = UserDefaults.standard.string(forKey: StartModel.providerKey) ?? "", preferred = UserDefaults.standard.string(forKey: StartModel.modelKey) ?? ""
         let able = chat.creationProviders.filter { ["claude", "codex"].contains($0.id) }
         guard let provider = able.first(where: { $0.id == start }) ?? able.first else { return ("claude", "") }
-        return (provider.id, provider.id == start && provider.models.contains(preferred) ? preferred : provider.defaultModel)
+        return (provider.id, provider.id == start && provider.offers(preferred) ? preferred : provider.defaultModel)
     }
 }
 

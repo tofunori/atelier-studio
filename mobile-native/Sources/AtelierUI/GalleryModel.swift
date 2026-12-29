@@ -47,6 +47,9 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     struct Project: Decodable, Identifiable {
         let projectId: String; let name: String
         var id: String { projectId }
+        /// The folder Atelier makes for a chat without a project. Its name is
+        /// an identifier: nothing to show, and no project to choose.
+        var isWorkFolder: Bool { UUID(uuidString: name) != nil }
     }
     private struct Projects: Decodable { let projects: [Project] }
     /// A file as the Mac lists it.
@@ -68,6 +71,9 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     /// The same files, arranged as the « Fichiers » tab shows them.
     private(set) var files = ProjectFiles([])
     var projects: [Project] = []
+    /// Those one opened in Atelier, as opposed to the folders of single chats.
+    var namedProjects: [Project] { projects.filter { !$0.isWorkFolder } }
+    var workFolders: [Project] { projects.filter(\.isWorkFolder) }
     var selectedProject = ""
     var connected = false
     var connectionRevision = UUID()
@@ -175,7 +181,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         try Task.checkCancellation()
         guard projectsRequestID == id else { throw CancellationError() }
         projects = try JSONDecoder().decode(Projects.self, from: data).projects
-        if !projects.contains(where: { $0.id == selectedProject }) { selectedProject = projects.first?.id ?? "" }
+        if !projects.contains(where: { $0.id == selectedProject }) { selectedProject = (namedProjects.first ?? projects.first)?.id ?? "" }
     }
     func refresh() async {
         guard connected else { remoteItems = []; return }

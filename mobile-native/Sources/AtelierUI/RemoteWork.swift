@@ -126,9 +126,10 @@ extension RemoteChatModel {
         if !automatic { pausedQueues.remove(item.threadID); scheduleSave() }
         let oldModel = model, oldEffort = effort
         model = item.model; effort = item.effort
-        let requestPermission = permissionForPrepared(item)
-        let accepted = await send(item.text, using: gateway, explicitFiles: item.files, requestID: item.id, permissionOverride: requestPermission) {
-            self.markPreparedTransmitting(item.id, mode: "send", permission: requestPermission)
+        // A second try keeps the permission of the first one.
+        let settled = item.permissionModeAtTransmission.flatMap(ChatPermissionMode.init(rawValue:))
+        let accepted = await send(item.text, using: gateway, explicitFiles: item.files, requestID: item.id, permissionOverride: settled) {
+            self.markPreparedTransmitting(item.id, mode: "send", permission: self.permissionForPrepared(item))
         }
         if selected?.id == item.threadID { model = oldModel; effort = oldEffort }
         if accepted || preparedWasAcknowledged(item) {
