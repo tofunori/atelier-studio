@@ -11,7 +11,8 @@ DARK=" home chat chat-request chat-notes chat-settings new-chat-settings files f
 PAPER="$(cd "$(dirname "$0")/../.." && pwd)/scripts/public-demo/papers/brms-2017.pdf"
 ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
 mkdir -p "$OUT"
-xcrun simctl boot "$UDID" 2>/dev/null || true
+cold=""
+xcrun simctl boot "$UDID" 2>/dev/null && cold=1 || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null
 # La leçon du clavier (« Speed up your typing ») couvrirait les écrans où l'on écrit.
 for prefs in com.apple.keyboard.preferences com.apple.Preferences; do
@@ -19,6 +20,12 @@ for prefs in com.apple.keyboard.preferences com.apple.Preferences; do
 done
 xcrun simctl install "$UDID" "$APP"
 xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+# La première page web d'un simulateur qui vient de démarrer a pris jusqu'à 55 s : on l'ouvre avant la première photo.
+if [ -n "$cold" ]; then
+  [[ "${SCENES[0]}" == pad* ]] && first=pad || first=word
+  xcrun simctl launch "$UDID" "$ID" --example "$first" >/dev/null
+  sleep 60
+fi
 for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
   for scene in "${SCENES[@]}"; do
@@ -31,7 +38,7 @@ for look in light dark; do
     # Un clavier, une feuille ou un volet pèse assez lourd pour cacher une page encore blanche.
     case "$scene" in
       pdf-text-real*) pause=20 ;;
-      tex-find|tex-versions|table-row|pad) pause=12 ;;
+      tex-find|tex-versions|table-row|word-review|pad) pause=12 ;;
       *) pause=4 ;;
     esac
     for _ in 1 2 3 4 5; do

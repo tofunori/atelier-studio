@@ -141,6 +141,26 @@ import XCTest
         XCTAssertEqual(pages.wanted, 0); XCTAssertTrue(pages.waiting.isEmpty)
     }
 
+    /// A document opens while the pages of the chat get ready beside it, as when the app starts.
+    func testADocumentOpensEachTimeBesideThePagesOfTheChat() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let text = String(decoding: ExampleWorkspace.word(now: .now), as: UTF8.self), shared = MessagePages.shared
+        defer { shared.stop() }
+        for round in 1...6 {
+            shared.stop(); shared.prepare()
+            let page = DocumentPage(), window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: DocumentStage(page: page) { EmptyView() })
+            window.isHidden = false
+            defer { window.isHidden = true }
+            page.content = .init(document: UUID(), format: .word, text: text, name: "chapitre1.docx")
+            // Only the first page of a simulator may be long: it starts WebKit.
+            try await until(round == 1 ? 90 : 30, "le document \(round) s’ouvre") { page.shown }
+            XCTAssertNil(page.failure)
+            XCTAssertEqual(page.outline.last?.title, "Discussion")
+            XCTAssertFalse(page.changes.isEmpty)
+        }
+    }
+
     // MARK: Heights and pictures
 
     func testAChatOpensAgainWithTheHeightsItHad() async throws {
