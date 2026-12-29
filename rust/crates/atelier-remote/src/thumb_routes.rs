@@ -264,20 +264,6 @@ fn touch(path: &FsPath) {
     }
 }
 
-/// `files:read` with its own per-device budget: a gallery grid asks for
-/// dozens of thumbnails and must not exhaust the budget of real file opens.
-async fn require_thumb_reader(state: &GatewayState, headers: &HeaderMap) -> ApiResult<()> {
-    let token = extract_bearer(headers).ok_or_else(ApiError::unauthorized)?;
-    let inner = state.inner.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut g = inner.blocking_lock();
-        let dev = g.auth.authenticate_token(&token).ok_or_else(ApiError::unauthorized)?;
-        if !has_scope(&dev.scopes, Scope::FilesRead) { return Err(ApiError::forbidden_scope(Scope::FilesRead.as_str())); }
-        if !g.thumb_limiter.check(&format!("{}:thumb", dev.device_id)) { return Err(ApiError::rate_limited()); }
-        Ok(())
-    }).await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "auth_unavailable", "Authentification temporairement indisponible"))?
-}
-
 fn thumb_response(status: StatusCode, etag: &str, png: Option<Vec<u8>>) -> Response {
     let builder = Response::builder().status(status)
         .header(header::ETAG, etag)
@@ -293,7 +279,7 @@ fn thumb_response(status: StatusCode, etag: &str, png: Option<Vec<u8>>) -> Respo
 
 pub(super) async fn thumb(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>) -> ApiResult<Response> {
     guard_headers(&state, &headers).await?;
-    require_thumb_reader(&state, &headers).await?;
+    require_bulk_reader(&state, &headers, Scope::FilesRead, "thumb").await?;
     let (project, relative, cache) = {
         let g = state.inner.lock().await;
         let (project, relative) = g.projects.file_identity(&file_id)?;
@@ -351,7 +337,7 @@ pub(super) async fn thumb(State(state): State<GatewayState>, headers: HeaderMap,
 /// enough to look at closely. The phone opens the other formats by itself.
 pub(super) async fn picture(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>) -> ApiResult<Response> {
     guard_headers(&state, &headers).await?;
-    require_thumb_reader(&state, &headers).await?;
+    require_bulk_reader(&state, &headers, Scope::FilesRead, "thumb").await?;
     let (project, relative) = state.inner.lock().await.projects.file_identity(&file_id)?;
     let nothing = || ApiError::new(StatusCode::NOT_FOUND, "picture_unavailable", "Cette figure ne peut pas être dessinée");
     let permit = tokio::time::timeout(RENDER_WAIT, state.thumb_jobs.clone().acquire_owned()).await
@@ -371,7 +357,7 @@ pub(super) async fn picture(State(state): State<GatewayState>, headers: HeaderMa
 /// a file that has no picture (see `glimpse`).
 pub(super) async fn glimpse(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>) -> ApiResult<Response> {
     guard_headers(&state, &headers).await?;
-    require_thumb_reader(&state, &headers).await?;
+    require_bulk_reader(&state, &headers, Scope::FilesRead, "thumb").await?;
     let (project, relative) = state.inner.lock().await.projects.file_identity(&file_id)?;
     let nothing = || ApiError::new(StatusCode::NOT_FOUND, "glimpse_unavailable", "Aperçu indisponible");
     let permit = tokio::time::timeout(RENDER_WAIT, state.thumb_jobs.clone().acquire_owned()).await

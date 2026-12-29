@@ -217,7 +217,7 @@ struct PDFReaderView: View {
     @ViewBuilder private func sheet(_ panel: Panel) -> some View {
         switch panel {
         case .notes: PDFAnnotationsList(workspace: workspace)
-        case .outline: PDFPlan(workspace: workspace, go: go)
+        case .outline: PDFPlan(workspace: workspace, spot: reads ? workspace.pdfSpot : controls.spot, go: go)
         case .article(let article):
             ArticleSheet(workspace: workspace, article: article, headings: outline, go: go) { self.panel = .notes }
         }
@@ -225,9 +225,7 @@ struct PDFReaderView: View {
     private func go(to heading: PDFHeading) {
         guard let destination = heading.destination else { return }
         guard reads || controls.view == nil else { controls.go(to: destination); return }
-        // A plan often says the page and no more: the name of the section finds the rest.
-        let far = kPDFDestinationUnspecifiedValue
-        workspace.show(PDFSpot(page: heading.page, point: destination.point.y == far ? nil : CGPoint(x: destination.point.x == far ? 0 : destination.point.x, y: destination.point.y), words: heading.title))
+        workspace.show(heading.spot)
     }
 
     // MARK: Marking
@@ -302,6 +300,10 @@ struct PDFReaderView: View {
         case "pdf-text-table": "Table 1 gives the summer means"
         case "pdf-text-note", "pdf-text-look": "The energy available for melt"
         case "pdf-text-select": "Earlier work described this process"
+        case "pdf-text-real-code": "head(kidney, n = 3)"
+        case "pdf-text-real-note": "This class of priors"
+        case "pdf-text-real-list": "Andersen EB (1977)"
+        case "pdf-text-real-table": "lmer(angle"
         default: ""
         }
         if !words.isEmpty, let place = ExampleWorkspace.place(of: words, in: workspace) { workspace.show(place) }
@@ -438,6 +440,12 @@ struct PDFHeading: Identifiable {
     let level: Int
     let page: Int
     let destination: PDFDestination?
+    /// A plan often says the page and no more: the name of the section finds the rest.
+    var spot: PDFSpot {
+        let far = kPDFDestinationUnspecifiedValue
+        guard let point = destination?.point, point.y != far else { return PDFSpot(page: page, words: title) }
+        return PDFSpot(page: page, point: CGPoint(x: point.x == far ? 0 : point.x, y: point.y), words: title)
+    }
     static func all(in document: PDFDocument) -> [PDFHeading] {
         var all: [PDFHeading] = []
         func visit(_ entry: PDFOutline, _ level: Int) {
@@ -455,11 +463,12 @@ struct PDFHeading: Identifiable {
 }
 struct PDFOutlineSheet: View {
     let headings: [PDFHeading]
-    let page: Int
+    /// The section one reads.
+    let here: PDFHeading?
     let go: (PDFHeading) -> Void
     var body: some View {
         OutlineSheet(headings: headings.map { .init(id: "\($0.id)", title: $0.title, level: $0.level) },
-                     here: headings.last { $0.page <= page }.map { .init(id: "\($0.id)", title: $0.title, level: $0.level) }) { chosen in
+                     here: here.map { .init(id: "\($0.id)", title: $0.title, level: $0.level) }) { chosen in
             if let heading = headings.first(where: { "\($0.id)" == chosen.id }) { go(heading) }
         }
     }
@@ -468,6 +477,8 @@ struct PDFOutlineSheet: View {
 /// The plan of an article: the one its PDF carries, or the sections its pages name.
 struct PDFPlan: View {
     let workspace: WorkspaceModel
+    /// Where one is on the page.
+    let spot: PDFSpot?
     let go: (PDFHeading) -> Void
     @State private var carried: [PDFHeading] = []
     @State private var read = false
@@ -482,16 +493,15 @@ struct PDFPlan: View {
                 }
                 .background(AtelierTheme.background)
                 .presentationDetents([.medium, .large]).presentationCornerRadius(36).presentationBackground(AtelierTheme.background)
-            } else { PDFOutlineSheet(headings: headings, page: workspace.pdfPage, go: go) }
+            } else { PDFOutlineSheet(headings: headings, here: model.section(at: spot ?? PDFSpot(page: workspace.pdfPage), in: headings), go: go) }
         }
         .task {
             guard let document = workspace.pdfDocument else { return }
             carried = PDFHeading.all(in: document)
-            if carried.isEmpty {
-                for index in 0..<document.pageCount {
-                    await model.load(page: index, documentID: workspace.documentID, bytes: workspace.documentBytes, fingerprint: workspace.pdfFingerprint)
-                    if Task.isCancelled { return }
-                }
+            // The text of the page says which of its sections one is in.
+            for index in carried.isEmpty ? 0..<document.pageCount : workspace.pdfPage..<workspace.pdfPage + 1 {
+                await model.load(page: index, documentID: workspace.documentID, bytes: workspace.documentBytes, fingerprint: workspace.pdfFingerprint)
+                if Task.isCancelled { return }
             }
             read = true
         }

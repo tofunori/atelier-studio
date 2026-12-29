@@ -22,7 +22,8 @@ et tout le reste s'ouvre par-dessus : Accueil, Galerie, Bibliothèque.
   que le Mac dort, part tout seul ensuite.
 - **Galerie** : tous les fichiers d'un projet, chacun avec son aperçu, comme dans
   la galerie du Mac. On les filtre par format, statut, favori et dossier, on les
-  trie, on garde ses filtres sous un nom. Une figure se compare d'une version à
+  trie, on garde ses filtres sous un nom. Un gros projet montre ses premiers
+  fichiers tout de suite, et les autres suivent. Une figure se compare d'une version à
   l'autre et s'annote par zones.
 - **Documents** : Word, LaTeX, Markdown, cahiers, tableaux et code. Les
   modifications d'un assistant se relisent une à une, un passage se reformule.

@@ -26,6 +26,24 @@ struct PDFMark: Codable, Identifiable, Equatable {
     var page: Int { regions.first?.page ?? 0 }
     /// What its drawing is signed with, inside the document.
     static let sign = "Atelier PDFMark "
+
+    /// Until the build of December 29, a word cut at the end of a line left a piece of the mark on the first page.
+    /// A passage never goes back: that piece belongs beside the one before it, where its box is right.
+    /// The Mac has the wrong one too: the mark is sent again.
+    var repaired: PDFMark {
+        var pieces: [Region] = [], moved = false
+        for (index, region) in regions.enumerated() {
+            // A mark that opens on the first page and goes on past the second one was made on the page that follows.
+            let next = regions.dropFirst(index + 1).first { $0.page > 1 }?.page
+            guard region.page == 0, let page = pieces.last?.page ?? next, page > 0 else { pieces.append(region); continue }
+            moved = true
+            if let last = pieces.last, last.page == page, abs(last.bounds.midY - region.bounds.midY) < min(last.bounds.height, region.bounds.height) * 0.5 {
+                pieces[pieces.count - 1] = Region(page: page, bounds: last.bounds.union(region.bounds))
+            } else { pieces.append(Region(page: page, bounds: region.bounds)) }
+        }
+        guard moved else { return self }
+        return PDFMark(id: id, documentKey: documentKey, fileName: fileName, text: text, regions: pieces, style: style, note: note, createdAt: createdAt, ink: ink)
+    }
 }
 
 @MainActor @Observable final class PDFAnnotations {
@@ -56,7 +74,7 @@ struct PDFMark: Codable, Identifiable, Equatable {
         do {
             let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: directory.appendingPathComponent("annotations.json")))
             guard archive.version == 1, Set(archive.marks.map(\.id)).count == archive.marks.count else { throw StoreError.unavailable }
-            entries = archive.marks; macRemovals = archive.macRemovals ?? []
+            entries = archive.marks.map(\.repaired); macRemovals = archive.macRemovals ?? []
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {} catch { loadError = error.localizedDescription }
     }
     func marks(for key: String) -> [PDFMark] {

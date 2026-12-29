@@ -25,6 +25,8 @@ final class ReadingHand {
     @ObservationIgnored private var travelled: CGFloat = 0
     /// A finger moves the page, or has just let it go.
     @ObservationIgnored var moving = false
+    /// A finger has moved the page since one asked for a place.
+    @ObservationIgnored var touched = false
 
     /// The palette waits until the choice rests: it never follows a handle one still moves.
     func choose(_ view: UITextView, range: NSRange, text: String?, box: CGRect, use: @escaping (@escaping (DocumentPassage) -> Void) -> Void) {
@@ -280,6 +282,35 @@ enum ReadingPictures {
     }
 }
 
+/// What is wider than the column: it slides from one edge of the screen to the other, and fades on the side where it goes on.
+struct ReadingSlide<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var rest = Rest(before: false, after: true)
+    private struct Rest: Equatable { var before: Bool; var after: Bool }
+    /// The margin of the text on each side.
+    private let margin: CGFloat = 24
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) { content.padding(.horizontal, margin) }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onScrollGeometryChange(for: Rest.self) { page in
+                Rest(before: page.visibleRect.minX > margin, after: page.contentSize.width - page.visibleRect.maxX > margin)
+            } action: { _, new in rest = new }
+            .mask {
+                HStack(spacing: 0) {
+                    side(rest.before, from: .leading, to: .trailing)
+                    Rectangle()
+                    side(rest.after, from: .trailing, to: .leading)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: rest)
+            .padding(.horizontal, -margin)
+    }
+    private func side(_ goesOn: Bool, from: UnitPoint, to: UnitPoint) -> some View {
+        LinearGradient(colors: [.black.opacity(goesOn ? 0 : 1), .black], startPoint: from, endPoint: to).frame(width: margin * 2)
+    }
+}
+
 /// A figure, a table or an equation of the PDF, at the measure of the text around it.
 struct ReadingPicture: View {
     let visual: PDFReadingVisual
@@ -337,14 +368,12 @@ struct ReadingPicture: View {
             }
         }
     }
+    /// A table wider than the column slides, and keeps letters one can read.
+    static func slides(_ visual: PDFReadingVisual, letters: CGFloat, width: CGFloat) -> Bool { size(visual, letters: letters * 0.82).width > width * 1.15 }
     @ViewBuilder private var table: some View {
         let natural = Self.size(visual, letters: letters * 0.82)
-        if natural.width > width * 1.15 {
-            // Wider than the column: it slides, and keeps letters one can read.
-            ScrollView(.horizontal, showsIndicators: false) {
-                touch(sheet(natural.width)).padding(.horizontal, 24)
-            }
-            .padding(.horizontal, -24)
+        if Self.slides(visual, letters: letters, width: width) {
+            ReadingSlide { touch(sheet(natural.width)) }
         } else {
             touch(sheet(min(natural.width, width))).frame(maxWidth: .infinity, alignment: .leading)
         }

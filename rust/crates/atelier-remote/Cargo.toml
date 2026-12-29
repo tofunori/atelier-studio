@@ -39,6 +39,8 @@ qrcodegen = "1.8"
 # L'aperçu d'une figure SVG, et le début d'un classeur ou d'un Word : sans
 # programme extérieur, pour que Mac et Linux montrent la même chose.
 resvg = "0.48"
+# Une longue liste voyage dix fois plus petite.
+flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }

@@ -131,12 +131,12 @@ final class ReadingModeTests: XCTestCase {
             if !text.isEmpty {
                 // PDFKit gives some of its spaces a box, as wide as the gap they stand for.
                 let end = Double(box.maxX), gap = CGRect(x: end, y: y, width: part.x - end, height: height)
-                let space = PDFReadingAnchor(offset: index * 200 + anchors.count, bounds: gap, line: index)
+                let space = PDFReadingAnchor(offset: index * 200 + anchors.count, bounds: gap, line: index, page: 0)
                 text += " "; anchors.append(spaced ? space : nil)
             }
             for (place, _) in part.text.utf16.enumerated() {
                 let bounds = CGRect(x: part.x + Double(place) * step, y: y, width: step, height: height)
-                anchors.append(PDFReadingAnchor(offset: index * 200 + anchors.count, bounds: bounds, line: index)); box = box.union(bounds)
+                anchors.append(PDFReadingAnchor(offset: index * 200 + anchors.count, bounds: bounds, line: index, page: 0)); box = box.union(bounds)
             }
             text += part.text
         }

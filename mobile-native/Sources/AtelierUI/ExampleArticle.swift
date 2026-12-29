@@ -65,6 +65,12 @@ final class ExampleArticle {
             root.insertChild(entry, at: index)
         }
         document.outlineRoot = root
+        // iOS 27 writes no outline for pages it only read. One page put in and
+        // taken out again makes it write it (developer.apple.com/forums/thread/844399).
+        if let spare = PDFDocument(data: drawn)?.page(at: 0) {
+            document.insert(spare, at: document.pageCount)
+            document.removePage(at: document.pageCount - 1)
+        }
         return document.dataRepresentation() ?? drawn
     }
 

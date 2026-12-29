@@ -5,6 +5,7 @@
 //! Mêmes règles de mots que la bibliothèque (`atelier_zotero::mots`) : accents
 //! et casse sans effet, début de mot accepté, extrait autour du mot trouvé.
 use super::*;
+use super::gallery_routes::{scan_gallery, GalleryFile};
 use crate::path_policy::ProjectEntry;
 use atelier_zotero::mots::{chercher, extrait, plier, Morceaux, Requete};
 use std::collections::HashMap;
@@ -21,8 +22,8 @@ const EVENTS: usize = 2_000;
 const FRESH: Duration = Duration::from_secs(60);
 const MAX_DOCUMENT: u64 = 8 * 1024 * 1024;
 
-/// Un fichier de la galerie, tel que `scan_gallery` le décrit.
-pub(crate) struct ProjectFile { project: Arc<ProjectEntry>, rel: String, item: Value }
+/// Un fichier de la galerie, et son projet.
+pub(crate) struct ProjectFile { project: Arc<ProjectEntry>, file: GalleryFile }
 
 /// Fichiers de tous les projets, et le texte de ceux qui se lisent.
 #[derive(Default)]
@@ -58,16 +59,16 @@ fn text_of(path: &std::path::Path, ext: &str) -> Option<String> {
     }
 }
 
-fn read_text(cache: &Mutex<SearchCache>, file: &ProjectFile) -> Option<Arc<str>> {
-    let ext = file.item["ext"].as_str()?;
-    if !["docx", "tex", "md", "txt"].contains(&ext) || file.item["size"].as_u64()? > MAX_DOCUMENT { return None; }
-    let path = crate::path_policy::resolve_under_root(&file.project.root, &file.rel).ok()?;
-    let tag = file.item["etag"].as_str()?.to_string();
+fn read_text(cache: &Mutex<SearchCache>, found: &ProjectFile) -> Option<Arc<str>> {
+    let ext = found.file.ext();
+    if !["docx", "tex", "md", "txt"].contains(&ext.as_str()) || found.file.size > MAX_DOCUMENT { return None; }
+    let path = crate::path_policy::resolve_under_root(&found.project.root, &found.file.rel).ok()?;
+    let tag = found.file.etag();
     let known = || cache.lock().unwrap_or_else(|error| error.into_inner());
     if let Some((seen, text)) = known().texts.get(&path) {
         if *seen == tag { return Some(text.clone()); }
     }
-    let text: Arc<str> = text_of(&path, ext)?.into();
+    let text: Arc<str> = text_of(&path, &ext)?.into();
     known().texts.insert(path, (tag, text.clone()));
     Some(text)
 }
@@ -81,14 +82,9 @@ fn listing(cache: &Mutex<SearchCache>, projects: &[ProjectEntry]) -> Arc<Vec<Pro
     }
     let mut files: Vec<ProjectFile> = projects.iter().flat_map(|project| {
         let shared = Arc::new(project.clone());
-        scan_gallery(project.clone()).into_iter().filter(|item| item["archive"] != true)
-            .map(move |mut item| ProjectFile {
-                project: shared.clone(),
-                rel: item.as_object_mut().and_then(|item| item.remove("_relative")).and_then(|rel| rel.as_str().map(str::to_string)).unwrap_or_default(),
-                item,
-            })
+        scan_gallery(project).into_iter().filter(|file| !file.archive()).map(move |file| ProjectFile { project: shared.clone(), file })
     }).collect();
-    files.sort_by_key(|file| std::cmp::Reverse(file.item["modifiedAt"].as_u64()));
+    files.sort_by_key(|found| std::cmp::Reverse(found.file.modified));
     let files = Arc::new(files);
     let mut cache = known();
     // Ce qui n'existe plus ne reste pas en mémoire.
@@ -101,14 +97,14 @@ fn listing(cache: &Mutex<SearchCache>, projects: &[ProjectEntry]) -> Arc<Vec<Pro
 fn files(cache: &Mutex<SearchCache>, projects: &[ProjectEntry], typed: &str, query: &Requete, deadline: Instant) -> Vec<Value> {
     let typed = plier(typed.trim());
     let all = listing(cache, projects);
-    let named = |file: &ProjectFile| {
-        let name = file.item["name"].as_str().unwrap_or_default();
+    let named = |found: &ProjectFile| {
+        let name = found.file.name();
         plier(name).contains(&typed) || chercher(name, query, None).nombre > 0
     };
-    let shown = |file: &ProjectFile, parts: Option<Morceaux>| {
-        let mut item = file.item.clone();
-        item["projectId"] = json!(file.project.project_id);
-        item["_relative"] = json!(file.rel);
+    let shown = |found: &ProjectFile, parts: Option<Morceaux>| {
+        let mut item = found.file.item(&found.project.project_id);
+        item["projectId"] = json!(found.project.project_id);
+        item["_relative"] = json!(found.file.rel);
         if let Some(parts) = parts { item["parts"] = json!(parts); }
         item
     };
@@ -128,7 +124,9 @@ pub(super) async fn search(State(state): State<GatewayState>, headers: HeaderMap
     let words = Requete::lire(&query.q);
     if words.vide() { return Ok(Json(json!({"chats": [], "chatsTotal": 0, "files": [], "filesTotal": 0, "partial": false}))); }
     state.refresh_catalog().await?;
-    let permit = state.scans.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
+    // Une recherche abandonnée à la lettre suivante finit d'abord : l'attendre
+    // un peu plutôt que de refuser.
+    let permit = tokio::time::timeout(PATIENCE * 2, state.scans.clone().acquire_owned()).await.ok().and_then(Result::ok).ok_or_else(ApiError::rate_limited)?;
     let (threads, journal, projects) = {
         let g = state.inner.lock().await;
         (g.threads.snapshot(), g.journal.clone(), g.projects.list())

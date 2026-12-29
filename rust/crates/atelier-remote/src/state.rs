@@ -73,13 +73,14 @@ pub struct GatewayInner {
     pub journal: HarnessJournal,
     pub pairing_limiter: RateLimiter,
     pub api_limiter: RateLimiter,
-    /// Per-device budget of `/remote/v1/thumb`, separate from `api_limiter`.
-    pub thumb_limiter: RateLimiter,
+    /// Per-device budgets of what a screen asks by dozens (thumbnails, pages
+    /// of a long listing), separate from `api_limiter`.
+    pub bulk_limiter: RateLimiter,
     pub idempotency: IdempotencyCache,
     /// In-memory fixture threads for tests (thread_id -> events).
     pub fixture_history: HashMap<String, Vec<Value>>,
     pub started_at: String,
-    pub gallery_snapshots: HashMap<String, (String, std::time::Instant, Arc<Vec<Value>>)>,
+    pub(crate) gallery_snapshots: HashMap<String, Arc<crate::routes::GalleryListing>>,
 }
 
 /// Le direct d'un fil : une seule connexion au moteur pour tous les téléphones
@@ -197,7 +198,7 @@ impl GatewayState {
                 journal,
                 pairing_limiter: RateLimiter::pairing_default(),
                 api_limiter: RateLimiter::api_default(),
-                thumb_limiter: RateLimiter::thumb_default(),
+                bulk_limiter: RateLimiter::bulk_default(),
                 idempotency: IdempotencyCache::default(),
                 fixture_history: HashMap::new(),
                 gallery_snapshots: HashMap::new(),

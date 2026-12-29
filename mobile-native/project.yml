@@ -73,7 +73,13 @@ targets:
   AtelierNativeTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    # Two real articles of the repository: the reading mode is tried on them.
+    sources:
+      - Tests
+      - path: ../scripts/public-demo/papers/brms-2017.pdf
+        buildPhase: resources
+      - path: ../rust/crates/atelier-gallery/tests/fixtures/reflow/twocol.pdf
+        buildPhase: resources
     dependencies:
       - target: AtelierNative
       - package: AtelierUI
