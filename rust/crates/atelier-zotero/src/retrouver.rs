@@ -63,7 +63,7 @@ pub fn retrouver<'a>(biblio: &Biblio, cat: &'a Catalogue, demande: &str) -> Resu
 }
 
 /// `KEY`, `<groupe>/KEY`, ou une adresse de Zotero, web ou `zotero://`.
-pub(crate) fn par_cle<'a>(cat: &'a Catalogue, demande: &str) -> Option<Cible<'a>> {
+pub fn par_cle<'a>(cat: &'a Catalogue, demande: &str) -> Option<Cible<'a>> {
     let mut morceaux = demande.split(['/', '?']).filter(|m| !m.is_empty()).peekable();
     let (mut groupe, mut cle) = (None, None);
     while let Some(m) = morceaux.next() {

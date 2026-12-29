@@ -33,6 +33,12 @@ describe("la fiche d'une référence", () => {
     expect(mocks.open).toHaveBeenLastCalledWith(expect.objectContaining({ key: "PDFB1234", annot: "1766840000000-3" }));
   });
 
+  it("ouvre l'article d'un Word avec la phrase qui le cite", async () => {
+    const cited = { cite: "Roy, 2020", claim: "Le névé fond (Roy, 2020).", before: "", page: "" };
+    await answerReference({ type: "atelier-zotero-item", nonce: "n", action: "open", ref: "HL2WD76H", cited }, "http://127.0.0.1:1", null);
+    expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ key: "HL2WD76H", quote: "", cited }));
+  });
+
   it("cite dans le document ouvert, sinon dans le chat, et la bonne bibliothèque", async () => {
     const document = { id: "t", kind: "tex", path: "/a.tex", name: "a.tex" };
     mocks.targets.mockReturnValue([document]);

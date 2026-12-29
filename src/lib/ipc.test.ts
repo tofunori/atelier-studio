@@ -142,6 +142,13 @@ describe("isTrustedAtelierMessage", () => {
     expect(from({ action: "open", ref: "PDFA1234", annot: "1766840000000-3" })).toBe(true);
     for (const annot of ["", 3, "a".repeat(5000)]) expect(from({ action: "open", ref: "PDFA1234", annot })).toBe(false);
     expect(from({ action: "cite", ref: "PDFA1234", annot: "1766840000000-3" })).toBe(false);
+    // depuis un Word : la phrase qui cite l'article, quatre textes et rien d'autre
+    const cited = { cite: "Roy, 2020", claim: "Le névé fond (Roy, 2020).", before: "", page: "" };
+    expect(from({ action: "open", ref: "HL2WD76H", cited })).toBe(true);
+    for (const wrong of [{ ...cited, claim: 3 }, { ...cited, path: "/a.docx" }, { cite: "Roy, 2020" }, { ...cited, claim: "a".repeat(5000) }, "Roy, 2020", null]) {
+      expect(from({ action: "open", ref: "HL2WD76H", cited: wrong })).toBe(false);
+    }
+    expect(from({ action: "cite", ref: "HL2WD76H", cited })).toBe(false);
   });
 
   it("accepte le « Coller » du panneau Word, sans rien de plus", () => {

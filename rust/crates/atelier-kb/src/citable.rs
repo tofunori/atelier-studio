@@ -47,7 +47,7 @@ fn est_bibliographie(texte: &str, ouverte: bool) -> bool {
 
 /// Les pages sans leur bibliographie : ses titres portent les mots de la
 /// question, mais l'article n'y affirme rien.
-fn sans_bibliographie(pages: &[Page]) -> Vec<Page> {
+pub(crate) fn sans_bibliographie(pages: &[Page]) -> Vec<Page> {
     let mut ouverte = false;
     let garder = |p: &Page| {
         let mut blocs: Vec<String> = Vec::new();
@@ -75,7 +75,7 @@ fn sans_bibliographie(pages: &[Page]) -> Vec<Page> {
 /// Un titre n'a pas de point : il entrerait dans la citation avec la phrase
 /// qui le suit. Il se voit à sa ligne, bien plus courte que ses voisines, et à
 /// la majuscule d'après. Des morceaux ainsi séparés, garde celui qui répond.
-fn sans_titre(quote: &str, page: &str, jetons: &[String]) -> String {
+pub(crate) fn sans_titre(quote: &str, page: &str, jetons: &[String]) -> String {
     let lignes: Vec<&str> = page.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let mots: Vec<(usize, &str)> = lignes.iter().enumerate().flat_map(|(i, l)| l.split_whitespace().map(move |m| (i, m))).collect();
     let cites: Vec<&str> = quote.split_whitespace().collect();

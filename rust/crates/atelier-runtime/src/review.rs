@@ -3,7 +3,7 @@
 use crate::review_claims::{self, TurnFacts};
 use crate::state::AppState;
 use crate::ws_router::{err_thread, json_msg};
-use atelier_providers::{ReviewAccess, ReviewError, ReviewRequest};
+use atelier_providers::{ReviewAccess, ReviewError, ReviewRequest, REVIEW_PROVIDER_TIMEOUT};
 use atelier_store::{
     dedup_key, evidence_sha256, hash_config, new_review_id, now_iso, RequiredCheck, ReviewCheck,
     ReviewConfig, ReviewErrorInfo, ReviewEvidence, ReviewInput, ReviewPolicy, ReviewRecord,
@@ -1154,6 +1154,8 @@ async fn run_isolated_review(
         effort: record.config.effort.clone(),
         dossier,
         access,
+        system: None,
+        timeout: REVIEW_PROVIDER_TIMEOUT,
     };
     let result = tokio::time::timeout(REVIEW_TIMEOUT, provider.review(request)).await;
     let mut next = record;
@@ -1789,6 +1791,8 @@ mod tests {
             effort: "high".into(),
             dossier: "scopeId: git:turn-1".into(),
             access: None,
+            system: None,
+            timeout: REVIEW_PROVIDER_TIMEOUT,
         };
         let provider = FakeProvider::new("codex");
         assert!(!provider.structured_review());

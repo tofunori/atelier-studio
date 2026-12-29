@@ -62,13 +62,14 @@ pub(super) async fn handle_zotero(state: &AppState, msg: Value) -> Vec<String> {
     vec![crate::ws_dispatch::blocking(travail).await.unwrap_or_else(|e| envoi(&panne.0, panne.1.as_ref(), json!({"error": e.to_string()})))]
 }
 
-/// Ce que Zotero fait pour nous, par notre extension : chercher les PDF qui
-/// manquent, ranger une référence dans une collection.
-pub(super) async fn handle_zotero_extension(state: &AppState, msg: &Value) -> Vec<String> {
+/// Ce qu'un autre fait pour nous. Zotero, par notre extension : chercher les
+/// PDF qui manquent, ranger une référence. Un agent : trouver la phrase citée.
+pub(super) async fn handle_zotero_ailleurs(state: &AppState, msg: &Value) -> Vec<String> {
     let echo = msg.get("requestId").filter(|v| v.is_string() || v.is_number());
     let kind = mot(msg, "type");
     let corps = match kind {
         "zoteroFile" => crate::zotero_file::ranger(state, msg).await,
+        "zoteroPhrase" => crate::zotero_phrase::trouver(state, msg).await,
         _ => crate::zotero_pdfs::demander(state, msg).await,
     };
     vec![envoi(kind, echo, corps)]

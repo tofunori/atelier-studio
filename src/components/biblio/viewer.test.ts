@@ -18,6 +18,7 @@ it("ouvre le PDF de la référence, avec le jeton du projet", () => {
 it("va au passage : page, citation, section ou annotation", () => {
   expect(Object.fromEntries(params({ key: "KEY1", page: 7, quote: "névé", section: "2.4", annot: "a1" })))
     .toMatchObject({ page: "7", quote: "névé", section: "2.4", annot: "a1" });
+  expect(params({ key: "KEY1", sentence: "seeking" }).get("sentence")).toBe("seeking");
   expect(params({ key: "KEY1", pdfKey: "PDF2", pdfFile: "b.pdf" }).get("file")).toBe("zotero/PDF2/b.pdf");
   // Le passage d'un autre article ne dit rien de celui-ci.
   expect(params({ key: "AUTRE", page: 7 }).has("page")).toBe(false);

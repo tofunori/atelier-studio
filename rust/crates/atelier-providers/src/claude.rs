@@ -14,7 +14,7 @@ use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::traits::{
     prompts_reformulation_with_options, CommitMessageDetails, PermissionGrants, Provider, ProviderCaps,
     ReviewError, ReviewRequest, ReviewResponse, RewriteOptions, SendRequest, SendResult, SlashMessage, SteerOutcome,
-    SteerRequest, REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_PROVIDER_TIMEOUT, REVIEW_READ_TOOLS,
+    SteerRequest, REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_READ_TOOLS,
     REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
 };
 use async_trait::async_trait;
@@ -707,7 +707,7 @@ fn review_args(req: &ReviewRequest, compat: bool) -> Vec<String> {
     let system = if req.access.is_some() {
         REVIEW_TOOLS_SYSTEM_PROMPT
     } else {
-        REVIEW_SYSTEM_PROMPT
+        req.system.unwrap_or(REVIEW_SYSTEM_PROMPT)
     };
     args.extend(["--system-prompt".into(), system.into()]);
     args
@@ -1893,7 +1893,7 @@ impl Provider for ClaudeProvider {
                 root
             }
         };
-        let echeance = tokio::time::Instant::now() + REVIEW_PROVIDER_TIMEOUT;
+        let echeance = tokio::time::Instant::now() + req.timeout;
         let mut output = self.run_review_cli(&req, false, &cwd, echeance).await?;
         if !output.status.success() && req.access.is_some() && restricted_unknown(&output.stderr) {
             // CLI plus ancienne : même relecture sans `--restricted`, sous
@@ -3630,6 +3630,8 @@ mod review_tests {
             effort: effort.into(),
             dossier: "-- dossier qui commence par un tiret".into(),
             access: None,
+            system: None,
+            timeout: crate::traits::REVIEW_PROVIDER_TIMEOUT,
         }
     }
 
@@ -3819,8 +3821,9 @@ mod review_tests {
 
     #[test]
     fn sans_modele_ni_effort_le_cli_garde_ses_defauts() {
-        let args = review_args(&request(" ", ""), false);
+        let args = review_args(&ReviewRequest { system: Some("consigne"), ..request(" ", "") }, false);
         assert!(!args.iter().any(|a| a == "--model" || a == "--effort"));
+        assert_eq!(args.last().map(String::as_str), Some("consigne"));
     }
 
     #[tokio::test]

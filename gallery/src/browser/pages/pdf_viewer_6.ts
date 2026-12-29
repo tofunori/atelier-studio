@@ -433,7 +433,7 @@ function createReadingMode(){
     // rapide relançait une analyse par aller-retour. Seul reset() le coupe.
     gen++; cancelCrops(); kept = null;
     on = false; btn.setAttribute("aria-pressed", "false"); body.classList.remove("read-mode"); section.hidden = true;
-    disablePageTools(false); showPassageState(""); READ_VIEW.changed();
+    disablePageTools(false); restPassageState(); READ_VIEW.changed();
     const pg = document.querySelector('#pages .pg[data-page="' + page + '"]');
     if (pg) (document.scrollingElement || document.documentElement).scrollTop = (pg as HTMLElement).offsetTop;
     document.dispatchEvent(new CustomEvent("atelier-reading-left"));
@@ -969,7 +969,7 @@ async function main(){
     }
     if (!savePlace) {
       savePlace = keepReadingPlace(() => pdf.numPages);
-      if (window.parent !== window && !hasTargetPage && !targetQuote && !targetSection && !__passageParams.has("annot"))
+      if (window.parent !== window && !hasTargetPage && !targetQuote && !targetSection && !__passageParams.has("annot") && !linkedSentence)
         allowReaderSleep(() => PDF_FIT.now ?? ZOOM);
     }
   }
@@ -1385,24 +1385,34 @@ function keepReadingPlace(numPages: () => number){
 // « introuvable ». Une nouvelle cible annule la recherche en cours.
 let linkedPassageOffered = false;
 let linkedPassageRun = 0;
-const PASSAGE_WORDS = {exact: "Passage retrouvé · p. ", near: "Passage approchant · p. ", none: "Passage introuvable dans ce PDF"};
+const PASSAGE_WORDS = {seeking: "Recherche du passage…", exact: "Passage retrouvé · p. ", near: "Passage approchant · p. ", none: "Passage introuvable dans ce PDF"};
+// La phrase que cite un Word (2026-12-29) : l'article s'ouvre où on le lisait
+// pendant qu'un agent la cherche ; elle se montre ensuite comme un passage. Au
+// moindre doute, il n'y en a pas : jamais une phrase voisine.
+const SENTENCE_WORDS = {seeking: "Recherche de la phrase…", exact: "Phrase retrouvée · p. ", near: "Phrase approchante · p. ", none: "Phrase introuvable dans ce PDF"};
+const SENTENCE_STATES: Record<string, string> = {seeking: SENTENCE_WORDS.seeking, none: "Aucune phrase claire", failed: "La phrase n’a pas pu être cherchée"};
+/** Où en est cette recherche : `seeking`, `found`, `none` ou `failed`. Vide : un passage du chat. */
+let linkedSentence = __passageParams.get("sentence") || "";
 /** État de la citation : #status (lecteur seul) et pied (dans Atelier). En mode
  *  lecture le pied dit ce mode : le message passe par l'avis habituel. */
 function showPassageState(text: string){
   const status = document.getElementById("status") as HTMLSpanElement, foot = document.querySelector<HTMLElement>(".pdf-passage-state");
   if (text && window.__readingMode?.isOn()) notify(text);
-  else if (text || Object.values(PASSAGE_WORDS).some(words => status.textContent.startsWith(words))) status.textContent = text;
+  else if (text || [PASSAGE_WORDS, SENTENCE_WORDS, SENTENCE_STATES].some(all => Object.values(all).some(words => status.textContent.startsWith(words)))) status.textContent = text;
   const said = window.__readingMode?.isOn() ? "Mode lecture" : text;
   if (foot) { foot.dataset.said = said; showFoot(); }
 }
+/** Le pied redevient neutre, sauf tant que la phrase se cherche. */
+const restPassageState = () => showPassageState(linkedSentence === "seeking" ? SENTENCE_WORDS.seeking : "");
 /** Cherche la citation ; `false` si une autre cible a pris la place. */
 async function searchLinkedPassage(pages: number, index: (page: number) => Promise<any[]>){
-  const run = ++linkedPassageRun, gone = () => run !== linkedPassageRun;
-  showPassageState("");
-  const slow = setTimeout(() => { if (!gone()) showPassageState("Recherche du passage…"); }, 400);
+  const run = ++linkedPassageRun, gone = () => run !== linkedPassageRun, words = linkedSentence ? SENTENCE_WORDS : PASSAGE_WORDS;
+  // la phrase se cherchait déjà : le pied le dit sans interruption
+  showPassageState(linkedSentence ? words.seeking : "");
+  const slow = setTimeout(() => { if (!gone()) showPassageState(words.seeking); }, 400);
   try {
     const found = await window.AtelierPdfPassage.findPassage({quote: targetQuote, page: targetPage, pages, index, cancelled: gone});
-    return found && {...found, gone, show: () => showPassageState(PASSAGE_WORDS[found.kind] + (found.kind === "none" ? "" : found.page))};
+    return found && {...found, gone, show: () => showPassageState(words[found.kind] + (found.kind === "none" ? "" : found.page))};
   } catch(_) {
     // document remplacé pendant la recherche : son `pdf-document-changed` la relance
     if (!gone()) showPassageState("");
@@ -1434,26 +1444,45 @@ async function findLinkedPassage(shouldScroll = true){
     if (shouldScroll) spans[at.start].scrollIntoView({block:"center", behavior:pdfScrollBehavior()});
   } else offerLinkedPassage(tl, spans, at, shouldScroll);
 }
-window.addEventListener("pdf-document-changed", () => { if (targetQuote && !linkedPassageOffered && !__annotTarget) void findLinkedPassage(); });
+type LinkedPassage = {page?: unknown; quote?: unknown; annot?: unknown; sentence?: unknown};
+/** Une cible reçue avant les pages les attend. */
+let pagesPlaced = false, earlyPassage: LinkedPassage | null = null;
+window.addEventListener("pdf-document-changed", () => {
+  const early = earlyPassage, first = !pagesPlaced;
+  pagesPlaced = true; earlyPassage = null;
+  if (early) void goToLinkedPassage(early);
+  else if (targetQuote && !linkedPassageOffered && !__annotTarget) void findLinkedPassage();
+  else if (first && SENTENCE_STATES[linkedSentence]) showPassageState(SENTENCE_STATES[linkedSentence]);
+});
 // le passage est vu (clic dans la page) : le pied redevient neutre
-document.getElementById("pages").addEventListener("pointerdown", () => showPassageState(""), {passive: true});
+document.getElementById("pages").addEventListener("pointerdown", restPassageState, {passive: true});
 /** Même citation recliquée dans le chat (2026-10-10) : l'URL du lecteur ne
  *  change pas, donc l'iframe ne se recharge pas. L'hôte poste alors la cible
  *  et le passage est reproposé comme au premier chargement. Une annotation
- *  (`annot`) se montre elle-même : rien à proposer, elle est déjà là. */
-async function goToLinkedPassage({page, quote, annot}: {page?: unknown; quote?: unknown; annot?: unknown}){
-  const search = window.__pdfTextSearch;
-  if(!search?.numPages) return;
-  pdfTrail.leave(readingPlace());
-  document.dispatchEvent(new CustomEvent("atelier-passage-target"));
+ *  (`annot`) se montre elle-même : rien à proposer, elle est déjà là. Une
+ *  phrase qui se cherche encore, ou qu'on n'a pas, laisse l'article où il est. */
+async function goToLinkedPassage(target: LinkedPassage){
+  if(!pagesPlaced) { earlyPassage = target; return; }
+  const {page, quote, annot, sentence} = target;
+  // choisi pendant que la phrase se cherchait : ça reste à Thierry
+  const theirs = linkedSentence === "seeking" && activeSelection;
+  linkedSentence = typeof sentence === "string" ? sentence : "";
+  const paged = typeof page === "number" && Number.isInteger(page) && page >= 1;
+  const stays = !!SENTENCE_STATES[linkedSentence] && !paged;
+  if(!stays) {
+    pdfTrail.leave(readingPlace());
+    document.dispatchEvent(new CustomEvent("atelier-passage-target"));
+  }
   ++linkedPassageRun;
-  if(typeof page === "number" && Number.isInteger(page) && page >= 1) targetPage = Math.min(page, search.numPages());
+  if(paged) targetPage = Math.min(page as number, window.__pdfTextSearch.numPages());
   targetQuote = linkedQuote(quote);
   linkedPassageOffered = false;
   readingPassageRevealed = false;
   document.querySelectorAll(".textLayer span.auto-hl").forEach(span => span.classList.remove("auto-hl"));
-  clearHl(); selHide(); showPassageState("");
+  if(!theirs) { clearHl(); selHide(); }
+  showPassageState(SENTENCE_STATES[linkedSentence] || "");
   __annotTarget = typeof annot === "string" && annot || null;
+  if(stays) return;
   if(!__annotTarget) { showLinkedPassage(); return; }
   // faite à l'instant ailleurs : le lecteur ne l'a pas encore
   if(!annotById(__annotTarget) && await syncAnnotsFromStore()) redrawAllAnnots();
@@ -1461,7 +1490,10 @@ async function goToLinkedPassage({page, quote, annot}: {page?: unknown; quote?: 
 }
 /** Mène au passage visé, dans la colonne de lecture ou dans les pages. */
 function showLinkedPassage(){
-  if(window.__readingMode?.isOn()) { void revealReadingPassage(); return; }
+  if(window.__readingMode?.isOn()) {
+    if(targetQuote) void revealReadingPassage(); else window.__readingMode.toPage(targetPage);
+    return;
+  }
   document.querySelector('.pg[data-page="' + targetPage + '"]')?.scrollIntoView({block:"start"});
   void findLinkedPassage();
 }

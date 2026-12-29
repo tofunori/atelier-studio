@@ -1,6 +1,8 @@
 //! Ce que Zotero range différemment selon le type de notice : qui en est
 //! l'auteur, d'où elle vient, quand elle a paru.
 
+use std::borrow::Cow;
+
 /// Champs lus dans `itemData`. Les autres ne servent nulle part.
 pub const LUS: [&str; 41] = [
     "title", "caseName", "subject", "nameOfAct", "date", "issueDate", "dateDecided", "dateEnacted",
@@ -43,6 +45,30 @@ pub fn titre(champs: &Champs) -> &str {
     premier(champs, &TITRES)
 }
 
+/// Zotero garde l'italique et les indices d'un titre en balises.
+pub fn sans_balises(titre: &str) -> Cow<'_, str> {
+    if !titre.contains('<') {
+        return titre.into();
+    }
+    let (mut nu, mut reste) = (String::with_capacity(titre.len()), titre);
+    while let Some(k) = reste.find('<') {
+        nu.push_str(&reste[..k]);
+        let balise = &reste[k + 1..];
+        let nom = balise.trim_start_matches('/');
+        let nom = &nom[..nom.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(nom.len())];
+        // « p < 0,05 » n'en est pas une.
+        reste = match balise.find('>') {
+            Some(fin) if matches!(nom, "i" | "b" | "em" | "strong" | "sub" | "sup" | "span" | "sc") => &balise[fin + 1..],
+            _ => {
+                nu.push('<');
+                balise
+            }
+        };
+    }
+    nu.push_str(reste);
+    nu.into()
+}
+
 pub fn source(champs: &Champs) -> &str {
     premier(champs, &SOURCES)
 }
@@ -68,12 +94,29 @@ pub fn doi(champs: &Champs) -> String {
 }
 
 pub fn doi_nu(brut: &str) -> String {
-    let brut = brut.trim();
+    let brut = &sans_pourcents(brut.trim());
     // Tout ce qui précède « 10. » est une adresse ou une étiquette.
     match brut.find("10.") {
         Some(debut) if brut[debut..].contains('/') => brut[debut..].trim_end_matches(['.', ',', ' ']).to_owned(),
         _ => String::new(),
     }
+}
+
+/// Une adresse écrit « %3C » pour le « < » d'un vieux DOI.
+fn sans_pourcents(brut: &str) -> Cow<'_, str> {
+    if !brut.contains('%') {
+        return brut.into();
+    }
+    let mut morceaux = brut.split('%');
+    let mut clair = morceaux.next().unwrap_or_default().to_owned();
+    for m in morceaux {
+        let signe = m.get(..2).and_then(|code| u8::from_str_radix(code, 16).ok()).filter(u8::is_ascii_graphic);
+        match signe {
+            Some(signe) => clair.extend([char::from(signe)].into_iter().chain(m[2..].chars())),
+            None => clair.extend(['%'].into_iter().chain(m.chars())),
+        }
+    }
+    clair.into()
 }
 
 /// Ligne « Nom: valeur » de « Extra ».
@@ -203,10 +246,23 @@ mod tests {
     }
 
     #[test]
+    fn un_titre_sans_ses_balises() {
+        for (brut, nu) in [
+            ("Albedo of <i>bare</i> ice", "Albedo of bare ice"),
+            (r#"CO<sub>2</sub> and <span style="font-variant:small-caps;">ice</span>"#, "CO2 and ice"),
+            ("Trends with p < 0.05 and q > 2", "Trends with p < 0.05 and q > 2"),
+            ("Une <balise inconnue> reste", "Une <balise inconnue> reste"),
+        ] {
+            assert_eq!(sans_balises(brut), nu);
+        }
+    }
+
+    #[test]
     fn doi_sans_adresse() {
-        for brut in ["10.5555/Ab.1", "https://doi.org/10.5555/Ab.1", "http://dx.doi.org/10.5555/Ab.1 ", "doi:10.5555/Ab.1."] {
+        for brut in ["10.5555/Ab.1", "https://doi.org/10.5555/Ab.1", "http://dx.doi.org/10.5555/Ab.1 ", "doi:10.5555/Ab.1.", "https://doi.org/10.5555%2FAb.1"] {
             assert_eq!(doi(&[("DOI", brut.into())]), "10.5555/Ab.1");
         }
+        assert_eq!(doi_nu("https://doi.org/10.5555/0442(2001)014%3C2204:C%3E2.0.CO%3B2."), "10.5555/0442(2001)014<2204:C>2.0.CO;2");
         assert_eq!(doi(&[("extra", "Citation Key: x\nDOI: 10.5555/extra".into())]), "10.5555/extra");
         assert_eq!(doi(&[("DOI", "à paraître 10.".into())]), "");
     }

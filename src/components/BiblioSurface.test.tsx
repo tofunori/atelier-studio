@@ -349,6 +349,69 @@ describe("lire un article", () => {
     expect(post).toHaveBeenLastCalledWith({ type: "atelier-pdf-passage", page: 4, quote: "", annot: "NOTE1" }, "http://gallery");
   });
 
+  describe("depuis un Word, à la phrase citée", () => {
+    const cited = (claim: string) => ({ cite: "Roy, 2020", claim: `${claim} (Roy, 2020).`, before: "", page: "" });
+    const follow = (key: string, claim: string) => cite({ kind: "zotero", key, quote: "", page: null, cited: cited(claim) });
+    const answer = (reply: object) => act(async () => server.reply("zoteroPhrase", reply));
+    const params = () => new URL(frame().src).searchParams;
+    const loaded = () => { fireEvent.load(frame()); return vi.spyOn(frame().contentWindow!, "postMessage"); };
+
+    it("l'article s'ouvre tout de suite, et la phrase s'y montre quand l'agent l'a trouvée", async () => {
+      open();
+      follow("KEY1", "Le névé fond");
+      expect([params().get("sentence"), params().get("quote")]).toEqual(["seeking", null]);
+      expect(server.last("zoteroPhrase")).toMatchObject({ pdf: "PDFKEY01", cited: cited("Le névé fond"), provider: "codex", model: "gpt-5.6-sol" });
+      const { src } = frame(), post = loaded();
+      await answer({ state: "found", page: 4, quote: "Firn melts early." });
+      expect(frame().src).toBe(src);
+      expect(post).toHaveBeenLastCalledWith({ type: "atelier-pdf-passage", page: 4, quote: "Firn melts early.", sentence: "found" }, "http://gallery");
+      // la même référence recliquée : on y retourne, sans rien redemander
+      follow("KEY1", "Le névé fond");
+      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ page: 4, quote: "Firn melts early.", sentence: "found" }), "http://gallery");
+      expect(server.all("zoteroPhrase")).toHaveLength(1);
+    });
+
+    it("trouvée avant que le lecteur soit prêt, elle est dans son adresse", async () => {
+      open();
+      follow("KEY1", "Le gel tarde");
+      await answer({ state: "found", page: 2, quote: "Freezing is late." });
+      expect([params().get("sentence"), params().get("page"), params().get("quote")]).toEqual(["found", "2", "Freezing is late."]);
+    });
+
+    it("deux clics ne demandent qu'une fois ; sans phrase ou en panne, on peut redemander", async () => {
+      open();
+      follow("KEY1", "La neige noircit");
+      follow("KEY1", "La neige noircit");
+      expect(server.all("zoteroPhrase")).toHaveLength(1);
+      const post = loaded();
+      await answer({ state: "none", page: 7 });
+      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ page: 7, quote: "", sentence: "none" }), "http://gallery");
+      follow("KEY1", "La neige noircit");
+      expect(server.all("zoteroPhrase")).toHaveLength(2);
+      await answer({ state: "failed", error: "agent absent" });
+      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ page: null, quote: "", sentence: "failed" }), "http://gallery");
+    });
+
+    it("une autre référence du même article prend la place de la première", async () => {
+      open();
+      follow("KEY1", "La glace flue");
+      const first = server.last("zoteroPhrase");
+      follow("KEY1", "La glace casse");
+      const post = loaded();
+      await act(async () => server.reply("zoteroPhrase", { state: "found", page: 9, quote: "Ice flows." }, first));
+      expect(post).not.toHaveBeenCalled();
+      await answer({ state: "found", page: 3, quote: "Ice breaks." });
+      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ page: 3, quote: "Ice breaks." }), "http://gallery");
+    });
+
+    it("sans PDF à lire, rien ne part à l'agent", () => {
+      open();
+      follow("KEY2", "Les mares grandissent");
+      expect(server.all("zoteroPhrase")).toHaveLength(0);
+      expect(frame()).toBeNull();
+    });
+  });
+
   it("une citation d'un autre outil ne la concerne pas", () => {
     setPendingPassageOpen({ kind: "gbrain", detail: { slug: "s-1", quote: "q" }, ts: Date.now() });
     open();

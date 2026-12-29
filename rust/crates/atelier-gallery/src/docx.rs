@@ -64,6 +64,7 @@ pub const OP_MAX_BYTES: usize = 64 * 1024 * 1024 + 64 * 1024;
 
 // ------------------------------------------------------------ séances
 
+pub(crate) mod references;
 mod sessions;
 pub(crate) use sessions::{lock_session, session_or_one, settled, start};
 use sessions::{active_or_alert, existing, flush_session, resume_if_known, session_for, sessions_enabled};

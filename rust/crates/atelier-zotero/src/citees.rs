@@ -40,8 +40,12 @@ impl<'a> Citees<'a> {
     }
 
     /// `dite` : une clé de Zotero, ou des noms suivis d'une année.
+    pub fn notice(&self, dite: &str) -> Option<&'a Notice> {
+        par_cle(self.cat, dite.trim()).map(|c| c.notice).or_else(|| self.par_noms(&Dite::lire(dite)?))
+    }
+
     pub fn trouver(&self, dite: &str) -> Option<Citee<'a>> {
-        let notice = par_cle(self.cat, dite.trim()).map(|c| c.notice).or_else(|| self.par_noms(&Dite::lire(dite)?))?;
+        let notice = self.notice(dite)?;
         Some(Citee { key: &notice.cle, title: notice.titre(), authors: &notice.auteurs, year: &notice.annee, source: notice.source() })
     }
 
@@ -107,7 +111,7 @@ impl<'a> Dite<'a> {
 }
 
 /// Mots d'un nom que les uns écrivent et les autres non.
-const PARTICULES: [&str; 16] =
+pub(crate) const PARTICULES: [&str; 16] =
     ["da", "de", "del", "den", "der", "di", "du", "el", "la", "le", "ten", "ter", "the", "van", "von", "zu"];
 
 /// Un nom sans initiales ni particules : « M. van den Broeke » et « Broeke »

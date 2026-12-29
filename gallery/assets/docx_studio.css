@@ -428,7 +428,7 @@ body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srg
 /* Le passage où agit une petite fenêtre, pendant qu'elle a le clavier. */
 ::highlight(docx-held){background-color:color-mix(in srgb,var(--doc-sel) 30%,transparent)}
 /* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien ou un renvoi le suit. */
-body.d-follow #paper :is([data-link],[data-refers]){cursor:pointer}
+body.d-follow #paper :is([data-link],[data-refers]),body.d-follow.cx-on #paper .d-p{cursor:pointer}
 .chip{--tint:color-mix(in srgb,currentColor 7%,transparent);border-radius:6px;padding:0 4px;background:var(--tint);white-space:nowrap}
 .chip.fld{white-space:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 /* Un champ ou un appel de note n'occupe que son texte, comme chez Word : sa pastille déborde sur les blancs voisins sans déplacer une lettre. */
@@ -989,6 +989,17 @@ body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
 .refcard .rf-v img{max-width:240px;max-height:120px}
 .refcard p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden;margin:0 4px}
 .refcard p>b:first-child{font-weight:500;color:var(--text-primary)}
+/* La fiche d'une référence : l'article cité, et le bouton qui y mène. */
+.cxcard{display:flex;flex-direction:column;gap:4px;box-sizing:border-box;width:360px;padding:12px;line-height:16px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.cxcard.live{cursor:pointer}
+.cxcard.show{pointer-events:auto}
+.cxcard>b{font-size:13px;line-height:18px;font-weight:500;color:var(--text-primary);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.cxcard>p{margin:0;color:var(--text-secondary);overflow-wrap:anywhere}
+.cx-foot{display:flex;align-items:center;min-height:28px;margin:4px -4px -4px 0}
+.cx-none{font-size:11px}
+.cxcard .cx-go{margin-left:auto;padding:0 8px 0 12px;background:var(--press)}
+.cxcard.live:hover .cx-go{background:color-mix(in srgb,var(--text-primary) 16%,transparent)}
+::highlight(docx-cited){text-decoration:underline 1px color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:.22em}
 .rf-p{display:flex;justify-content:space-between;gap:12px;margin:4px 4px 0;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .citepal .cdet{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 12px;padding:12px}
 .citepal .cdet>label{font-size:12px;color:var(--text-muted)}

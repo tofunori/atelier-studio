@@ -68,6 +68,35 @@ fn dans_le_doute_rien() {
     }
 }
 
+#[test]
+fn une_prepublication_est_le_meme_ouvrage() {
+    let (_d, base, b) = commune();
+    let avant = base.notice("preprint", "PREPUB01", &[("title", "A hybrid model of an invented glacier"), ("date", "2024-02-26"), ("DOI", "10.5555/preprint.1")]);
+    base.auteur(avant, "author", "Astrid", "Solberg");
+    let parue = |annee: &str| trouver(&b, &format!("Solberg, Astrid. {annee}. « A hybrid model of an invented glacier ». Annales inventées 3: 1‑9. https://doi.org/10.5555/paru."), "");
+    assert_eq!([parue("2024"), parue("2026"), parue("2023"), parue("2029")], ["PREPUB01", "PREPUB01", "", ""]);
+    // L'article paru, s'il est là, passe devant.
+    let article = base.notice("journalArticle", "PARUE001", &[("title", "A hybrid model of an invented glacier"), ("date", "2024-11-02")]);
+    base.auteur(article, "author", "Astrid", "Solberg");
+    assert_eq!(parue("2024"), "PARUE001");
+}
+
+#[test]
+fn un_titre_peut_finir_par_une_parenthese() {
+    let (_d, base, b) = commune();
+    let site = base.notice("webpage", "SITEWEB1", &[("title", "Invented Snow Information System (ISIS)"), ("date", "2024")]);
+    base.auteur(site, "author", "", "Neige Exemple");
+    assert_eq!(trouver(&b, "Neige Exemple. 2024. « Invented Snow Information System (ISIS)\u{a0}». Ottawa : Presses d’exemple.", ""), "SITEWEB1");
+}
+
+#[test]
+fn un_titre_en_italique_dans_zotero_est_le_meme() {
+    let (_d, base, b) = commune();
+    let algue = base.notice("journalArticle", "ITALIQUE", &[("title", "Blooms of <i>Glacialis ficta</i> on invented ice"), ("date", "2021")]);
+    base.auteur(algue, "author", "Ada", "Whitfield");
+    assert_eq!(trouver(&b, "Whitfield, Ada. 2021. « Blooms of Glacialis ficta on invented ice ». Annales inventées 2.", ""), "ITALIQUE");
+}
+
 /// 479 notices, comme la vraie bibliothèque : le budget est de 5 ms ; la
 /// limite laisse dix fois plus à une machine chargée.
 #[test]

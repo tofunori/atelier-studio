@@ -2913,6 +2913,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/docx/draft/clear", post(docx::clear_draft))
         .route("/docx/op", post(docx::op).layer(axum::extract::DefaultBodyLimit::max(docx::OP_MAX_BYTES)))
         .route("/docx/cite", get(docx::cite))
+        .route("/docx/references", post(docx::references::lire))
         .route("/docx/triage", get(docx::triage))
         .route("/docx/decide-set", post(docx::decide_set))
         .route("/docx/flush", post(docx::flush))

@@ -105,7 +105,7 @@ const waiting = new Map<number, (reply: Reply) => void>();
 
 const online = () => socket?.readyState === WebSocket.OPEN;
 
-export function ask(message: Record<string, unknown>): Promise<Reply> {
+export function ask(message: Record<string, unknown>, patience = PATIENCE): Promise<Reply> {
   return new Promise((resolve) => {
     if (!online()) return resolve({ error: "offline" });
     const requestId = ++sequence;
@@ -114,7 +114,7 @@ export function ask(message: Record<string, unknown>): Promise<Reply> {
       waiting.delete(requestId);
       resolve(reply);
     };
-    const timer = window.setTimeout(() => done({ error: "timeout" }), PATIENCE);
+    const timer = window.setTimeout(() => done({ error: "timeout" }), patience);
     waiting.set(requestId, done);
     socket!.send(JSON.stringify({ ...message, requestId }));
   });

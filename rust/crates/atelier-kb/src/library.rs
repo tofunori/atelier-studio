@@ -19,7 +19,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 mod annotations;
+mod phrase;
 pub use annotations::Voulues;
+pub use phrase::{Citante, Phrase, Question};
 
 /// PDF où l'on cherche des passages quand aucun article n'est nommé.
 const FOUILLES: usize = 8;
@@ -68,6 +70,14 @@ fn lien(n: &Notice, p: &Piece, page: Option<u32>, quote: &str) -> String {
 struct Texte {
     pages: Vec<Page>,
     numerotees: bool,
+}
+
+/// Une police qui ne dit pas ses lettres se lit « #' $- " ! » : des signes, là
+/// où même un tableau est fait de lettres et de chiffres.
+fn lisible(pages: &[Page]) -> bool {
+    let lus = || pages.iter().flat_map(|p| p.text.chars()).filter(|c| !c.is_whitespace());
+    let signes = lus().filter(|c| !c.is_alphanumeric()).count();
+    signes * 2 <= lus().count()
 }
 
 /// Ce que l'agent doit savoir d'un article pour en parler et le citer.
@@ -153,7 +163,8 @@ impl Library {
     fn texte(&self, p: &Piece) -> Result<Texte, String> {
         let pdf = self.biblio.chemin(&p.cle, &p.fichier);
         let erreur = match extract_pdf_pages(&pdf, &self.cache) {
-            Ok(lu) => return Ok(Texte { pages: lu.pages, numerotees: true }),
+            Ok(lu) if lisible(&lu.pages) => return Ok(Texte { pages: lu.pages, numerotees: true }),
+            Ok(_) => "le texte de ce PDF ne se lit pas : ses polices ne disent pas leurs lettres".into(),
             Err(e) => e,
         };
         let brut = index::texte(&self.biblio, &p.cle, Origine::Zotero).filter(|t| !t.trim().is_empty()).ok_or(erreur)?;
