@@ -65,7 +65,7 @@ struct GalleryView: View {
             .padding(.bottom, 24)
         }
     }
-    private func load() async { if !workspace.chat.isPreview { await workspace.gallery.refresh() } }
+    private func load() async { if !workspace.chat.isPreview { await workspace.gallery.refresh(joining: true) } }
 
     // MARK: The head
 
@@ -115,7 +115,8 @@ struct GalleryView: View {
                     HStack(spacing: 7) {
                         Image(systemName: "folder").font(.system(size: 15)).foregroundStyle(AtelierTheme.secondaryText)
                         Text(filter.folder.isEmpty ? "Tout le projet" : filter.folder).lineLimit(1).truncationMode(.head)
-                        Text(content.count.formatted(.number.locale(AtelierText.locale))).font(.footnote).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit()
+                        if workspace.gallery.partial { WorkRing(side: 12).accessibilityLabel("La suite arrive") }
+                        else { Text(content.count.formatted(.number.locale(AtelierText.locale))).font(.footnote).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit() }
                     }
                     .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
                 }
@@ -169,7 +170,13 @@ struct GalleryView: View {
     // MARK: Nothing to show
 
     @ViewBuilder private var nothing: some View {
-        if workspace.gallery.busy { WorkRing().frame(maxWidth: .infinity).padding(.top, 60) }
+        if workspace.gallery.busy {
+            VStack(spacing: 16) {
+                WorkRing()
+                if let delay = workspace.gallery.delay { Text(delay).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).multilineTextAlignment(.center) }
+            }
+            .frame(maxWidth: .infinity).padding(.top, 60).padding(.horizontal, 32)
+        }
         else if workspace.home.reach != .asleep && workspace.gallery.error == nil {
             EmptyNote(title: "Aucun fichier dans ce projet") {
                 Button("Importer un fichier") { workspace.importRequested = true }.buttonStyle(.atelierPrimary)

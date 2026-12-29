@@ -94,7 +94,16 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var connected = false
     var connectionRevision = UUID()
     var busy = false
+    /// The first files are there, the others on their way.
+    private(set) var partial = false
+    /// Why the list takes its time. The app asks again on its own.
+    private(set) var delay: String?
     private var refreshID = UUID()
+    @ObservationIgnored private var reading: (id: UUID, project: String, connection: UUID, task: Task<Bool, Never>)?
+    /// The list shown in full, by the tag the Mac gave it. Good while the files keep this stamp.
+    @ObservationIgnored private var whole: (project: String, etag: String, stamp: UUID)?
+    /// How long to wait before each new try when the Mac has too much to do.
+    @ObservationIgnored var pauses: [Duration] = [.seconds(2), .seconds(5), .seconds(10), .seconds(20), .seconds(30)]
     private var markRevision = 0
     /// What was marked here, until a listing older than the mark can no longer undo it.
     private var favoriteUpdates: [String: (revision: Int, on: Bool)] = [:]
@@ -203,39 +212,62 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         projects = try JSONDecoder().decode(Projects.self, from: data).projects
         if !projects.contains(where: { $0.id == selectedProject }) { selectedProject = (namedProjects.first ?? projects.first)?.id ?? "" }
     }
-    func refresh() async {
+    /// `joining`: a reading of the same project already under way will do.
+    func refresh(joining: Bool = false) async {
         guard connected else { remoteItems = []; return }
-        let requestID = UUID(); refreshID = requestID
-        busy = true; error = nil
-        defer { if refreshID == requestID { busy = false } }
-        if projects.isEmpty {
-            do { try await loadProjects() }
-            catch {
-                if refreshID == requestID && !Task.isCancelled && !(error is CancellationError) && (error as? URLError)?.code != .cancelled { self.error = error.localizedDescription }
-                return
-            }
-        }
-        guard refreshID == requestID, !Task.isCancelled else { return }
-        guard !selectedProject.isEmpty else { remoteItems = []; return }
-        let project = selectedProject
-        let startingRevision = markRevision
-        if remoteItems.contains(where: { $0.projectID != project }) { remoteItems.removeAll { $0.projectID != project }; macViews = nil }
+        if joining, let reading, reading.project == selectedProject, reading.connection == connectionRevision, await reading.task.value { return }
+        if joining && Task.isCancelled { return }
+        reading?.task.cancel()
+        let id = UUID(); refreshID = id
+        busy = true; partial = false; delay = nil; error = nil
+        let task = Task { await read(id) }
+        reading = (id, selectedProject, connectionRevision, task)
+        _ = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if reading?.id == id { reading = nil }
+    }
+    /// Whether the files of the project are all there.
+    private func read(_ id: UUID) async -> Bool {
+        defer { if refreshID == id { busy = false; partial = false; delay = nil } }
         do {
-            let (items, views) = try await galleryListing(project)
-            try Task.checkCancellation()
-            guard selectedProject == project, refreshID == requestID else { return }
-            macViews = views
-            let current = items.filter { $0.archive != true }
-            seen[project] = (current.count, current.compactMap(\.modifiedAt).max().map(Date.init(timeIntervalSince1970:)))
-            remoteItems = items.map {
-                var item = artifact($0, project: project)
-                let key = project + ":" + $0.fileId
-                if let update = favoriteUpdates[key], update.revision > startingRevision { item.favorite = update.on }
-                if let update = statusUpdates[key], update.revision > startingRevision { item.status = update.status }
-                return item
+            if projects.isEmpty { try await loadProjects() }
+            guard refreshID == id, !Task.isCancelled else { return false }
+            guard !selectedProject.isEmpty else { remoteItems = []; return true }
+            let project = selectedProject, startingRevision = markRevision
+            reading?.project = project
+            if remoteItems.contains(where: { $0.projectID != project }) { remoteItems.removeAll { $0.projectID != project }; macViews = nil }
+            let listing = try await galleryListing(project, unless: tag(of: project)) { news in
+                guard self.refreshID == id, self.selectedProject == project else { return }
+                self.delay = nil
+                switch news {
+                case .waiting(let reason): self.delay = reason
+                case .first(let listing) where self.remoteItems.isEmpty: self.show(listing, of: project, since: startingRevision); self.partial = true
+                case .first: break
+                }
             }
+            try Task.checkCancellation()
+            guard selectedProject == project, refreshID == id else { return false }
+            guard let listing else { return true }
+            show(listing, of: project, since: startingRevision)
+            whole = listing.etag.map { (project, $0, files.stamp) }
+            let current = listing.items.filter { $0.archive != true }
+            seen[project] = (current.count, current.compactMap(\.modifiedAt).max().map(Date.init(timeIntervalSince1970:)))
+            return true
         } catch is CancellationError {} catch {
-            if refreshID == requestID && !Task.isCancelled && (error as? URLError)?.code != .cancelled { self.error = error.localizedDescription }
+            if refreshID == id && !Task.isCancelled && (error as? URLError)?.code != .cancelled { self.error = error.localizedDescription }
+        }
+        return false
+    }
+    private func tag(of project: String) -> String? {
+        whole.flatMap { $0.project == project && $0.stamp == files.stamp ? $0.etag : nil }
+    }
+    private func show(_ listing: Listing, of project: String, since revision: Int) {
+        macViews = listing.views
+        remoteItems = listing.items.map {
+            var item = artifact($0, project: project)
+            let key = project + ":" + $0.fileId
+            if let update = favoriteUpdates[key], update.revision > revision { item.favorite = update.on }
+            if let update = statusUpdates[key], update.revision > revision { item.status = update.status }
+            return item
         }
     }
     func artifact(_ item: Listed, project: String) -> GalleryArtifact {
@@ -419,26 +451,46 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         return data
     }
     func composerFiles(project: String) async throws -> [GalleryArtifact] {
-        try await galleryItems(project).map { artifact($0, project: project) }
+        let known = remoteItems
+        guard let listing = try await galleryListing(project, unless: tag(of: project)) else { return known }
+        return listing.items.map { artifact($0, project: project) }
     }
-    private func galleryItems(_ project: String, finding fileID: String? = nil) async throws -> [Listed] {
-        try await galleryListing(project, finding: fileID).items
-    }
-    private func galleryListing(_ project: String, finding fileID: String? = nil) async throws -> (items: [Listed], views: [SavedView]?) {
-        var items: [Listed] = []
-        var offset = 0
-        var snapshot: String?
-        var seen: Set<String> = []
+    private struct Listing { var items: [Listed] = []; var views: [SavedView]?; var etag: String? }
+    private enum ListingNews { case first(Listing), waiting(String) }
+    /// The files of a project, from one reading of the Mac. `nil`: nothing changed since `etag`.
+    private func galleryListing(_ project: String, finding fileID: String? = nil, unless etag: String? = nil,
+                                news: ((ListingNews) -> Void)? = nil) async throws -> Listing? {
+        var listing = Listing(), offset = 0, snapshot: String?, seen: Set<String> = []
         while true {
+            // The first files come at once, the others by thousands.
+            var query = [URLQueryItem(name: "offset", value: String(offset))]
+            if let snapshot { query += [URLQueryItem(name: "snapshot", value: snapshot), URLQueryItem(name: "limit", value: "5000")] }
+            let answer = try await patientRequest(["gallery", project], query: query, etag: offset == 0 ? etag : nil, news: news)
+            if answer.status == 304 { return nil }
+            let data = answer.data
+            let page = try await Task.detached { try JSONDecoder().decode(Index.self, from: data) }.value
             try Task.checkCancellation()
-            let data = try await get("remote/v1/gallery", identifier: project, offset: offset, snapshot: snapshot)
-            let page = try JSONDecoder().decode(Index.self, from: data)
+            if offset == 0 { listing.etag = answer.etag; listing.views = page.views?.map(\.saved) }
             snapshot = page.snapshot
-            items.append(contentsOf: page.items.filter { seen.insert($0.fileId).inserted })
-            if let fileID, items.contains(where: { $0.fileId == fileID }) { return (items, nil) }
-            guard let next = page.nextOffset else { return (items, page.views?.map(\.saved)) }
+            listing.items.append(contentsOf: page.items.filter { seen.insert($0.fileId).inserted })
+            if let fileID, page.items.contains(where: { $0.fileId == fileID }) { return listing }
+            guard let next = page.nextOffset else { return listing }
             guard next > offset else { throw GalleryError.message("La liste des fichiers s’est arrêtée en route. Réessaie.") }
+            if offset == 0 { news?(.first(listing)) }
             offset = next
+        }
+    }
+    /// Asks again on its own when the Mac has too much to do, or still reads the project.
+    private func patientRequest(_ components: [String], query: [URLQueryItem], etag: String?, news: ((ListingNews) -> Void)?) async throws -> (status: Int, data: Data, etag: String?) {
+        var left = pauses[...]
+        while true {
+            let answer = try await conditionalRequest(components, query: query, etag: etag, accepting: [304, 429, 503])
+            guard [429, 503].contains(answer.status) else { return answer }
+            let body = (try? JSONSerialization.jsonObject(with: answer.data)) as? [String: Any]
+            let said = answer.status == 503 ? body?["error"] as? String : nil
+            guard let pause = left.popFirst() else { throw GalleryError.message(said ?? "Ton Mac a trop de demandes en ce moment. Réessaie dans une minute.") }
+            news?(.waiting(said ?? "Ton Mac a beaucoup de demandes. L’app réessaie toute seule."))
+            try await Task.sleep(for: pause)
         }
     }
     private func remoteContents(_ item: GalleryArtifact, range: String? = nil) async throws -> Data {
@@ -449,12 +501,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             return try await get("remote/v1/file", identifier: restored, range: range)
         }
     }
-    private func get(_ path: String, identifier: String? = nil, range: String? = nil, offset: Int? = nil, snapshot: String? = nil) async throws -> Data {
+    private func get(_ path: String, identifier: String? = nil, range: String? = nil) async throws -> Data {
         guard let baseURL else { throw GalleryError.invalidAddress }
         var url = baseURL.appendingPathComponent(path)
         if let identifier { url.appendPathComponent(identifier) }
-        if let offset { url.append(queryItems: [URLQueryItem(name: "offset", value: String(offset))]) }
-        if let snapshot { url.append(queryItems: [URLQueryItem(name: "snapshot", value: snapshot)]) }
         var request = URLRequest(url: url)
         request.setValue(token, forHTTPHeaderField: "x-atelier-device-token")
         if let range { request.setValue(range, forHTTPHeaderField: "Range") }
@@ -485,8 +535,8 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
                 candidates = try JSONDecoder().decode(Projects.self, from: data).projects.map(\.id)
             }
             for project in candidates {
-                let items = try await galleryItems(project, finding: id)
-                if items.contains(where: { $0.fileId == id }) { return id }
+                let listing = try await galleryListing(project, finding: id)
+                if listing?.items.contains(where: { $0.fileId == id }) == true { return id }
             }
             throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouve-le dans la galerie ; ton message est gardé.")
         }
@@ -559,16 +609,17 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     }
     /// A GET revalidated with `If-None-Match`: 304 is a success whose body is
     /// empty, so the caller keeps its copy. Other statuses fail as usual.
-    func conditionalRequest(_ components: [String], etag: String?, timeout: TimeInterval = 20) async throws -> (status: Int, data: Data, etag: String?) {
+    func conditionalRequest(_ components: [String], query: [URLQueryItem] = [], etag: String?, timeout: TimeInterval = 20, accepting: Set<Int> = [304]) async throws -> (status: Int, data: Data, etag: String?) {
         guard let baseURL else { throw GalleryError.invalidAddress }
         var url = baseURL.appendingPathComponent("remote/v1")
         for component in components { url.appendPathComponent(component) }
+        if !query.isEmpty { url.append(queryItems: query) }
         var request = URLRequest(url: url)
         // URLSession must hand the 304 back instead of answering from its own cache.
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(token, forHTTPHeaderField: "x-atelier-device-token")
         if let etag, !etag.isEmpty { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
-        let (data, http) = try await exchange(request, timeout: timeout, accepting: [304])
+        let (data, http) = try await exchange(request, timeout: timeout, accepting: accepting)
         return (http.statusCode, data, http.value(forHTTPHeaderField: "ETag"))
     }
     private func response(_ request: URLRequest, timeout: TimeInterval = 20) async throws -> Data {

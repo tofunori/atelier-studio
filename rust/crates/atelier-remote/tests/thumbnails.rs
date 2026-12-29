@@ -171,7 +171,7 @@ async fn thumbnails_have_their_own_rate_budget() {
     assert_eq!(gw.get(&format!("/remote/v1/file/{id}"), &[]).await.status(), 200);
     assert_eq!(gw.get(&format!("/remote/v1/file/{id}"), &[]).await.status(), 429);
     // ...and has a budget of its own.
-    gw.handle.state.inner.lock().await.thumb_limiter = atelier_remote::rate_limit::RateLimiter::new(Duration::from_secs(60), 1);
+    gw.handle.state.inner.lock().await.bulk_limiter = atelier_remote::rate_limit::RateLimiter::new(Duration::from_secs(60), 1);
     assert_eq!(gw.get(&format!("/remote/v1/thumb/{id}"), &[]).await.status(), 200);
     assert_eq!(gw.get(&format!("/remote/v1/thumb/{id}"), &[]).await.status(), 429);
     gw.handle.shutdown().await;

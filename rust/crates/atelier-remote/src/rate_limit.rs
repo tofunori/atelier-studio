@@ -28,9 +28,9 @@ impl RateLimiter {
         Self::new(Duration::from_secs(60), 120)
     }
 
-    /// Thumbnails have their own budget: a gallery grid asks for dozens at
-    /// once and must never exhaust the `files:read` budget of real opens.
-    pub fn thumb_default() -> Self {
+    /// Thumbnails and the pages of a long listing have their own budgets: a
+    /// screen asks for dozens at once.
+    pub fn bulk_default() -> Self {
         Self::new(Duration::from_secs(60), 600)
     }
 

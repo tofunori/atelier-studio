@@ -407,7 +407,10 @@ final class PDFFinder {
             return pieces.joined(separator: cut)
         }
         guard parts.count > 1 else { return parts.first }
-        return "(?:" + parts.joined(separator: "\\s+") + "|(?<![\\p{L}\\p{N}])" + parts.joined(separator: "\\s*") + "(?![\\p{L}\\p{N}]))"
+        let apart = parts.joined(separator: "\\s+"), stuck = parts.joined(separator: "\\s*")
+        // Three words in a row are no chance: a whole line may be stuck, down to the number of its note.
+        if parts.count > 2, words.filter(\.isLetter).count >= 10 { return stuck }
+        return "(?:" + apart + "|(?<![\\p{L}\\p{N}])" + stuck + "(?![\\p{L}\\p{N}]))"
     }
     /// « coeﬃcient », « ﬁre »: the signs a page may set for the first of these letters, and how many letters they stand for.
     /// At the end of what is typed, a sign that goes on past it counts too.

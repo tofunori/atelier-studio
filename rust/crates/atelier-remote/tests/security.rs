@@ -1073,6 +1073,90 @@ async fn gallery_paginates_beyond_one_thousand_files() {
     assert!(latex);
 }
 
+/// Lire deux fois un gros projet ne fait pas refuser le suivant : une liste
+/// compte pour une demande, quel que soit le nombre de ses pages.
+#[tokio::test]
+async fn a_long_gallery_leaves_room_for_the_next_project() {
+    let (h, admin, host) = boot().await;
+    let base = h.base_url();
+    let (_, token) = pair_device(&base, &admin, &host, "gallery-budget").await;
+    let (large, small) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for i in 0..2_100 { std::fs::write(large.path().join(format!("{i:04}.png")), b"image").unwrap(); }
+    std::fs::write(small.path().join("these.tex"), b"these").unwrap();
+    let (large, small) = {
+        let mut g = h.state.inner.lock().await;
+        g.api_limiter = atelier_remote::rate_limit::RateLimiter::new(Duration::from_secs(60), 3);
+        (g.projects.register_project(large.path(), None).project_id, g.projects.register_project(small.path(), None).project_id)
+    };
+    let c = client();
+    let page = |path: String| {
+        let request = c.get(format!("{base}/remote/v1/gallery/{path}")).header("host", &host).header("x-atelier-device-token", &token);
+        async move { let answer = request.send().await.unwrap(); (answer.status().as_u16(), answer.json::<Value>().await.unwrap()) }
+    };
+    for _ in 0..2 {
+        let (mut path, mut names) = (large.clone(), 0);
+        loop {
+            let (status, body) = page(path).await;
+            assert_eq!(status, 200, "{names} : {body}");
+            names += body["items"].as_array().unwrap().len();
+            let Some(next) = body["nextOffset"].as_u64() else { break };
+            path = format!("{large}?offset={next}&snapshot={}", body["snapshot"].as_str().unwrap());
+        }
+        assert_eq!(names, 2_100);
+    }
+    let (status, body) = page(small.clone()).await;
+    assert_eq!((status, &body["total"]), (200, &json!(1)), "{body}");
+    // Le nombre de listes reste compté.
+    assert_eq!(page(small).await.0, 429);
+}
+
+/// Rien n'a changé : le téléphone garde sa liste (304). Sinon il reçoit de
+/// plus grandes pages, compressées s'il sait les lire.
+#[tokio::test]
+async fn an_unchanged_gallery_is_not_sent_again() {
+    use std::io::Read;
+    let (h, admin, host) = boot().await;
+    let base = h.base_url();
+    let (_, token) = pair_device(&base, &admin, &host, "gallery-etag").await;
+    let root = tempfile::tempdir().unwrap();
+    for i in 0..700 { std::fs::write(root.path().join(format!("{i:03}.png")), b"image").unwrap(); }
+    let pid = h.state.inner.lock().await.projects.register_project(root.path(), None).project_id;
+    let c = client();
+    let ask = |query: &str, extra: &[(&str, &str)]| {
+        let mut request = c.get(format!("{base}/remote/v1/gallery/{pid}{query}")).header("host", &host).header("x-atelier-device-token", &token);
+        for (name, value) in extra { request = request.header(*name, *value); }
+        async move { request.send().await.unwrap() }
+    };
+    let first = ask("?limit=5000", &[]).await;
+    let etag = first.headers()["etag"].to_str().unwrap().to_string();
+    let body: Value = first.json().await.unwrap();
+    assert_eq!((body["count"].as_u64(), &body["nextOffset"]), (Some(700), &Value::Null));
+    assert_eq!(ask("", &[]).await.json::<Value>().await.unwrap()["count"], 500, "une app plus ancienne garde ses pages");
+    let same = ask("", &[("if-none-match", &etag)]).await;
+    assert_eq!(same.status(), 304);
+    assert!(same.bytes().await.unwrap().is_empty());
+
+    let small = ask("?limit=5000", &[("accept-encoding", "br, gzip")]).await;
+    assert_eq!(small.headers()["content-encoding"], "gzip");
+    let small = small.bytes().await.unwrap();
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(small.as_ref()).read_to_string(&mut text).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["items"], body["items"]);
+    assert!(small.len() * 5 < text.len(), "{} sur {}", small.len(), text.len());
+
+    // Un favori, puis un fichier de plus : la liste repart, chaque fois.
+    let favorite = body["items"][3]["fileId"].as_str().unwrap();
+    let marked = c.post(format!("{base}/remote/v1/file/{favorite}/favorite")).header("host", &host).header("x-atelier-device-token", &token)
+        .json(&json!({"on": true})).send().await.unwrap();
+    assert_eq!(marked.status(), 200, "{}", marked.text().await.unwrap());
+    let changed = ask("", &[("if-none-match", &etag)]).await;
+    assert_eq!(changed.status(), 200);
+    let etag = changed.headers()["etag"].to_str().unwrap().to_string();
+    assert_eq!(ask("", &[("if-none-match", &etag)]).await.status(), 304);
+    std::fs::write(root.path().join("nouveau.tex"), b"texte").unwrap();
+    assert_eq!(ask("", &[("if-none-match", &etag)]).await.json::<Value>().await.unwrap()["total"], 701);
+}
+
 #[tokio::test]
 async fn gallery_items_name_their_folder_and_flag_archived_copies() {
     let (h, admin, host) = boot().await;

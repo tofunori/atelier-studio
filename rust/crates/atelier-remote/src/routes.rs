@@ -42,6 +42,9 @@ mod word_routes;
 mod library_routes;
 #[path = "figure_routes.rs"]
 mod figure_routes;
+#[path = "gallery_routes.rs"]
+mod gallery_routes;
+pub(crate) use gallery_routes::GalleryListing;
 #[path = "search_routes.rs"]
 mod search_routes;
 pub(crate) use search_routes::SearchCache;
@@ -96,7 +99,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/search", get(search_routes::search))
         .route("/remote/v1/interrupt", post(interrupt_msg))
         .route("/remote/v1/interaction", post(interaction_msg))
-        .route("/remote/v1/gallery/{project_id}", get(gallery_index))
+        .route("/remote/v1/gallery/{project_id}", get(gallery_routes::gallery_index))
         .route("/remote/v1/file/{file_id}/favorite", post(set_gallery_favorite))
         .route("/remote/v1/file/{file_id}/status", post(set_gallery_status))
         .route(
@@ -370,6 +373,21 @@ async fn require_device(
         Ok(dev)
     }).await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE,"auth_unavailable","Authentification temporairement indisponible"))?
 
+}
+
+/// A scope with its own per-device budget, for what a screen asks by dozens:
+/// thumbnails, or the pages of one long listing. It must never exhaust the
+/// budget of what the user opens.
+async fn require_bulk_reader(state: &GatewayState, headers: &HeaderMap, need: Scope, budget: &'static str) -> ApiResult<()> {
+    let token = extract_bearer(headers).ok_or_else(ApiError::unauthorized)?;
+    let inner = state.inner.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut g = inner.blocking_lock();
+        let dev = g.auth.authenticate_token(&token).ok_or_else(ApiError::unauthorized)?;
+        if !has_scope(&dev.scopes, need) { return Err(ApiError::forbidden_scope(need.as_str())); }
+        if !g.bulk_limiter.check(&format!("{}:{budget}", dev.device_id)) { return Err(ApiError::rate_limited()); }
+        Ok(())
+    }).await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "auth_unavailable", "Authentification temporairement indisponible"))?
 }
 
 async fn auth_work<T:Send+'static>(state:&GatewayState, work:impl FnOnce(&mut crate::auth::AuthStore)->Result<T,AuthError>+Send+'static) -> Result<T,AuthError> {
@@ -1243,98 +1261,6 @@ async fn interaction_msg(
 
 // ----- gallery / files -----
 
-#[derive(Deserialize, Default)]
-struct GalleryQuery {
-    snapshot: Option<String>,
-    #[serde(default)]
-    offset: usize,
-}
-
-async fn gallery_index(
-    State(state): State<GatewayState>,
-    headers: HeaderMap,
-    Path(project_id): Path<String>,
-    Query(query): Query<GalleryQuery>,
-) -> ApiResult<Json<Value>> {
-    guard_headers(&state, &headers).await?;
-    let _ = require_device(&state, &headers, Scope::GalleryRead).await?;
-    let _request_slot = state.read_calls.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
-    let (snapshot, items) = if let Some(key) = query.snapshot {
-        let g = state.inner.lock().await;
-        let (project, created, items) = g.gallery_snapshots.get(&key)
-            .ok_or_else(|| ApiError::bad_request("gallery_expired", "Actualise la galerie"))?;
-        if project != &project_id || created.elapsed().as_secs() > 600 {
-            return Err(ApiError::bad_request("gallery_expired", "Actualise la galerie"));
-        }
-        (key, items.clone())
-    } else {
-        if query.offset != 0 { return Err(ApiError::bad_request("gallery_cursor", "Instantané de galerie requis")); }
-        let requested = std::time::Instant::now();
-        let flight = {
-            let mut flights = state.gallery_flights.lock().await;
-            flights.retain(|_,flight| flight.strong_count()>0);
-            if let Some(flight) = flights.get(&project_id).and_then(std::sync::Weak::upgrade) { flight }
-            else { let flight = std::sync::Arc::new(tokio::sync::Mutex::new(())); flights.insert(project_id.clone(),std::sync::Arc::downgrade(&flight)); flight }
-        };
-        let _flight = flight.lock().await;
-        let cached = state.inner.lock().await.gallery_snapshots.iter()
-            .filter(|(_, (project,created,_))| project==&project_id && *created>=requested)
-            .max_by_key(|(_,(_,created,_))| *created)
-            .map(|(key,(_,_,items))| (key.clone(),items.clone()));
-        if let Some(cached) = cached { cached } else {
-            let permit = state.scans.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
-            let proj = state.inner.lock().await.projects.get(&project_id).cloned().ok_or_else(|| ApiError::not_found("projet inconnu"))?;
-            let items = std::sync::Arc::new(tokio::task::spawn_blocking(move || { let _permit = permit; scan_gallery(proj) }).await
-                .map_err(|_| ApiError::bad_request("gallery_scan","Lecture du projet interrompue"))?);
-            let key = uuid::Uuid::new_v4().to_string();
-            let mut g = state.inner.lock().await;
-            g.gallery_snapshots.retain(|_,(_,created,_)| created.elapsed().as_secs()<=600);
-            if g.gallery_snapshots.len()>=8 {
-                if let Some(oldest) = g.gallery_snapshots.iter().min_by_key(|(_,(_,time,_))| *time).map(|(key,_)| key.clone()) { g.gallery_snapshots.remove(&oldest); }
-            }
-            g.gallery_snapshots.insert(key.clone(),(project_id.clone(),std::time::Instant::now(),items.clone()));
-            (key,items)
-        }
-    };
-    let total = items.len();
-    let offset = query.offset.min(total);
-    let mut page: Vec<Value> = items.iter().skip(offset).take(500).cloned().collect();
-    let project = state.inner.lock().await.projects.get(&project_id).cloned().ok_or_else(|| ApiError::not_found("projet inconnu"))?;
-    let (favorites, statuses, views, versions) = tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::read(&project.root)
-        .map(|value| (atelier_core::gallery_favorites::favorites(&value), atelier_core::gallery_favorites::statuses(&value),
-            gallery_views(&value), atelier_core::figure_history::counts(&project.root))))
-        .await.map_err(|_| ApiError::bad_request("gallery_state","Lecture interrompue"))?
-        .map_err(|_| ApiError::bad_request("gallery_state","Lecture des favoris impossible"))?;
-    let mut g = state.inner.lock().await;
-    for item in &mut page {
-        if let Some(rel) = item.as_object_mut().and_then(|obj| obj.remove("_relative")) {
-            item["favorite"] = json!(favorites.contains(rel.as_str().unwrap_or_default()));
-            if let Some(status) = statuses.get(rel.as_str().unwrap_or_default()) { item["status"] = json!(status); }
-            if let Some(count) = versions.get(rel.as_str().unwrap_or_default()) { item["figureVersion"] = json!(count); }
-            g.projects.register_file(&project_id, rel.as_str().unwrap_or_default())?;
-        }
-    }
-    let end = offset + page.len();
-    Ok(Json(json!({"projectId": project_id, "count": page.len(), "total": total,
-        "snapshot": snapshot, "nextOffset": if end < total { Some(end) } else { None }, "views": views, "items": page})))
-}
-
-/// The views saved in the Mac's gallery: a name and the formats it shows.
-/// One that also filters by something the phone does not know is left out,
-/// rather than shown with the wrong files.
-fn gallery_views(state: &Value) -> Vec<Value> {
-    state["filePresets"].as_array().into_iter().flatten().filter_map(|preset| {
-        let view = &preset["view"];
-        let says = |key: &str| view[key].as_str().unwrap_or_default();
-        if !says("collection").is_empty() || !says("query").is_empty() || view["rate"].as_u64().unwrap_or(0) > 0
-            || view["archive"] == true || view["hidden"] == true { return None; }
-        let status = says("status");
-        if !status.is_empty() && !atelier_core::gallery_favorites::STATUSES.contains(&status) { return None; }
-        Some(json!({"id": preset["id"].as_str()?, "label": preset["label"].as_str()?, "extensions": preset["extensions"].as_array()?,
-            "favorites": view["favorites"] == true, "status": status, "folder": says("folder")}))
-    }).take(40).collect()
-}
-
 #[derive(Deserialize)]
 struct StatusBody { status: Option<String> }
 async fn set_gallery_status(
@@ -1369,99 +1295,6 @@ async fn set_gallery_favorite(
         .await.map_err(|_| ApiError::bad_request("gallery_state", "Enregistrement interrompu"))?
         .map_err(|_| ApiError::bad_request("gallery_state", "Enregistrement du favori impossible"))?;
     Ok(Json(json!({"favorite": body.on})))
-}
-
-fn scan_gallery(proj: crate::path_policy::ProjectEntry) -> Vec<Value> {
-    let mut items = Vec::new();
-    // Scan outside the async runtime and registry lock; paginate only after sorting.
-    let mut pending = vec![proj.root.clone()];
-    while let Some(dir) = pending.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for ent in rd.flatten() {
-            let path = ent.path();
-            let Ok(file_type) = ent.file_type() else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir() {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if !matches!(
-                    name,
-                    ".git"
-                        | "node_modules"
-                        | "target"
-                        | ".atelier-trash"
-                        | ".venv"
-                        | "venv"
-                        | "__pycache__"
-                ) && !name.starts_with('.')
-                {
-                    pending.push(path);
-                }
-                continue;
-            }
-            if path.file_name().is_some_and(|name| name == ".fig_state.json") { continue; }
-            if !file_type.is_file() {
-                continue;
-            }
-            let rel = path
-                .strip_prefix(&proj.root)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            if normalize_relative(&rel).is_err() {
-                continue;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !crate::path_policy::is_allowed_ext(&ext) {
-                continue;
-            }
-            let fid = crate::path_policy::file_id_for(&proj.project_id, &rel);
-            let meta = ent.metadata().ok();
-            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            let modified = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs());
-            let kind = gallery_kind(&ext);
-            // Same name in several folders (copies under `_archives/`, a
-            // submission folder…): the folder tells the cards apart, and the
-            // archive flag lets the iPhone hide backups as the Mac gallery does.
-            let folder = rel.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("").to_string();
-            let archive = atelier_core::gallery_builder::is_archive_rel(&rel);
-            items.push(json!({
-                "fileId": fid,
-                "name": path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                "folder": folder,
-                "archive": archive,
-                "_relative": rel, // Removed before returning the page.
-                "size": size,
-                "ext": ext,
-                "kind": kind,
-                "modifiedAt": modified,
-                "etag": format!("{:x}-{}", size, modified.unwrap_or(0)),
-            }));
-        }
-    }
-    // stable sort: newest first, then name
-    items.sort_by(|a, b| {
-        let ma = a.get("modifiedAt").and_then(|v| v.as_u64()).unwrap_or(0);
-        let mb = b.get("modifiedAt").and_then(|v| v.as_u64()).unwrap_or(0);
-        mb.cmp(&ma).then_with(|| {
-            let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let nb = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            na.cmp(nb).then_with(|| a["fileId"].as_str().cmp(&b["fileId"].as_str()))
-        })
-    });
-    items
 }
 
 #[derive(Deserialize)]
@@ -1556,20 +1389,6 @@ async fn trash_file_by_id(
         "original": rel,
         "recoverable": true,
     })))
-}
-
-fn gallery_kind(ext: &str) -> &'static str {
-    match ext {
-        "pdf" => "pdf",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => "figure",
-        "tex" | "bib" | "sty" | "cls" => "latex",
-        "docx" => "word",
-        "ipynb" => "notebook",
-        "md" | "txt" | "csv" | "tsv" | "xlsx" | "xls" | "json" | "yaml" | "yml" | "toml" => "data",
-        "rs" | "py" | "r" | "jl" | "ts" | "tsx" | "js" | "jsx" | "css" | "html" | "sh" => "code",
-        "mp4" | "m4v" | "mov" => "video",
-        _ => "other",
-    }
 }
 
 async fn get_file_by_path(

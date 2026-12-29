@@ -160,6 +160,7 @@ final class DocumentTests: XCTestCase {
         func holds(_ page: String, _ typed: String) throws -> Bool { page.range(of: try XCTUnwrap(PDFFinder.pattern(typed)), options: [.regularExpression, .caseInsensitive]) != nil }
         XCTAssertTrue(try holds("This class ofpriors is", "class of priors")); XCTAssertTrue(try holds("the class of priors", "ass of pri"))
         XCTAssertFalse(try holds("some information", "in form"))
+        XCTAssertTrue(try holds("6Thisclassofpriorsisoftenreferredtoas", "This class of priors"))
         // Two or three letters set as one sign, whole or cut by the line.
         func finds(_ typed: String, _ page: String) throws -> Bool {
             page.range(of: try XCTUnwrap(PDFFinder.pattern(typed)), options: [.regularExpression, .caseInsensitive]) != nil
