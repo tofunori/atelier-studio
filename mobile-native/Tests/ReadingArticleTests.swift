@@ -52,9 +52,15 @@ final class ReadingArticleTests: XCTestCase {
             XCTAssertEqual(block.text, first + second); XCTAssertEqual(block.anchors.count, block.text.utf16.count)
             XCTAssertEqual(block.pageRegions(for: NSRange(location: 0, length: block.text.utf16.count))?.map(\.page), [3, 3])
         }
-        for (first, second) in [("See https://example.org/", "for the data."), ("From http://example.org.", "2017 was warm."), ("From http://example.org/a.", "The snow fell."), ("the and/", "or of 2017")] {
+        for (first, second) in [("See https://example.org/", "for the data."), ("From http://example.org.", "2017 was warm."), ("From http://example.org/a.", "The snow fell."), ("the and/", "or of 2017"), ("Letters, 4. doi:10.0000/neige.", "https://example.org/a.")] {
             XCTAssertEqual(joined(first, second).text, first + " " + second)
         }
+        // The space may stand in the middle of a line, and the one before a year may be missing.
+        let block = joined("Exemple R(2006), Neige et al.(2017a). “The", "Ice.” doi:10.0000/j. neige.2009.04.008.")
+        XCTAssertEqual(block.text, "Exemple R (2006), Neige et al. (2017a). “The Ice.” doi:10.0000/j.neige.2009.04.008.")
+        XCTAssertEqual(block.anchors.count, block.text.utf16.count)
+        XCTAssertNotNil(block.pageRegions(for: (block.text as NSString).range(of: "R (2006), Neige et al. (2017a). “The Ice.” doi:10.0000/j.neige")))
+        for formula in ["the albedo at T(2006)", "with seq(1990, 2016)", "a(2016)"] { XCTAssertEqual(joined(formula, "falls").text, formula + " falls") }
     }
 
     func testLettersSetAsOneSignAreLetters() {
@@ -288,6 +294,7 @@ final class ReadingArticleTests: XCTestCase {
         let table = try XCTUnwrap(pages[21].blocks.first { $0.visual?.kind == .table }?.visual)
         XCTAssertGreaterThan(table.bounds.maxY, 722); XCTAssertLessThan(table.bounds.maxY, 750)
         XCTAssertTrue(texts.contains("Plummer M (2013). JAGS: Just Another Gibs Sampler. URL http://mcmc-jags.sourceforge.net/."))
+        XCTAssertTrue(texts.contains("doi:10.1016/j.jmva.2009.04.008.")); XCTAssertTrue(texts.contains("Natarajan R (2006)."))
         // The letters set as one sign are letters: a word cut in the middle of them is whole again.
         XCTAssertNil(texts.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{FB00}"..."\u{FB06}")))
         XCTAssertTrue(texts.contains("efficiency increases"))

@@ -71,28 +71,46 @@ struct PDFReadingBlock: Identifiable, Sendable {
     /// when the joined form is not a word ("stand-replacing"), or before "and"/"or" ("pre- and post-fire").
     /// A removed hyphen's box is kept in the preceding letter's anchor, so annotations still cover it.
     func joiningHyphenatedLines(isWord: (String) -> Bool) -> PDFReadingBlock {
-        guard !joins.isEmpty, anchors.count == text.utf16.count else { var copy = self; copy.joins = []; return copy }
-        return joiningAddresses().joiningWords(isWord: isWord)
+        let block = tidied()
+        guard !block.joins.isEmpty, block.anchors.count == block.text.utf16.count else { var copy = block; copy.joins = []; return copy }
+        return block.joiningWords(isWord: isWord)
     }
 
-    /// An address cut at the end of a line is one word: « doi:10.1080/ », then « 01621459.2000 ».
-    private func joiningAddresses() -> PDFReadingBlock {
-        guard text.contains("/") else { return self }
-        var units = Array(text.utf16), located = anchors, kept: [Int] = [], gone = 0
+    /// The spaces of the PDF that are not those of the author: one missing before a year, « Natarajan R(2006) », and those
+    /// that cut an address, at the end of a line or not: « doi:10.1080/ », then « 01621459.2000 ».
+    private func tidied() -> PDFReadingBlock {
+        guard !code, anchors.count == text.utf16.count, text.contains("(") || text.contains("/") else { return self }
+        var units = Array(text.utf16), located = anchors, breaks = joins, changed = false
         var scripts = levels.count == units.count ? levels : []
-        for join in joins.sorted() {
-            let place = join - gone
-            guard place > 0, place + 1 < units.count, units[place] == 0x20 else { kept.append(place); continue }
+        let source = text as NSString
+        // After a word, or after the initials that follow a name.
+        let year = #"(?<=\p{L}{2}\.?|\p{Lu}\p{L}{1,24}\s\p{Lu}{1,3})\((?:1[89]|20)\d{2}[a-z]?\)"#
+        var places: [Int] = [], from = 0
+        while from < source.length {
+            let found = source.range(of: year, options: .regularExpression, range: NSRange(location: from, length: source.length - from))
+            guard found.location != NSNotFound else { break }
+            places.append(found.location); from = NSMaxRange(found)
+        }
+        for place in places.reversed() {
+            units.insert(0x20, at: place); located.insert(nil, at: place); changed = true
+            if !scripts.isEmpty { scripts.insert(0, at: place) }
+            breaks = breaks.map { $0 >= place ? $0 + 1 : $0 }
+        }
+        let signs = Set("/._=?&#-".utf16)
+        var place = 1
+        while place + 1 < units.count {
+            guard units[place] == 0x20, signs.contains(units[place - 1]) else { place += 1; continue }
             let start = units[..<place].lastIndex(of: 0x20).map { $0 + 1 } ?? 0
             let end = units[(place + 1)...].firstIndex(of: 0x20) ?? units.count
             let before = String(decoding: units[start..<place], as: UTF16.self), after = String(decoding: units[(place + 1)..<end], as: UTF16.self)
-            guard Self.address(before, goesOn: after) else { kept.append(place); continue }
-            units.remove(at: place); located.remove(at: place); gone += 1
+            guard Self.address(before, goesOn: after) else { place += 1; continue }
+            units.remove(at: place); located.remove(at: place); changed = true
             if !scripts.isEmpty { scripts.remove(at: place) }
+            breaks = breaks.filter { $0 != place }.map { $0 > place ? $0 - 1 : $0 }
         }
-        guard gone > 0 else { return self }
+        guard changed else { return self }
         var copy = self
-        copy.text = String(decoding: units, as: UTF16.self); copy.anchors = located; copy.levels = scripts; copy.joins = kept
+        copy.text = String(decoding: units, as: UTF16.self); copy.anchors = located; copy.levels = scripts; copy.joins = breaks
         return copy
     }
     /// A word of the sentence after the address is not a piece of it: it has no digit and no sign inside.
@@ -100,6 +118,8 @@ struct PDFReadingBlock: Identifiable, Sendable {
         let open = #"^[(\[<“"]*(?:https?://|www\.|doi:|10\.\d{4,}/)\S*[/._=?&#-]$"#
         guard before.range(of: open, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
         let inside = after.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:)]>”\""))
+        // Another address is not the end of this one.
+        guard after.range(of: #"^[(\[<“"]*(?:https?:|www\.|doi:)"#, options: [.regularExpression, .caseInsensitive]) == nil else { return false }
         // After a full stop, a year may open the next sentence.
         let signs = before.hasSuffix(".") ? #"[/=_?&#.]"# : #"[\d/=_?&#.]"#
         return inside.first?.isUppercase == false && inside.range(of: signs, options: .regularExpression) != nil
