@@ -99,6 +99,9 @@ import UIKit
             workspace.home.reach = .asleep
             workspace.home.seenAt = Calendar.current.date(byAdding: .minute, value: -43, to: .now)
             workspace.path = WorkspacePath(tab: .home, routes: [])
+        case "home-tailscale":
+            workspace.home.reach = .asleep; workspace.home.tailscaleOff = true
+            workspace.path = WorkspacePath(tab: .home, routes: [])
         case "files": workspace.select(.files)
         case "gallery": workspace.select(.files); workspace.open(.figures(folder: nil))
         case "folder": workspace.select(.files); workspace.open(.folder("figures"))

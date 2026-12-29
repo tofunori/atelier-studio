@@ -131,6 +131,8 @@ struct HomeFeed: Equatable {
     enum Reach { case unknown, live, asleep }
     var reviews: [DocumentReviewNotice] = []
     var reach: Reach = .unknown
+    /// The Mac does not answer because Tailscale is off on this device.
+    var tailscaleOff = false
     /// The last time the Mac answered.
     var seenAt: Date?
     var calculations = CalculationsModel()
@@ -159,7 +161,7 @@ struct HomeFeed: Equatable {
 
     /// Another Mac, or none: nothing read before holds.
     func connected() {
-        reviews = []; reach = .unknown; calculations = CalculationsModel()
+        reviews = []; reach = .unknown; tailscaleOff = false; calculations = CalculationsModel()
         project = nil; opened = nil; failures = [:]
         lastReviews = .distantPast; lastRuns = .distantPast
     }
@@ -191,12 +193,13 @@ struct HomeFeed: Equatable {
             let before = workspace.chat.threads
             try await workspace.chat.refreshThreads(using: workspace.gallery)
             if workspace.gallery.projects.isEmpty || everything { try await workspace.gallery.loadProjects() }
-            reach = .live; seenAt = now
+            reach = .live; tailscaleOff = false; seenAt = now
             if workspace.chat.threads != before { save(workspace) }
         } catch is CancellationError { return }
         catch {
             guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
             if case GalleryModel.GalleryError.server(401) = error { workspace.chat.connection = .associationRequired }
+            tailscaleOff = Tailnet.isOff(for: workspace.gallery.macHost)
             reach = .asleep
             return
         }

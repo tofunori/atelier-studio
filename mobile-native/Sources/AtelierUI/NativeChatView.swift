@@ -200,6 +200,10 @@ private struct ChatDock: View {
     let workspace: WorkspaceModel
     var composing: FocusState<Bool>.Binding
     let edit: (PreparedChatMessage) -> Void
+    private var absence: String {
+        let cause = workspace.home.tailscaleOff ? "Tailscale est déconnecté." : "Ton Mac ne répond pas."
+        return cause + (workspace.chat.waitingMessages.isEmpty ? " Tu peux écrire : ton message partira à son retour." : " Ton message partira à son retour.")
+    }
     var body: some View {
         let chat = workspace.chat, asked = chat.pendingRequests.first
         VStack(spacing: 8) {
@@ -207,7 +211,7 @@ private struct ChatDock: View {
                 DockNotice(symbol: "exclamationmark.circle", text: error) { chat.error = nil }
             }
             if workspace.macSleeps {
-                DockNotice(symbol: "icloud.slash", text: chat.waitingMessages.isEmpty ? "Le Mac est en veille. Tu peux écrire : ton message partira à son réveil." : "Le Mac est en veille. Ton message partira à son réveil.")
+                DockNotice(symbol: "icloud.slash", text: absence)
             } else if chat.connection == .associationRequired {
                 DockNotice(symbol: "link", text: "Le Mac ne reconnaît plus cet \(AtelierText.device).", action: ("Associer", { workspace.open(.settings(.pairing)) }))
             }

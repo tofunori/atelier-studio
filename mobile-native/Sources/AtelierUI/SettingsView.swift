@@ -132,7 +132,7 @@ private struct MainSettings: View {
     var body: some View {
         let chat = workspace.chat
         CardGroup {
-            row(.mac, workspace.gallery.macName, "laptopcomputer", workspace.gallery.hasAddress ? (workspace.home.reach == .asleep ? "En veille" : "Connecté") : "Aucun")
+            row(.mac, workspace.gallery.macName, "laptopcomputer", workspace.gallery.hasAddress ? (workspace.home.reach == .asleep ? "Ne répond pas" : "Connecté") : "Aucun")
         }
         CardGroup("Chat") {
             row(.model, "Modèle de départ", "sparkles", StartModel.label(provider: startProvider, model: startModel, in: chat.providers))
@@ -162,7 +162,7 @@ private struct MacSettings: View {
         let gallery = workspace.gallery
         if gallery.hasAddress {
             CardGroup(note: "L’\(AtelierText.device) parle à ton Mac par ton réseau privé. Rien ne passe par un serveur d’Atelier.") {
-                CardRow(title: "État", value: workspace.home.reach == .asleep ? "En veille ou hors réseau" : "Connecté")
+                CardRow(title: "État", value: workspace.home.reach != .asleep ? "Connecté" : workspace.home.tailscaleOff ? "Tailscale déconnecté" : "Ne répond pas")
                 if let seen = workspace.home.seenAt { CardRow(title: "Dernière nouvelle", value: AtelierText.moment(seen)) }
                 if let host = gallery.macHost { CardRow(title: "Adresse", value: host) }
             }

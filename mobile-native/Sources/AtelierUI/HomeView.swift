@@ -274,12 +274,12 @@ private struct WaitingRow: View {
 struct MacAsleepNotice: View {
     let workspace: WorkspaceModel
     var body: some View {
-        let expired = workspace.chat.connection == .associationRequired
+        let said = words
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: expired ? "link" : "moon.zzz").foregroundStyle(AtelierTheme.text2)
+            Image(systemName: said.symbol).foregroundStyle(AtelierTheme.text2)
             VStack(alignment: .leading, spacing: 3) {
-                Text(expired ? "Association à refaire" : "Ton Mac dort").font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text)
-                Text(expired ? "Le Mac ne reconnaît plus cet \(AtelierText.device). Tes brouillons et tes notes sont gardés." : news)
+                Text(said.title).font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text)
+                Text(said.detail)
                     .font(.subheadline).foregroundStyle(AtelierTheme.text2).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -288,8 +288,18 @@ struct MacAsleepNotice: View {
         .padding(.horizontal, 12).padding(.top, 8)
         .accessibilityElement(children: .combine)
     }
+    private var words: (symbol: String, title: String, detail: String) {
+        let device = AtelierText.device
+        if workspace.chat.connection == .associationRequired {
+            return ("link", "Association à refaire", "Le Mac ne reconnaît plus cet \(device). Tes brouillons et tes notes sont gardés.")
+        }
+        if workspace.home.tailscaleOff {
+            return ("network.slash", "Tailscale est déconnecté", "L’\(device) joint ton Mac par Tailscale. Ouvre l’app Tailscale et reconnecte-toi ; en attendant, tu peux lire et annoter.")
+        }
+        return ("moon.zzz", "Ton Mac ne répond pas", news)
+    }
     private var news: String {
-        let rest = "Tu peux lire et annoter ; tes messages partiront à son réveil."
+        let rest = "Il dort peut-être. Tu peux lire et annoter ; tes messages partiront à son retour."
         guard let date = workspace.home.seenAt else { return rest }
         let today = Calendar.current.isDateInToday(date)
         return "Dernières nouvelles " + (today ? "à " : "") + AtelierText.moment(date) + ". " + rest
