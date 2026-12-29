@@ -60,7 +60,7 @@ for (const view of ['source', 'reading']) test(`latex notes: a new note lands on
       await page.waitForTimeout(SETTLED);
       expect(await lit()).toBe('retreat quickly');
     }
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('ControlOrMeta+Enter');
     await expect.poll(() => annotate('tex-comments').map(({from, text, comment}) => [from.line, text, comment])).toEqual([[6, 'retreat quickly', 'Depuis quand ?']]);
   });
 });

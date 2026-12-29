@@ -55,8 +55,9 @@ function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {
 // joint à la boîte du chat. Rien ne part tout seul.
 test('validating a multiline note saves it and sends nothing to the chat', async () => {
   const m=menu();
-  assert.equal(m.root.querySelector('.note-keep').title,'Garder la note (↵)');
-  assert.match(m.root.querySelector('.note-chat').title,/^Joindre au chat \(.+↵\)$/);
+  assert.match(m.root.querySelector('.note-keep').title,/^Garder la note \(.+↵\)$/);
+  assert.equal(m.root.querySelector('.note-chat').title,'Joindre au chat (↵)');
+  assert.deepEqual([...m.root.querySelectorAll('.note-enter')].map(b=>b.getAttribute('aria-label')),['Joindre au chat'],'le fond dit ce que fera Entrée');
   assert.equal(m.root.querySelector('.atelier-note-row').textContent,'','des icônes, pas de mots');
   assert.equal(m.root.querySelector('.atelier-note-head'),null);
   m.root.querySelector('textarea.atelier-note-input').value='First thought\nSecond thought';
@@ -744,7 +745,7 @@ test('a highlight keeps ONE note, in memo, and never sends it to the chat', asyn
   const input=m.root.querySelector('textarea.atelier-note-input');
   assert.equal(input.placeholder,'Ta note…');
   input.value='À reprendre dans la discussion';
-  input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await tick();
+  input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}));await tick();
   assert.equal(m.writes.at(-1).memo,'À reprendre dans la discussion');
   assert.equal('note' in m.writes.at(-1),false);
   assert.equal(m.sends.length,0);
@@ -756,17 +757,19 @@ test('an older annotation with a personal note AND a chat note shows them in the
   await m.win.annotMenu(m.win.annotation,10,10);
   const input=m.root.querySelector('textarea.atelier-note-input');
   assert.equal(input.value,'Pour la discussion\n\nExplique ce passage');
-  input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await tick();
+  input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}));await tick();
   assert.equal(m.writes.at(-1).memo,'Pour la discussion\n\nExplique ce passage');
   assert.equal('note' in m.writes.at(-1),false);
   assert.equal(m.sends.length,0);m.close();
 });
 
-test('the chat icon joins the one note with the passage', async () => {
+for (const way of ['the chat icon joins', 'Enter joins']) test(way+' the one note with the passage', async () => {
   const m=menu(true,'',{kind:'hl'});
   await m.win.annotMenu(m.win.annotation,10,10);
-  m.root.querySelector('textarea.atelier-note-input').value='Explique ce passage';
-  m.root.querySelector('.note-chat').click();await tick();
+  const input=m.root.querySelector('textarea.atelier-note-input');input.value='Explique ce passage';
+  if(way==='Enter joins') input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  else m.root.querySelector('.note-chat').click();
+  await tick();
   assert.equal(m.writes.at(-1).memo,'Explique ce passage');
   assert.equal(m.sends.length,1);assert.equal(m.sends[0].memo,'Explique ce passage');assert.equal(m.sends[0].direct,undefined);m.close();
 });
@@ -802,8 +805,8 @@ test('a free note pin keeps a single field', () => {
   });
 });
 
-test('a free note stays personal: Enter, Escape and clicking away save it without sending', async () => {
-  for (const close of ['enter', 'escape', 'outside']) {
+test('a free note stays personal: ⌘Enter, Ctrl+Enter, Escape and clicking away save it without sending', async () => {
+  for (const close of ['meta', 'ctrl', 'escape', 'outside']) {
     const m=menu();
     m.win.annotation.kind='note';m.win.annotation.fresh=true;
     await m.win.annotMenu(m.win.annotation,10,10);
@@ -811,7 +814,7 @@ test('a free note stays personal: Enter, Escape and clicking away save it withou
     assert.equal(input.placeholder,'Ta note…');
     input.value='Revoir la figure 3';
     if(close==='outside') m.win.document.getElementById('outside').click();
-    else input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:close==='enter'?'Enter':'Escape',bubbles:true}));
+    else input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:close==='escape'?'Escape':'Enter',metaKey:close==='meta',ctrlKey:close==='ctrl',bubbles:true}));
     await tick();
     assert.equal(m.writes.at(-1).note,'Revoir la figure 3',close);
     assert.equal(m.sends.length,0,close+' must not send a personal note to the chat');
@@ -819,13 +822,16 @@ test('a free note stays personal: Enter, Escape and clicking away save it withou
   }
 });
 
-test('a free note left empty disappears, even on Enter; the chat icon still joins it on purpose', async () => {
-  let m=menu();
-  m.win.annotation.kind='note';m.win.annotation.fresh=true;
-  await m.win.annotMenu(m.win.annotation,10,10);
-  m.root.querySelector('textarea.atelier-note-input').dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
-  await tick();
-  assert.equal(m.win.PDF_ANNOTS.length,0);assert.equal(m.sends.length,0);m.close();
+test('a free note left empty disappears, even on Enter or ⌘Enter; the chat icon still joins it on purpose', async () => {
+  let m;
+  for (const metaKey of [false,true]) {
+    m=menu();
+    m.win.annotation.kind='note';m.win.annotation.fresh=true;
+    await m.win.annotMenu(m.win.annotation,10,10);
+    m.root.querySelector('textarea.atelier-note-input').dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',metaKey,bubbles:true}));
+    await tick();
+    assert.equal(m.win.PDF_ANNOTS.length,0);assert.equal(m.sends.length,0);m.close();
+  }
   m=menu();
   m.win.annotation.kind='note';
   await m.win.annotMenu(m.win.annotation,10,10);

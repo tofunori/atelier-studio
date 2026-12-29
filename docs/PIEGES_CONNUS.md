@@ -1552,8 +1552,8 @@ demandes `dry` (`Desk.sent`).
   pas. Le texte de remplacement est dans `img.alt` et dans « Texte de remplacement… ».
 
 **L'annoter** (`figNote`, `figSend`) : la boîte de note des passages, sur une sélection d'un
-seul caractère, U+FFFC, celui de l'image (`figOf`). ✓ ou Entrée la garde en commentaire Word,
-la bulle ou ⌘Entrée joint la figure et la note au chat.
+seul caractère, U+FFFC, celui de l'image (`figOf`). ✓ ou ⌘Entrée la garde en commentaire Word,
+la bulle ou Entrée joint la figure et la note au chat.
 
 - Une figure ne prend jamais la teinte d'une note (`tints`) : `::highlight` se peint par-dessus
   l'image dans Chromium et en fausse les couleurs. Elle a un contour (`ringFigs`, `.cmt`,

@@ -5567,8 +5567,8 @@ async function annotMenu(a, x        , y        ){
     redrawAllAnnots();
   };
   const mark = !agent && (withStyle || a.kind === "comment" && !a.fresh) ? {kind:a.kind, color:tint(), colors, onChange:restyle} : undefined;
-  // La boîte commune : Entrée, Échap ou un clic à côté gardent la note ; la
-  // bulle la joint aussi à la boîte du chat. Une annotation d'avant qui
+  // La boîte commune : ⌘Entrée, Échap ou un clic à côté gardent la note ; Entrée
+  // ou la bulle la joint aussi à la boîte du chat. Une annotation d'avant qui
   // portait deux textes (note perso + champ du chat) les réunit ici.
   const field = noteField(a), other = field === "note" ? "memo" : "note";
   const merged = [...new Set([a[field], a[other]].map(v => String(v || "").trim()).filter(Boolean))].join("\n\n");
@@ -5622,15 +5622,15 @@ async function annotMenu(a, x        , y        ){
   annotationEditor = editor;
   const lock = noteUI.busy;
   // send : true = fermeture implicite (Échap, clic à côté, autre fiche) ;
-  // "keep" = Entrée ou ✓ ; "force" = la bulle du chat.
+  // "keep" = ⌘Entrée ou ✓ ; "force" = Entrée ou la bulle du chat.
   editor.commit = async (close, send                  ) => {
     if(saving) return false;
     // Une annotation toute neuve (Annoter, zone, note libre) encore vide
     // quand la fiche se ferme SANS validation (Échap, clic à côté) est
     // abandonnée : elle n'a jamais existé pour Thierry, pas de marque grise.
-    // Entrée ou un envoi la gardent (repère volontaire sans texte), sauf une
-    // note libre : sans texte, une punaise vide ne dit rien.
-    if(a.fresh && !inp.value.trim() && !codeIds(a, "codes").length && send !== "force" && (send !== "keep" || a.kind === "note")){
+    // Entrée et ⌘Entrée la gardent (repère volontaire sans texte), sauf une
+    // note libre : sans texte, une punaise vide ne dit rien, même au chat.
+    if(a.fresh && !inp.value.trim() && !codeIds(a, "codes").length && (a.kind === "note" || (send !== "force" && send !== "keep"))){
       saving = true;
       lock(true);
       status.textContent = "Suppression…";
