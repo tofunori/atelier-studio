@@ -121,14 +121,14 @@ test('mode lecture : colonne, découpe, taille, recherche, annotation aller-reto
   await expect(page.locator('#readBody mark.pdfhl')).toHaveText(picked);
 
   // PDF du projet : la note s'écrit au passage, dans la boîte commune ; la
-  // colonne ne s'ouvre pas, la page garde sa largeur (2026-12-23). Entrée la
-  // garde (vide, elle disparaîtrait).
+  // colonne ne s'ouvre pas, la page garde sa largeur (2026-12-23). ⌘Entrée
+  // la garde (vide, elle disparaîtrait).
   const draft = page.locator('#annotPop textarea.atelier-note-input');
   await expect(draft).toBeFocused();
   await expect(page.locator('#annPane')).toBeHidden();
   await draft.fill('note e2e');
   const posted = page.waitForResponse(r => r.url().includes('/pdfannot') && r.request().method() === 'POST');
-  await draft.press('Enter');
+  await draft.press('ControlOrMeta+Enter');
   expect((await posted).ok()).toBe(true);
   await expect(page.locator('#annotPop')).toBeHidden();
 

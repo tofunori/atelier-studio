@@ -240,6 +240,32 @@ test('latex diff place: Reading mode starts from what it shows, and the key deci
   });
 });
 
+test('latex diff place: in Reading mode, leaving a trip that just started again forgets it, and the key decides nothing unseen', async ({page}) => {
+  await withChapter(page, async ({file, agentWrites, show, editor}) => {
+    const paragraph = (n: number) => editor.locator('#texread p', {hasText: `Paragraphe ${n} :`});
+    const count = editor.locator('.tr-navpill');
+    await show('Paragraphe 3 :', 200, true);
+    await agentWrites([2, 30, 55]);
+    await editor.locator('#readBtn').click();
+    await paragraph(30).evaluate((element) => element.scrollIntoView({block: 'center'}));
+    await page.keyboard.press('Alt+ArrowDown');
+    await expect(count).toHaveText('2 / 3');
+    await page.keyboard.press('Alt+Backspace');
+    await expect(count).toHaveText('2 / 2');
+    // En route vers le 55, du texte change de hauteur plus haut : la page se
+    // recale, repart, et c'est là qu'on l'emmène ailleurs.
+    await paragraph(55).evaluate((target) => new Promise<void>((resolve) => {
+      const find = (n: number) => [...document.querySelectorAll<HTMLElement>('#texread p')].find((p) => p.textContent!.includes(`Paragraphe ${n} :`))!;
+      new MutationObserver((_, watch) => { watch.disconnect(); setTimeout(() => { find(12).scrollIntoView({block: 'center'}); resolve(); }); }).observe(target, {attributeFilter: ['class']});
+      find(20).style.marginBottom = '-30px';
+    }));
+    await page.keyboard.press('Alt+Backspace');
+    await expect(paragraph(2)).toHaveClass(/tr-jump/);
+    await expect(count).toHaveText('1 / 2');
+    expect(readFileSync(file, 'utf8')).toBe(agentText([2, 55]));
+  });
+});
+
 test('latex diff place: in Reading mode, turning back on the way shows that passage again, and the key decides it', async ({page}) => {
   await withChapter(page, async ({file, agentWrites, show, editor}) => {
     const numbers = [2, 14, 23, 32, 41, 50];

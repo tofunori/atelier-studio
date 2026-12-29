@@ -41,13 +41,14 @@ const escapeText = (text: string) => text.replace(/[&<>"]/g, c => ({"&":"&amp;",
 /** Les mots de l'annotation, les mêmes sur toutes les surfaces. Les boutons
  *  n'ont pas de texte : ces mots sont dans l'infobulle, avec leur touche. */
 export const noteWords = {annotate: "Annoter", keep: "Garder la note", chat: "Joindre au chat", drop: "Supprimer la note"} as const;
-const chatKeys = /Linux|Win/i.test(globalThis.navigator?.platform || "") ? "Ctrl+↵" : "⌘↵";
+const keepKeys = /Linux|Win/i.test(globalThis.navigator?.platform || "") ? "Ctrl+↵" : "⌘↵";
 /** La boîte de note, unique : un champ d'une ligne qui grandit et deux
- *  sorties (Thierry 2026-12-23, « Une boîte, deux sorties »). Entrée ou ✓
- *  garde la note sur le passage ; ⌘Entrée ou la bulle la joint à la boîte du
- *  chat, sans rien envoyer. Échap et un clic à côté gardent ce qui est écrit :
- *  l'hôte le fait dans `onDismiss`. Sans `onKeep` (le chat, où rien ne se
- *  range ailleurs), Entrée joint au chat.
+ *  sorties (Thierry 2026-12-23, « Une boîte, deux sorties »). Entrée ou la
+ *  bulle joint la note à la boîte du chat, sans rien envoyer ; ⌘Entrée ou ✓ la
+ *  garde sur le passage (touches inversées à sa demande, 2026-12-29). Échap et
+ *  un clic à côté gardent ce qui est écrit : l'hôte le fait dans `onDismiss`.
+ *  Avec une seule sortie, Entrée la prend. `note-enter` marque le bouton
+ *  d'Entrée, qui garde un fond au repos.
  *  `kept` : la note existe déjà, la corbeille se montre. `mark` ajoute en tête
  *  surligner / souligner / barrer et les teintes d'un marquage existant (lecteur
  *  PDF). `heading` titre la boîte pour répondre à la note d'un agent. */
@@ -78,8 +79,8 @@ export function createNoteEditor(host: HTMLElement, options: {
     + escapeText(options.label || "Note sur le passage")+'" placeholder="'+escapeText(options.placeholder || "Ta note…")+'" rows="1"></textarea>'
     + '<div class="atelier-note-actions">'
     + (options.onDelete ? button("delete-note", annotationIcons.trash, noteWords.drop) : '')
-    + (options.onChat ? button("note-chat", annotationIcons.chat, options.chatLabel || noteWords.chat, options.onKeep ? chatKeys : "↵") : '')
-    + (options.onKeep ? button("note-keep", annotationIcons.check, options.keepLabel || noteWords.keep, "↵") : '')
+    + (options.onChat ? button("note-chat note-enter", annotationIcons.chat, options.chatLabel || noteWords.chat, "↵") : '')
+    + (options.onKeep ? button(options.onChat ? "note-keep" : "note-keep note-enter", annotationIcons.check, options.keepLabel || noteWords.keep, options.onChat ? keepKeys : "↵") : '')
     + '</div></div><div class="annotation-status" role="status"></div>';
   const input = host.querySelector<HTMLTextAreaElement>("textarea.atelier-note-input")!;
   const status = host.querySelector<HTMLElement>(".annotation-status")!;
@@ -124,7 +125,7 @@ export function createNoteEditor(host: HTMLElement, options: {
     event.stopPropagation();
     if(event.key==="Enter"&&!event.shiftKey&&!event.isComposing){
       event.preventDefault();
-      const send = (event.metaKey||event.ctrlKey) && options.onChat || options.onKeep || options.onChat;
+      const send = (event.metaKey||event.ctrlKey) && options.onKeep || options.onChat || options.onKeep;
       send?.(input.value);
     }
     if(event.key==="Escape"){event.preventDefault();options.onDismiss?.(input.value);}

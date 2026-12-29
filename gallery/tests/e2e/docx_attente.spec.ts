@@ -327,7 +327,7 @@ test('docx: une note gardée, jointe au chat ou laissée vide rend le clavier à
   // La suite se tape sans attendre la réponse.
   const op = await hold(page, '**/docx/op');
   await annotate(BAR.two, 'niveau', 'Lequel ?');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press(`${MOD}+Enter`);
   await op.asked;
   await page.keyboard.type(' à bulle');
   op.go();
@@ -339,11 +339,11 @@ test('docx: une note gardée, jointe au chat ou laissée vide rend le clavier à
   await page.keyboard.type(' ronde');
   await expect.poll(() => saved(page, project, BAR.three)).toBe('Changer la pile ronde.');
   await annotate(BAR.four, 'heure', 'Laquelle ?');
-  await page.keyboard.press(`${MOD}+Enter`);
+  await page.keyboard.press('Enter');
   await page.keyboard.type(' locale');
   await expect.poll(() => saved(page, project, BAR.four)).toBe("Noter l'heure locale.");
   await annotate(BAR.one, 'dôme', '');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press(`${MOD}+Enter`);
   await page.keyboard.type(' nord');
   await expect.poll(() => saved(page, project, BAR.one)).toBe('Nettoyer le dôme nord.');
   expect(await said(page, project)).toEqual([['Lequel ?', false], ['La grosse ?', false]]);

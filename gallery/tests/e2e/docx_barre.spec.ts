@@ -519,7 +519,7 @@ test('docx: le clic droit ailleurs amène le curseur, et vaut pour le mot', asyn
   await expect(note).toBeFocused();
   await expect(note).toHaveAttribute('aria-label', 'Ta note sur « niveau »');
   await note.fill('Lequel ?');
-  await note.press('Enter');
+  await note.press(`${MOD}+Enter`);
   await expect.poll(async () => (await disk(page, project)).comments.map((c) => [c.quote, c.text])).toEqual([['niveau', 'Lequel ?']]);
 });
 

@@ -167,7 +167,7 @@ test('docx: une figure s\'annote comme un passage, et sa note reste dans le docu
   expect(await page.evaluate(() => (CSS as any).highlights.has('docx-note'))).toBe(false);
   await expect(figure).toHaveClass(/\bnoting\b/);
   await page.keyboard.type('La légende est trop petite.');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press(`${MOD}+Enter`);
   await expect.poll(desk.sent).toEqual(['comment_range']);
   await expect(card(page).locator('.tx')).toHaveText('La légende est trop petite.');
   await expect(figure).toHaveClass(/\bcmt\b/);
@@ -179,7 +179,7 @@ test('docx: une figure s\'annote comme un passage, et sa note reste dans le docu
 
   // Rien d'écrit, rien de gardé ; Échap garde ce qui l'est.
   await annotate(page).click();
-  await page.keyboard.press('Enter');
+  await page.keyboard.press(`${MOD}+Enter`);
   await expect(note(page)).toHaveCount(0);
   await cap(page).locator('[data-act="more"]').click();
   await row(page, 'Annoter…').click();
@@ -206,7 +206,7 @@ test('docx: une figure part au chat avec sa note, et l\'Original aussi l\'annote
   for (const said of ['Agrandis la légende.', 'Change le bleu.']) {
     await annotate(page).click();
     await note(page).fill(said);
-    await page.keyboard.press(`${MOD}+Enter`);
+    await page.keyboard.press('Enter');
     await expect(note(page)).toHaveCount(0);
     await expect.poll(async () => (await asked()).at(-1)?.note).toBe(said);
   }

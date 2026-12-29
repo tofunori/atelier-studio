@@ -12793,8 +12793,8 @@
   });
   // ------------------------------------------------- note sur un passage
   // « Annoter » ouvre la boîte commune d'Atelier sous la sélection : une
-  // ligne, deux sorties (Thierry 2026-12-23). ✓ (↵) pose un commentaire Word
-  // signé de l'auteur, dans la marge avec ceux des relecteurs ; la bulle (⌘↵)
+  // ligne, deux sorties (Thierry 2026-12-23). ✓ (⌘↵) pose un commentaire Word
+  // signé de l'auteur, dans la marge avec ceux des relecteurs ; la bulle (↵)
   // joint le passage et la note à la boîte du chat, sans rien envoyer. Échap
   // et un clic à côté gardent ce qui est écrit. Le passage joint porte un
   // pointillé et son numéro tant qu'il attend dans la boîte du chat.
@@ -13126,16 +13126,16 @@
       return;
     }
     // Brouillon de l'agent (variante A, 2026-11-15) : la même ligne, mais le
-    // passage reste sélectionné dans le champ et Entrée (le robot) fait
-    // retoucher le brouillon ; la bulle (⌘↵) le joint au chat.
+    // passage reste sélectionné dans le champ. Entrée (la bulle) le joint au
+    // chat, comme partout ; ⌘↵ (le robot) fait retoucher le brouillon.
     bubbar.classList.remove("show");
     noting = { segs: [], bub };
     nbox.classList.remove("atelier-note");
     nbox.classList.add("line");
     nbox.style.translate = "";
     nbox.innerHTML = `<textarea class="c-input" rows="1" placeholder="Ta note…" aria-label="${esc(`Ta note sur « ${clip(oneLine(bub.quote), 60)} »`)}">${esc(takeHeld(noting))}</textarea><span class="sep" aria-hidden="true"></span>`
-      + `<button class="mini" data-act="chat" aria-label="Joindre au chat" data-tooltip="Joindre au chat (⌘↵)">${ic("chat", 14)}</button>`
-      + `<button class="mini on" data-act="doc" aria-label="Faire retoucher par l'agent" data-tooltip="Faire retoucher par l'agent (↵)">${ic("bot", 14)}</button>`;
+      + `<button class="mini on" data-act="chat" aria-label="Joindre au chat" data-tooltip="Joindre au chat (↵)">${ic("chat", 14)}</button>`
+      + `<button class="mini" data-act="doc" aria-label="Faire retoucher par l'agent" data-tooltip="Faire retoucher par l'agent (⌘↵)">${ic("bot", 14)}</button>`;
     // Sous la fiche ouverte, sans la couvrir (#303).
     showNbox(draftField()?.closest(".cc")?.getBoundingClientRect() || at.rect);
     const ta = nbox.querySelector("textarea")!;
@@ -13226,7 +13226,7 @@
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); escapeNote(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target instanceof HTMLTextAreaElement) {
       e.preventDefault();
-      commitNote(e.metaKey || e.ctrlKey ? "chat" : "doc");
+      commitNote(e.metaKey || e.ctrlKey ? "doc" : "chat");
     }
   });
   document.addEventListener("mousedown", (e) => { if (noting && !nbox.contains(e.target as Node)) leaveNote(); });

@@ -130,7 +130,7 @@ test("WYSIWYG note remains busy until ACK and refusal retries without another an
   assert.equal(f.note.style.display, "none"); assert.equal(f.win.getSelection().rangeCount, 0);
 });
 
-test("WYSIWYG ✓ et Entrée gardent la note sans rien mettre dans le chat", async t => {
+test("WYSIWYG ✓ et ⌘Entrée gardent la note sans rien mettre dans le chat ; Entrée l'y joint", async t => {
   const f = await fixture(t);
   f.annotate();
   assert.equal(f.note.querySelectorAll("textarea").length, 1);
@@ -140,8 +140,13 @@ test("WYSIWYG ✓ et Entrée gardent la note sans rien mettre dans le chat", asy
   assert.equal(f.posts.length, 0); assert.equal(f.note.style.display, "none");
   await f.select("Second passage."); f.annotate();
   f.input.value = "encore pour moi";
-  f.input.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Enter", bubbles: true})); await tick(); await tick();
+  f.input.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Enter", metaKey: true, bubbles: true})); await tick(); await tick();
   assert.equal(f.writes.length, 2); assert.equal(f.posts.length, 0); assert.equal(f.note.style.display, "none");
+  await f.select("First passage."); f.annotate();
+  f.input.value = "pour le chat";
+  f.input.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Enter", bubbles: true})); await tick(); await tick();
+  assert.equal(f.writes.length, 3); assert.equal(f.posts.length, 1); assert.match(f.posts[0].text, /pour le chat/);
+  f.ack(); await tick(); assert.equal(f.note.style.display, "none");
 });
 
 test("WYSIWYG note timeout retries without duplicating its persisted mark, and never sends the chat by itself", async t => {

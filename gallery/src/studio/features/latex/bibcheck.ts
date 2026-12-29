@@ -583,6 +583,7 @@ export function createLatexBibCheckController(options: LatexBibCheckOptions): La
   doc.addEventListener("keydown", (event) => {
     if (!panel.classList.contains("open")) return;
     if ((event.metaKey || event.ctrlKey) && (event.code === "Enter" || event.key === "Enter") && cardKey) {
+      if ((event.target as Element | null)?.closest?.(".atelier-note")) return; // ⌘↩ y garde la note
       const result = results.get(cardKey);
       if (!result?.proposed) return;
       if (bibInfo(result.bib)?.zotero) return;

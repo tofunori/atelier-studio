@@ -215,8 +215,8 @@ export function createLatexAnnotationsController(
   const win = options.window || window;
   const {readSignal} = options;
   const read = (url: string) => readSignal ? win.fetch(url, {signal: readSignal}) : win.fetch(url);
-  // La boîte commune : Entrée, Échap ou un clic à côté gardent la note (elle
-  // attend la prochaine ronde) ; la bulle la joint à la boîte du chat.
+  // La boîte commune : Entrée ou la bulle joignent la note à la boîte du chat ;
+  // ⌘Entrée, Échap ou un clic à côté la gardent (elle attend la prochaine ronde).
   const noteUI = createNoteEditor(options.popover, {
     onKeep(){void persistCurrent();}, // même vide : le passage est marqué pour la ronde
     onChat(){void persistCurrent(true);},
@@ -1206,9 +1206,11 @@ export function createLatexAnnotationsController(
     options.revealSource?.();
     activeEditor.scrollIntoView({from: annotation.from, to: {line: Math.min(annotation.to.line + 6, activeEditor.lineCount() - 1), ch: 0}}, 80);
   }
-  // ⌘↩ : accepter la proposition active, d'où que vienne le focus.
+  // ⌘↩ : accepter la proposition active, d'où que vienne le focus, sauf de la
+  // boîte de note : là, ⌘↩ garde la note.
   doc.addEventListener("keydown", event => {
     if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+    if (options.popover.contains(event.target as Node)) return;
     const target = activeId ? all.find(a => a.id === activeId && a.rstate === "prop") : null;
     const agentTarget = activeId ? all.find(a => a.id === activeId && isAgentNote(a) && currentSuggestion(a)) : null;
     // Sa retouche se relit : le raccourci attend sa version, sans rien écrire.
@@ -1850,7 +1852,7 @@ export function createLatexAnnotationsController(
     saving=false;noteUI.busy(false);
     if(!saved) return;
     if (options.panel.classList.contains("open")) buildPanel();
-    // Entrée garde la note pour la prochaine ronde ; la bulle la joint à la
+    // ⌘Entrée garde la note pour la prochaine ronde ; Entrée la joint à la
     // boîte du chat, qui la retire du document quand le message part.
     if(chat) options.postToHost({type:"atelier-add-to-chat",
       text:`${options.path} (L${annotation.from.line+1}-${annotation.to.line+1}) : « ${annotation.text} »\nCommentaire : ${annotation.comment || "(voir passage)"}`,
