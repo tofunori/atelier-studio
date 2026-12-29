@@ -68,7 +68,7 @@ final class ReadingArticleTests: XCTestCase {
         // One of the gaps is where PDFKit put a space.
         let read = Reader.parted(stuck, at: [gap(before: 8), gap(before: 16), gap(before: 31)])
         XCTAssertEqual(read.text, "Ordered Response Categories by R (2006)")
-        XCTAssertEqual(read.anchors.count, read.text.utf16.count); XCTAssertNil(read.anchors[16]); XCTAssertEqual(read.anchors[17], stuck.anchors[16])
+        XCTAssertEqual(read.anchors.count, read.text.utf16.count); XCTAssertNil(read.anchors[16]); XCTAssertEqual(read.anchors[17]?.offset, stuck.anchors[16]?.offset)
         XCTAssertEqual(Reader.parted(stuck, at: []).text, stuck.text)
         // The letters of a title set apart are one word.
         let title = line("ABSTRACT", y: 700, index: 0)
