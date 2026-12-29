@@ -72,6 +72,40 @@ struct PDFReadingBlock: Identifiable, Sendable {
     /// A removed hyphen's box is kept in the preceding letter's anchor, so annotations still cover it.
     func joiningHyphenatedLines(isWord: (String) -> Bool) -> PDFReadingBlock {
         guard !joins.isEmpty, anchors.count == text.utf16.count else { var copy = self; copy.joins = []; return copy }
+        return joiningAddresses().joiningWords(isWord: isWord)
+    }
+
+    /// An address cut at the end of a line is one word: « doi:10.1080/ », then « 01621459.2000 ».
+    private func joiningAddresses() -> PDFReadingBlock {
+        guard text.contains("/") else { return self }
+        var units = Array(text.utf16), located = anchors, kept: [Int] = [], gone = 0
+        var scripts = levels.count == units.count ? levels : []
+        for join in joins.sorted() {
+            let place = join - gone
+            guard place > 0, place + 1 < units.count, units[place] == 0x20 else { kept.append(place); continue }
+            let start = units[..<place].lastIndex(of: 0x20).map { $0 + 1 } ?? 0
+            let end = units[(place + 1)...].firstIndex(of: 0x20) ?? units.count
+            let before = String(decoding: units[start..<place], as: UTF16.self), after = String(decoding: units[(place + 1)..<end], as: UTF16.self)
+            guard Self.address(before, goesOn: after) else { kept.append(place); continue }
+            units.remove(at: place); located.remove(at: place); gone += 1
+            if !scripts.isEmpty { scripts.remove(at: place) }
+        }
+        guard gone > 0 else { return self }
+        var copy = self
+        copy.text = String(decoding: units, as: UTF16.self); copy.anchors = located; copy.levels = scripts; copy.joins = kept
+        return copy
+    }
+    /// A word of the sentence after the address is not a piece of it: it has no digit and no sign inside.
+    private static func address(_ before: String, goesOn after: String) -> Bool {
+        let open = #"^[(\[<“"]*(?:https?://|www\.|doi:|10\.\d{4,}/)\S*[/._=?&#-]$"#
+        guard before.range(of: open, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+        let inside = after.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:)]>”\""))
+        // After a full stop, a year may open the next sentence.
+        let signs = before.hasSuffix(".") ? #"[/=_?&#.]"# : #"[\d/=_?&#.]"#
+        return inside.first?.isUppercase == false && inside.range(of: signs, options: .regularExpression) != nil
+    }
+
+    private func joiningWords(isWord: (String) -> Bool) -> PDFReadingBlock {
         var units = Array(text.utf16), located = anchors
         var scripts = levels.count == units.count ? levels : []
         func scalar(_ index: Int) -> UnicodeScalar? { units.indices.contains(index) ? UnicodeScalar(units[index]) : nil }
@@ -433,7 +467,7 @@ actor PDFReadingExtractor {
                 if let look = fonts.look(of: line.bounds) {
                     line.bold = line.bold || look.face.bold; line.slanted = look.face.slanted; line.mono = look.face.mono; line.size = look.size
                 }
-                return line
+                return Self.spelled(line)
             }
             // Some publishers omit spaces from their text layer. Vision supplies only word boundaries,
             // on glued lines, where its words match the original PDF characters.
@@ -629,6 +663,26 @@ actor PDFReadingExtractor {
         return false
     }
 
+    /// « ﬃ » is one sign in some PDFs, and three letters for whoever searches the word, copies it or finds it cut
+    /// at the end of a line. Each letter keeps the box of the sign.
+    static func spelled(_ line: Line) -> Line {
+        let signs: ClosedRange<UInt16> = 0xFB00...0xFB06, codes = Array(line.text.utf16)
+        guard line.anchors.count == codes.count, codes.contains(where: signs.contains) else { return line }
+        let raised = line.levels.count == codes.count
+        var units: [UInt16] = [], anchors: [PDFReadingAnchor?] = [], levels: [Int8] = []
+        for (index, code) in codes.enumerated() {
+            let sign = String(decoding: [code], as: UTF16.self)
+            let letters = signs.contains(code) ? Array(PDFReadingSpacing.canonical(sign).utf16) : [code]
+            for letter in letters {
+                units.append(letter); anchors.append(line.anchors[index])
+                if raised { levels.append(line.levels[index]) }
+            }
+        }
+        var result = line
+        result.text = String(decoding: units, as: UTF16.self); result.anchors = anchors; result.levels = levels
+        return result
+    }
+
     private static func isWhitespace(_ unit: UInt16) -> Bool {
         UnicodeScalar(unit).map(CharacterSet.whitespacesAndNewlines.contains) ?? false
     }
@@ -746,7 +800,13 @@ actor PDFReadingExtractor {
             if let previous = open.last {
                 // The room between the lines of this very paragraph, once it has two.
                 let pace = open.count > 1 ? open[open.count - 2].core.minY - previous.core.minY : 0
-                if parts(previous, line, pace: pace, in: known) { close() }
+                // A row in pieces begins with the first of them.
+                var edge = previous.core.minX
+                for piece in open.dropLast().reversed() {
+                    guard beside(piece.core, previous.core) else { break }
+                    edge = min(edge, piece.core.minX)
+                }
+                if parts(previous, line, edge: edge, pace: pace, in: known) { close() }
             }
             open.append(line)
         }
@@ -774,12 +834,12 @@ actor PDFReadingExtractor {
     }
 
     /// Whether a new block opens between two lines that follow each other.
-    private static func parts(_ previous: Line, _ line: Line, pace: CGFloat, in sheet: Sheet) -> Bool {
+    private static func parts(_ previous: Line, _ line: Line, edge: CGFloat, pace: CGFloat, in sheet: Sheet) -> Bool {
         let one = previous.core, next = line.core, gap = one.minY - next.maxY, body = sheet.height
         // The lines of a reference and those set in from it.
         if line.role == .hang, previous.role == .entry || previous.role == .hang { return false }
         if line.role == .entry || line.role != previous.role { return true }
-        let shifted = abs(one.minX - next.minX) > max(24, body * 3)
+        let shifted = min(abs(one.minX - next.minX), abs(edge - next.minX)) > max(24, body * 3)
         switch line.role {
         case .heading:
             // « 1 » and « Introduction », set apart on one row.
@@ -798,7 +858,7 @@ actor PDFReadingExtractor {
             // A sentence cut at the foot of a column goes on at the top of the next one.
             let continued = !sentence && (line.text.first?.isLowercase ?? false)
             // Paragraphs set without space between them still open with an indent.
-            let indented = sentence && next.minX - one.minX > max(3, body * 0.4)
+            let indented = sentence && next.minX - edge > max(3, body * 0.4)
             // Others are only set a little further down.
             let lower = sentence && one.minY - next.minY > max(sheet.step, pace) * 1.24
             return ((shifted || gap < -body) && !continued) || gap > body * 0.85 || indented || lower

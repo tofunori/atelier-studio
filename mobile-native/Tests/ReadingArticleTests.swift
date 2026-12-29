@@ -39,6 +39,36 @@ final class ReadingArticleTests: XCTestCase {
         XCTAssertEqual(regions.map(\.page), [6, 6])
     }
 
+    func testAnAddressCutAtTheEndOfALineIsOneWord() {
+        func joined(_ first: String, _ second: String) -> PDFReadingBlock {
+            let text = first + " " + second, join = first.utf16.count
+            let anchors: [PDFReadingAnchor?] = (0..<text.utf16.count).map { place in
+                place == join ? nil : PDFReadingAnchor(offset: place, bounds: CGRect(x: 60 + Double(place) * 5, y: place < join ? 120 : 106, width: 5, height: 9), line: place < join ? 0 : 1, page: 3)
+            }
+            return PDFReadingBlock(id: 0, text: text, heading: false, anchors: anchors, joins: [join]).joiningHyphenatedLines { _ in false }
+        }
+        for (first, second) in [("Letters, 4. doi:10.0000/", "01621459.2000.10473916."), ("URL http://exemple-neige.", "example.org/."), ("URL https://example.org/", "package=nlme."), ("doi: 10.0000/1467-", "9868.00353.")] {
+            let block = joined(first, second)
+            XCTAssertEqual(block.text, first + second); XCTAssertEqual(block.anchors.count, block.text.utf16.count)
+            XCTAssertEqual(block.pageRegions(for: NSRange(location: 0, length: block.text.utf16.count))?.map(\.page), [3, 3])
+        }
+        for (first, second) in [("See https://example.org/", "for the data."), ("From http://example.org.", "2017 was warm."), ("From http://example.org/a.", "The snow fell."), ("the and/", "or of 2017")] {
+            XCTAssertEqual(joined(first, second).text, first + " " + second)
+        }
+    }
+
+    func testLettersSetAsOneSignAreLetters() {
+        var source = line("an eﬃcient ﬁre", y: 400)
+        source.levels = Array(repeating: 0, count: 3) + [1] + Array(repeating: 0, count: source.text.utf16.count - 4)
+        let read = Reader.spelled(source)
+        XCTAssertEqual(read.text, "an efficient fire")
+        XCTAssertEqual(read.anchors.count, read.text.utf16.count); XCTAssertEqual(read.levels.count, read.text.utf16.count)
+        // The three letters share the box of the sign, and the next one has its own.
+        XCTAssertEqual(read.anchors[4]?.bounds, source.anchors[4]?.bounds); XCTAssertEqual(read.anchors[6]?.bounds, source.anchors[4]?.bounds)
+        XCTAssertEqual(read.anchors[7]?.bounds, source.anchors[5]?.bounds)
+        XCTAssertEqual(read.levels[3], 1)
+    }
+
     @MainActor func testAPieceOfAMarkLeftOnTheFirstPageGoesBackToItsPassage() throws {
         func region(_ page: Int, _ x: Double, _ y: Double, _ width: Double) -> PDFMark.Region { .init(page: page, bounds: CGRect(x: x, y: y, width: width, height: 9)) }
         func mark(_ regions: [PDFMark.Region]) -> PDFMark {
@@ -257,14 +287,21 @@ final class ReadingArticleTests: XCTestCase {
         // A table whose cells are code is whole, and a reference in pieces is in order.
         let table = try XCTUnwrap(pages[21].blocks.first { $0.visual?.kind == .table }?.visual)
         XCTAssertGreaterThan(table.bounds.maxY, 722); XCTAssertLessThan(table.bounds.maxY, 750)
-        XCTAssertTrue(texts.contains("Plummer M (2013). JAGS: Just Another Gibs Sampler. URL http://mcmc-jags. sourceforge.net/."))
+        XCTAssertTrue(texts.contains("Plummer M (2013). JAGS: Just Another Gibs Sampler. URL http://mcmc-jags.sourceforge.net/."))
+        // The letters set as one sign are letters: a word cut in the middle of them is whole again.
+        XCTAssertNil(texts.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{FB00}"..."\u{FB06}")))
+        XCTAssertTrue(texts.contains("efficiency increases"))
         XCTAssertGreaterThan(blocks.count(where: { $0.visual?.kind == .figure }), 3)
     }
 
     @MainActor func testAnArticleInTwoColumnsWithoutAPlanNamesItsSections() async throws {
-        let (document, model, _) = try await article("twocol")
+        let (document, model, pages) = try await article("twocol")
         XCTAssertTrue(PDFHeading.all(in: document).isEmpty)
         let read = model.headings(in: document).map(\.title)
         XCTAssertEqual(read.map(Reader.bare), ["introduction", "methods", "data"], read.joined(separator: "\n"))
+        // A row whose words stand far apart does not cut the paragraph it opens.
+        let cut = pages.flatMap(\.blocks).filter { $0.text.hasPrefix("Quisque ullamcorper placerat ipsum. Cras nibh.") }
+        XCTAssertEqual(cut.count, 2)
+        XCTAssertTrue(cut.allSatisfy { $0.text.contains("Cras nibh. Morbi vel justo") }, cut.map(\.text).joined(separator: "\n"))
     }
 }
