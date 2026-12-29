@@ -90,6 +90,7 @@ pub(crate) fn classify(kind: &str) -> Class {
         | "zoteroArticle"
         | "zoteroFind"
         | "zoteroCites"
+        | "zoteroPhrase"
         | "fileCards"
         | "generateCommitMsg"
         | "reformulerConsigne"

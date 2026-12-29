@@ -76,7 +76,7 @@ pub(crate) fn query_tokens(query: &str) -> Vec<String> {
     dedup_preserve_order(tokens(query))
 }
 
-fn tokens(value: &str) -> Vec<String> {
+pub(crate) fn tokens(value: &str) -> Vec<String> {
     normalize_search_text(value)
         .split(' ')
         .filter(|w| w.chars().count() > 1 && !STOP_WORDS.contains(*w))
@@ -154,7 +154,7 @@ static WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
 /// Miroir de `splitParagraphs` (`zotero_passages.mjs`) : un saut de ligne
 /// seul devient un espace, 3+ deviennent une frontière `\n\n`, puis split sur
 /// cette frontière.
-fn split_paragraphs(text: &str) -> Vec<String> {
+pub(crate) fn split_paragraphs(text: &str) -> Vec<String> {
     let collapsed = MULTI_NL.replace_all(&collapse_single_newlines(text), "\n\n").to_string();
     collapsed
         .split("\n\n")
@@ -276,8 +276,13 @@ fn score_candidate_text(text: &str, query_tokens: &[String], normalized_query: &
 }
 
 fn sentence_list(text: &str) -> Vec<String> {
-    let ws = Regex::new(r"\s+").unwrap();
-    let collapsed = ws.replace_all(text, " ").trim().to_string();
+    let entiere = |s: &String| s.chars().count() >= 35 && s.chars().next().is_some_and(is_sentence_start);
+    sentences(text).into_iter().filter(entiere).collect()
+}
+
+/// Les phrases d'un paragraphe, dans l'ordre.
+pub(crate) fn sentences(text: &str) -> Vec<String> {
+    let collapsed = WS.replace_all(text, " ").trim().to_string();
     // Approximation du split JS `(?<=[.!?])\s+(?=[A-Z0-9“"'‘])` : on scinde
     // après . ! ? suivi d'espace(s) puis d'une majuscule/chiffre/guillemet.
     let mut sentences = Vec::new();
@@ -307,7 +312,6 @@ fn sentence_list(text: &str) -> Vec<String> {
     sentences
         .into_iter()
         .map(|s| s.trim().to_string())
-        .filter(|s| s.chars().count() >= 35 && s.chars().next().map(is_sentence_start).unwrap_or(false))
         .collect()
 }
 

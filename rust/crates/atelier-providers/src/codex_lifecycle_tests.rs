@@ -1342,7 +1342,7 @@ async fn suivre_un_codex_mort_finit_aussitot() {
 }
 
 fn review_request(model: &str, effort: &str) -> ReviewRequest {
-    ReviewRequest { model: model.into(), effort: effort.into(), dossier: "DOSSIER-123".into(), access: None }
+    ReviewRequest { model: model.into(), effort: effort.into(), dossier: "DOSSIER-123".into(), access: None, system: None, timeout: crate::traits::REVIEW_PROVIDER_TIMEOUT }
 }
 
 /// Lot 1b : le fil éphémère s'ouvre dans le dossier du projet, toujours en
@@ -1439,7 +1439,7 @@ async fn structured_review_runs_in_a_read_only_ephemeral_thread() {
 async fn structured_review_without_model_lets_codex_choose() {
     let fake = FakeCodex::new("normal");
     let provider = provider(&fake);
-    provider.review(review_request("", "")).await.unwrap();
+    provider.review(ReviewRequest { system: Some("CONSIGNE"), ..review_request("", "") }).await.unwrap();
     let requests = fake.requests();
     let turn = requests.iter().find(|r| r["method"] == "turn/start").unwrap();
     assert!(turn["params"].get("model").is_none());
@@ -1458,10 +1458,8 @@ async fn failed_review_turn_is_a_provider_error_not_a_verdict() {
 async fn abandoned_review_interrupts_its_ephemeral_turn() {
     let fake = FakeCodex::new("turn-hang");
     let provider = provider(&fake);
-    let error = provider
-        .run_structured_review(review_request("gpt-5.5", "high"), Duration::from_millis(200))
-        .await
-        .unwrap_err();
+    let request = ReviewRequest { timeout: Duration::from_millis(200), ..review_request("gpt-5.5", "high") };
+    let error = provider.review(request).await.unwrap_err();
     assert_eq!(error, ReviewError::Timeout);
     let interrupt = fake.requests().into_iter().find(|r| r["method"] == "turn/interrupt").unwrap();
     assert_eq!(interrupt["params"], json!({"threadId": "native", "turnId": "turn"}));

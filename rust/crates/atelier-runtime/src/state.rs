@@ -590,6 +590,13 @@ impl AppState {
         self
     }
 
+    /// Le même, seul : aucun CLI installé ici ne répondra à sa place.
+    #[cfg(test)]
+    pub(crate) fn with_only_fake(mut self, provider: atelier_providers::FakeProvider) -> Self {
+        Arc::get_mut(&mut self.inner).unwrap().providers.get_mut().unwrap().clear();
+        self.with_test_fake(provider)
+    }
+
     /// Installe un fournisseur écrit par le test lui-même.
     #[cfg(test)]
     pub(crate) fn with_test_dyn(mut self, provider: Arc<dyn atelier_providers::Provider>) -> Self {

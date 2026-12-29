@@ -747,6 +747,10 @@ pub struct ReviewRequest {
     pub dossier: String,
     /// `None` : relecture sans outil (le dossier seul), comme en mode `git`.
     pub access: Option<ReviewAccess>,
+    /// Une autre consigne que celle du relecteur, pour une question d'un seul
+    /// coup, sans outil.
+    pub system: Option<&'static str>,
+    pub timeout: std::time::Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -824,6 +828,8 @@ mod tests {
                 effort: "high".into(),
                 dossier: "{}".into(),
                 access: None,
+                system: None,
+                timeout: REVIEW_PROVIDER_TIMEOUT,
             })
             .await
             .unwrap_err();

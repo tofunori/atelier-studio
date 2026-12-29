@@ -89,5 +89,5 @@ pub use traits::{
     AtelierMcpLaunch, CommitMessageDetails, RestrictionMcp, RestrictionSkills, InteractionFn, PermissionGrants, Provider, ProviderCaps, ReviewError,
     ReviewAccess, ReviewAnnotations, ReviewRequest, ReviewResponse, RewriteOptions,
     SendRequest, SendResult, SessionBindingFn, SlashMessage, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_READONLY_ENV,
-    REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_READ_TOOLS,
+    REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_PROVIDER_TIMEOUT, REVIEW_READ_TOOLS,
 };
