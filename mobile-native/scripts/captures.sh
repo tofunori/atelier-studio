@@ -28,7 +28,12 @@ for look in light dark; do
     # Celui de l'iPad a presque deux fois plus de points.
     [[ "$scene" == pad* ]] && least=200000 || least=110000
     # Un article publié se lit page par page, avec ses voisines : on attend d'être arrivé.
-    [[ "$scene" == pdf-text-real* ]] && pause=20 || pause=4
+    # Un clavier, une feuille ou un volet pèse assez lourd pour cacher une page encore blanche.
+    case "$scene" in
+      pdf-text-real*) pause=20 ;;
+      tex-find|tex-versions|table-row|pad) pause=12 ;;
+      *) pause=4 ;;
+    esac
     for _ in 1 2 3 4 5; do
       sleep "$pause"
       xcrun simctl io "$UDID" screenshot --type=png "$OUT/$scene-$look.png" >/dev/null 2>&1

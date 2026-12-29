@@ -25,6 +25,14 @@ const messages = (page: Page) => page.locator(".messages").last();
 const bouton = (page: Page) => page.locator(".ui-scroll-to-bottom");
 /** Ce qui reste sous la vue, en pixels. */
 const reste = (page: Page) => messages(page).evaluate((m) => m.scrollHeight - m.clientHeight - m.scrollTop);
+/** Attend que la vue soit posée à la fin, et que le relevé l'ait vue posée : une
+ * machine chargée glisse encore 600 ms après le dernier mot. */
+const arrivee = async (page: Page) => {
+  await page.waitForTimeout(600);
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await page.waitForTimeout(200);
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+};
 /** Amplitude des places prises par le repère : 0 = la lecture n'a pas bougé. */
 const derive = (images: Image[]) => {
   const places = images.map((image) => image.repere).filter((place): place is number => place != null);
@@ -276,7 +284,7 @@ test("la vue glisse avec la réponse, sans saut ni bouton « Aller en bas »", a
   await commencer(page, { outils: 2 });
   await relever(page);
   await ecrire(page, { mots: 420, cadence: 25 });
-  await page.waitForTimeout(600);
+  await arrivee(page);
   const images = await arreter(page);
   expect(images.filter((image) => image.bouton).length).toBe(0);
   expect(Math.abs(images[images.length - 1].reste)).toBeLessThanOrEqual(1);
@@ -294,7 +302,7 @@ test("avec les positions entières de WebKit, la vue atteint la fin et le suivi 
   await page.evaluate(() => window.__essai.positionsEntieres());
   await relever(page);
   await ecrire(page, { mots: 200, cadence: 25 });
-  await page.waitForTimeout(700);
+  await arrivee(page);
   const images = await arreter(page);
   expect(images[images.length - 1].reste).toBeLessThanOrEqual(1);
   // jamais immobile à quelques pixels de la fin : un pas plus petit qu'un
