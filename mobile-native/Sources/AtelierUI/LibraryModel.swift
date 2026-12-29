@@ -1,7 +1,7 @@
 import SwiftUI
 import CryptoKit
 
-struct LibraryArticle: Codable, Identifiable, Sendable {
+struct LibraryArticle: Codable, Identifiable, Sendable, Equatable {
     let key: String
     let title: String
     let creators: String
@@ -17,6 +17,17 @@ struct LibraryArticle: Codable, Identifiable, Sendable {
     var annots: Int? = nil
     /// Where one left it, on the Mac or in Zotero.
     var at: Place? = nil
+    var dateAdded: String? = nil
+    var tags: [String]? = nil
+    /// The library it is in: one's own, or that of a group.
+    var library: Int? = nil
+    /// The star and « lu » of Atelier.
+    var fav: Bool? = nil
+    var read: Bool? = nil
+    /// Zotero looked for its PDF and did not find it.
+    var sought: Bool? = nil
+    /// The PDF Zotero knows of is not on the Mac: « stored » or « linked ».
+    var missing: String? = nil
     var id: String { key }
 
     struct Place: Codable, Sendable, Equatable {
@@ -27,6 +38,8 @@ struct LibraryArticle: Codable, Identifiable, Sendable {
         /// « page 3 sur 6 »
         var words: String { "page \(page)" + (pages.map { " sur \($0)" } ?? "") }
         var ended: Bool { pages.map { page >= $0 } ?? false }
+        /// From 0 to 1.
+        var fraction: Double { pages.map { $0 > 0 ? Double(page) / Double($0) : 0 } ?? 0 }
     }
 
     // MARK: How one names it
@@ -49,7 +62,16 @@ struct LibraryArticle: Codable, Identifiable, Sendable {
     var citation: String { "(" + [authors.isEmpty ? title : authors, year].filter { !$0.isEmpty }.joined(separator: ", ") + ")" }
 }
 
-struct LibraryCollection: Codable, Identifiable { let id: Int; let name: String; let parent: Int? }
+struct LibraryCollection: Codable, Identifiable, Sendable, Equatable {
+    let id: Int
+    let name: String
+    let parent: Int?
+    var key: String? = nil
+    var library: Int? = nil
+    var followed: Bool? = nil
+}
+/// One's own library, or that of a group.
+struct LibraryRoot: Codable, Identifiable, Sendable, Equatable { let id: Int; let name: String; let group: Bool }
 
 /// A passage marked in an article, wherever that was done.
 struct LibraryMark: Codable, Identifiable, Sendable {
@@ -80,19 +102,26 @@ struct LibraryNote: Codable, Identifiable {
 }
 
 @MainActor @Observable final class LibraryModel {
-    /// The two lists of the « Articles » tab.
-    enum Shelf: Hashable { case library, marks }
-    var shelf = Shelf.library
-    var articles: [LibraryArticle] = []
+    var articles: [LibraryArticle] = [] { didSet { changed() } }
     var notes: [LibraryNote] = []
-    var collections: [LibraryCollection] = []
-    /// The collection the list is narrowed to, 0 for the whole library.
-    var selectedCollection = 0
+    var collections: [LibraryCollection] = [] { didSet { changed() } }
+    var libraries: [LibraryRoot] = [] { didSet { changed() } }
+    /// What each list is narrowed to, until the app closes.
+    var filters: [LibraryPlace: LibraryFilter] = [:]
+    /// The collections one filed in last, the latest first.
+    private(set) var recent: [Int]
+    /// The articles whose PDF Zotero is looking for.
+    private(set) var seeking: Set<String> = []
     /// Every marked passage, article by article, the last one touched first.
     var marked: [MarkedArticle] = []
     /// How many there are on the Mac: the phone is given the latest ones.
     var markedTotal = 0
     private var refreshID = UUID()
+    /// Changes sent to the Mac: a list read before one of them does not undo it.
+    @ObservationIgnored private var writes = 0
+    @ObservationIgnored private var arranged: LibraryTree?
+    @ObservationIgnored private(set) var stamp = UUID()
+    @ObservationIgnored private let defaults: UserDefaults
     var busy = false
     var error: String?
     /// notes.json present but unreadable: no note is written until it is
@@ -108,12 +137,15 @@ struct LibraryNote: Codable, Identifiable {
         var errorDescription: String? { "Cet article n’a pas de PDF dans Zotero." }
     }
     private let folder: URL?
-    init(folder: URL? = nil) {
+    init(folder: URL? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        recent = defaults.array(forKey: Self.recentName) as? [Int] ?? []
         self.folder = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Library", isDirectory: true)
         if self.folder != nil {
             // Caches of what the Mac says of Zotero, rewritten on refresh.
             articles = kept([LibraryArticle].self, "articles.json") ?? []
             collections = kept([LibraryCollection].self, "collections.json") ?? []
+            libraries = kept([LibraryRoot].self, "libraries.json") ?? []
             marked = kept([MarkedArticle].self, "marks.json") ?? []
             readNotes()
         }
@@ -121,10 +153,18 @@ struct LibraryNote: Codable, Identifiable {
     private func kept<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
         folder.flatMap { try? JSONDecoder().decode(type, from: Data(contentsOf: $0.appendingPathComponent(name))) }
     }
-    /// The articles of the list, those of one collection when one is chosen.
-    var listed: [LibraryArticle] {
-        selectedCollection == 0 ? articles : articles.filter { $0.collections?.contains(selectedCollection) == true }
+    private func changed() { arranged = nil; stamp = UUID() }
+    /// The collections and the groups, as a tree.
+    var tree: LibraryTree {
+        // Read each time, so that a screen follows them.
+        let articles = articles, collections = collections, libraries = libraries
+        if let arranged { return arranged }
+        let fresh = LibraryTree(articles: articles, collections: collections, libraries: libraries)
+        arranged = fresh
+        return fresh
     }
+    /// The Mac keeps stars and what is read, and files in Zotero. An older Atelier does not.
+    var keeps: Bool { !libraries.isEmpty }
     func article(_ key: String) -> LibraryArticle? { articles.first { $0.key == key } }
     /// The article that a key of a .bib file names: by its DOI, else by its title.
     func article(citedAs key: String, in bibliography: String) -> LibraryArticle? {
@@ -156,7 +196,7 @@ struct LibraryNote: Codable, Identifiable {
         SearchModel.fold(title.replacingOccurrences(of: #"\\[A-Za-z]+\s*"#, with: "", options: .regularExpression)).filter { $0.isLetter || $0.isNumber }
     }
     func collections(of article: LibraryArticle) -> [String] {
-        (article.collections ?? []).compactMap { id in collections.first { $0.id == id }?.name }
+        (article.collections ?? []).compactMap { tree.folder(.collection($0))?.name }.sorted { LibraryTree.order($0, $1) == .orderedAscending }
     }
     /// Reads notes.json: absent = no note; unreadable = loadError, file kept.
     private func readNotes() {
@@ -174,24 +214,122 @@ struct LibraryNote: Codable, Identifiable {
         if loadError != nil { readNotes() }
         guard loadError == nil else { throw StoreError.unavailable }
     }
+    /// The mark of the list kept here. A change in what the app keeps of an article gives it another name.
+    private static let etagName = "library-1.etag", recentName = "atelier.library.recent"
     func refresh(using gallery: GalleryModel) async {
         let id = UUID(); refreshID = id
         let revision = gallery.connectionRevision
         busy = true; error = nil
         defer { if refreshID == id { busy = false } }
         do {
-            struct Payload: Decodable { let items: [LibraryArticle]; let collections: [LibraryCollection] }
-            let fresh = try JSONDecoder().decode(Payload.self, from: await gallery.chatRequest(["zotero"], timeout: 30))
-            guard refreshID == id, !Task.isCancelled, gallery.connectionRevision == revision else { return }
-            articles = fresh.items; collections = fresh.collections
-            if !collections.contains(where: { $0.id == selectedCollection }) { selectedCollection = 0 }
-            try store(JSONEncoder().encode(fresh.items), name: "articles.json")
-            try store(JSONEncoder().encode(fresh.collections), name: "collections.json")
+            struct Payload: Decodable, Sendable { let items: [LibraryArticle]; let collections: [LibraryCollection]; let libraries: [LibraryRoot]? }
+            while true {
+                let before = writes
+                let etag = articles.isEmpty ? nil : folder.flatMap { try? String(contentsOf: $0.appendingPathComponent(Self.etagName), encoding: .utf8) }
+                let reply = try await gallery.conditionalRequest(["zotero"], etag: etag, timeout: 30)
+                guard refreshID == id, !Task.isCancelled, gallery.connectionRevision == revision else { return }
+                if reply.status == 304 { return }
+                let fresh = try await Task.detached { try JSONDecoder().decode(Payload.self, from: reply.data) }.value
+                guard refreshID == id, !Task.isCancelled, gallery.connectionRevision == revision else { return }
+                // Something was marked or filed meanwhile: this list may not know it yet.
+                guard before == writes else { continue }
+                forgetMark()
+                if articles != fresh.items { articles = fresh.items }
+                if collections != fresh.collections { collections = fresh.collections }
+                if libraries != fresh.libraries ?? [] { libraries = fresh.libraries ?? [] }
+                try store(JSONEncoder().encode(articles), name: "articles.json")
+                try store(JSONEncoder().encode(collections), name: "collections.json")
+                try store(JSONEncoder().encode(libraries), name: "libraries.json")
+                if let etag = reply.etag, !etag.isEmpty { try store(Data(etag.utf8), name: Self.etagName) }
+                return
+            }
         } catch {
             if refreshID == id, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled,
                gallery.connectionRevision == revision { self.error = error.localizedDescription }
         }
     }
+    /// Without it the Mac sends the whole list again.
+    private func forgetMark() { if let folder { try? FileManager.default.removeItem(at: folder.appendingPathComponent(Self.etagName)) } }
+
+    // MARK: What one changes from here
+
+    private func edit(_ key: String, _ change: (inout LibraryArticle) -> Void) {
+        guard let index = articles.firstIndex(where: { $0.key == key }) else { return }
+        change(&articles[index])
+    }
+    /// Shown at once, sent to the Mac, and put back when it refuses. Without a
+    /// gallery, only here: that is the example.
+    private func send(_ path: [String], _ body: [String: Any], using gallery: GalleryModel?, show: () -> Void, undo: () -> Void) async throws {
+        show()
+        guard let gallery else { return }
+        writes += 1
+        defer { writes += 1 }
+        do { _ = try await gallery.chatRequest(path, body: body, timeout: 30) } catch { undo(); throw error }
+        // A list read meanwhile may have put back what was there before.
+        show()
+    }
+    /// The star, or « lu ».
+    func mark(_ article: LibraryArticle, favorite: Bool? = nil, read: Bool? = nil, using gallery: GalleryModel?) async throws {
+        let before = self.article(article.key) ?? article
+        var body: [String: Any] = [:]
+        if let favorite { body["fav"] = favorite }
+        if let read { body["read"] = read }
+        try await send(["zotero", "mark", article.key], body, using: gallery) {
+            edit(article.key) { if let favorite { $0.fav = favorite }; if let read { $0.read = read } }
+        } undo: {
+            edit(article.key) { if favorite != nil { $0.fav = before.fav }; if read != nil { $0.read = before.read } }
+        }
+    }
+    /// Puts an article in a collection of Zotero, or takes it out. It can be in several.
+    func file(_ article: LibraryArticle, in collection: LibraryCollection, on: Bool, using gallery: GalleryModel?) async throws {
+        func put(_ on: Bool) {
+            edit(article.key) { shown in
+                let others = (shown.collections ?? []).filter { $0 != collection.id }
+                shown.collections = on ? others + [collection.id] : others
+            }
+        }
+        let body: [String: Any] = ["library": article.library ?? collection.library ?? 1, "item": article.key, "collection": collection.key ?? "", "on": on]
+        try await send(["zotero", "file"], body, using: gallery) { put(on) } undo: { put(!on) }
+        if on { remember(collection.id) }
+    }
+    /// A new collection, with the article it starts with.
+    func create(_ name: String, in parent: LibraryCollection?, with article: LibraryArticle, using gallery: GalleryModel?) async throws {
+        struct Made: Decodable { struct Collection: Decodable { let id: Int; let key: String }; let collection: Collection }
+        let library = article.library ?? parent?.library ?? 1
+        var made = Made.Collection(id: -(collections.count + 1), key: "")
+        if let gallery {
+            var body: [String: Any] = ["library": library, "item": article.key, "create": name]
+            if let key = parent?.key { body["parent"] = key }
+            writes += 1
+            defer { writes += 1 }
+            made = try JSONDecoder().decode(Made.self, from: await gallery.chatRequest(["zotero", "file"], body: body, timeout: 30)).collection
+        }
+        // Zotero gives back the one that already had this name there.
+        if !collections.contains(where: { $0.id == made.id }) {
+            collections.append(LibraryCollection(id: made.id, name: name, parent: parent?.id, key: made.key, library: library))
+        }
+        edit(article.key) { if $0.collections?.contains(made.id) != true { $0.collections = ($0.collections ?? []) + [made.id] } }
+        remember(made.id)
+    }
+    private func remember(_ collection: Int) {
+        recent = Array(([collection] + recent.filter { $0 != collection }).prefix(8))
+        defaults.set(recent, forKey: Self.recentName)
+    }
+    /// Asks Zotero for the PDF of an article, then watches the library until it says how it went.
+    func seek(_ article: LibraryArticle, using gallery: GalleryModel) async throws {
+        guard seeking.insert(article.key).inserted else { return }
+        defer { seeking.remove(article.key) }
+        // « Cherché, pas trouvé » may still be that of the last time.
+        var stale = self.article(article.key)?.sought == true
+        _ = try await gallery.chatRequest(["zotero", "find", article.key], body: [:], timeout: 30)
+        for (turn, wait) in [2, 3, 3, 4, 5, 5, 8, 10, 15, 20, 30].enumerated() {
+            try await Task.sleep(for: .seconds(wait))
+            await refresh(using: gallery)
+            guard let now = self.article(article.key), !now.hasPdf else { return }
+            if now.sought != true { stale = false } else if !stale || turn > 4 { return }
+        }
+    }
+
     /// The passages marked in all the articles. What is already here stays when the Mac does not answer.
     func refreshMarks(using gallery: GalleryModel) async throws {
         struct Payload: Decodable { let items: [MarkedArticle]; let total: Int }

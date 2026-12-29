@@ -115,7 +115,10 @@ struct RouteScreen: View {
         case .calculation(let id): CalculationView(workspace: workspace, id: id)
         case .settings(let page): SettingsPageView(workspace: workspace, page: page) { workspace.open(.settings($0)) }
         case .search: SearchView(workspace: workspace)
-        case .articles: ArticleSearchView(workspace: workspace)
+        // Another place is another list, with its own position.
+        case .shelf(let place): ArticleShelfView(workspace: workspace, place: place).id(place)
+        case .marks: LibraryMarksView(workspace: workspace)
+        case .articleSearch(let place): ArticleSearchView(workspace: workspace, place: place)
         }
     }
 }

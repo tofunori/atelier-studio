@@ -389,22 +389,34 @@ extension LibraryArticle {
     }
 }
 
-/// An article in a list: its title, who wrote it, and when, or how far one is in it.
+/// An article in a list: its title, who wrote it, what one did with it, and
+/// when, or how far one is in it. What is read steps back.
 struct ArticleRow: View {
     let article: LibraryArticle
     var excerpt: AttributedString? = nil
     var end: String? = nil
+    private var read: Bool { article.read == true }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(article.title).font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text).lineLimit(3)
+            Text(article.title).font(.body.weight(read ? .regular : .medium)).foregroundStyle(read ? AtelierTheme.secondaryText : AtelierTheme.text).lineLimit(2)
             if let excerpt { Text(excerpt).lineLimit(2) }
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(article.byline).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                signs
                 Text(end ?? article.year).monospacedDigit().fixedSize()
             }
         }
         .font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).multilineTextAlignment(.leading)
         .padding(.horizontal, AtelierTheme.margin).padding(.vertical, 10)
         .accessibilityElement(children: .combine)
+    }
+    @ViewBuilder private var signs: some View {
+        if !article.hasPdf { Text("sans PDF").fixedSize() }
+        if article.fav == true { Image(systemName: "star.fill").font(.system(size: 12)).accessibilityLabel("Favori") }
+        if let marks = article.annots, marks > 0 {
+            HStack(spacing: 3) { Image(systemName: "highlighter").font(.system(size: 12)).accessibilityHidden(true); Text("\(marks)").monospacedDigit() }
+                .fixedSize().accessibilityElement(children: .ignore).accessibilityLabel(AtelierText.count(marks, "surligné", "surlignés"))
+        }
+        if read { Image(systemName: "checkmark").font(.system(size: 12, weight: .medium)).accessibilityLabel("Lu") }
     }
 }

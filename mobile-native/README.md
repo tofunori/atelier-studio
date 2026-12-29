@@ -28,9 +28,11 @@ et tout le reste s'ouvre par-dessus : Accueil, Galerie, Bibliothèque.
   modifications d'un assistant se relisent une à une, un passage se reformule.
   Le Mac écrit dans le Word ; l'iPhone lui dit quoi changer. Quand un texte a
   changé des deux côtés, les versions se réunissent.
-- **PDF et articles** : la bibliothèque Zotero du Mac, avec ses collections et
-  tous les passages surlignés ; surligneur en main, notes, recherche, lecture
-  en texte. Les annotations sont gardées ici puis envoyées au Mac.
+- **Bibliothèque** : celle de Zotero sur le Mac, par vues (en lecture, annotés,
+  favoris), par collections et par groupes, avec ses étiquettes et ses plans de
+  lecture. Une étoile, « lu » ou un classement fait ici se retrouve sur le Mac.
+- **PDF** : surligneur en main, notes, recherche, lecture en texte. Les
+  annotations sont gardées ici puis envoyées au Mac.
 - **Calculs** : ceux du Mac, du NAS et de Narval. Chacun a sa page : où il en
   est, ce que dit son journal, pourquoi il s'est arrêté.
 - **iPad** : la colonne des projets, le chat et le travail côte à côte, comme la

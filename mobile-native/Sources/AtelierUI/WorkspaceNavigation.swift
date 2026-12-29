@@ -14,13 +14,17 @@ enum WorkspaceRoute: Hashable {
     /// Two versions of the figure on show.
     case compare
     case search
-    /// Titles, texts and notes of the library.
-    case articles
+    /// The articles of a view, of a collection or of a group.
+    case shelf(LibraryPlace)
+    /// Every passage marked in them.
+    case marks
+    /// Titles, texts and notes of the library, or of one of its places.
+    case articleSearch(LibraryPlace)
     case settings(SettingsPage)
 
     /// Screens that belong to a list and stay under a document opened from it.
     var browses: Bool {
-        switch self { case .search, .articles: true; default: false }
+        switch self { case .search, .shelf, .marks, .articleSearch: true; default: false }
     }
 }
 
@@ -56,7 +60,7 @@ struct WorkspacePath: Equatable {
         case .chat: .chat
         case .document, .compare: .document
         case .calculations, .calculation: .calculations
-        case .articles: .articles
+        case .shelf, .marks, .articleSearch: .articles
         case .search, .settings, nil:
             switch tab { case .home: .home; case .files: .gallery; case .articles: .articles }
         }

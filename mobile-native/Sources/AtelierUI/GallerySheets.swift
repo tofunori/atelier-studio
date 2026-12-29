@@ -36,7 +36,9 @@ struct GalleryFilters: View {
             }
             .padding(.bottom, 12)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { foot(content.count, filter) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            FilterFoot(count: content.count, unit: ("fichier", "fichiers"), filtered: filter.count > 0) { workspace.galleryFilter.clear() }
+        }
         .presentationDetents([.large])
         .onAppear { own = SavedView.kept(for: project) }
         .alert("Garder ces filtres", isPresented: $naming) {
@@ -121,11 +123,19 @@ struct GalleryFilters: View {
         own.append(SavedView(id: UUID().uuidString, label: label, formats: filter.formats, statuses: filter.statuses, favorites: filter.favorites, folder: filter.folder, own: true))
         SavedView.keep(own, for: project)
     }
+}
 
-    private func foot(_ count: Int, _ filter: GalleryFilterState) -> some View {
+/// The foot of a sheet of filters: it says beforehand how many are left.
+struct FilterFoot: View {
+    let count: Int
+    let unit: (String, String)
+    let filtered: Bool
+    let clear: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
         HStack(spacing: 10) {
-            Button("Effacer") { workspace.galleryFilter.clear() }.buttonStyle(.atelierSecondary).disabled(filter.count == 0)
-            Button(count == 0 ? "Aucun fichier" : "Voir " + AtelierText.count(count, "fichier", "fichiers")) { dismiss() }
+            Button("Effacer", action: clear).buttonStyle(.atelierSecondary).disabled(!filtered)
+            Button(count == 0 ? "Aucun \(unit.0)" : "Voir " + AtelierText.count(count, unit.0, unit.1)) { dismiss() }
                 .buttonStyle(.atelierPrimaryWide).monospacedDigit().contentTransition(.numericText())
         }
         .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 6)
@@ -218,30 +228,66 @@ struct GalleryFolders: View {
         folders.flatMap { folder in [Row(folder: folder, level: level)] + (unfolded.contains(folder.path) ? rows(folder.children, level: level + 1) : []) }
     }
     private func line(_ name: String, _ symbol: String, _ count: Int, path: String, level: Int, opens: Bool, chosen: String) -> some View {
-        let open = unfolded.contains(path)
-        return HStack(spacing: 0) {
-            Button {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.15)) { unfolded.formSymmetricDifference([path]) }
-            } label: {
+        TreeLine(name: name, level: level, open: opens ? unfolded.contains(path) : nil, selected: path == chosen) {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.15)) { unfolded.formSymmetricDifference([path]) }
+        } choose: { workspace.galleryFilter.folder = path; dismiss() } mark: {
+            TreeSymbol(symbol)
+        } end: {
+            Text(LibraryTree.number(count))
+            TreeCheck(shown: path == chosen)
+        }
+    }
+}
+
+/// A line of a tree: a chevron unfolds it, all the rest chooses it.
+struct TreeLine<Mark: View, End: View>: View {
+    let name: String
+    var detail: String?
+    var level = 0
+    /// `nil`: nothing is under it.
+    var open: Bool?
+    var selected = false
+    var unfold: () -> Void = {}
+    let choose: () -> Void
+    @ViewBuilder var mark: Mark
+    @ViewBuilder var end: End
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: unfold) {
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .medium)).foregroundStyle(AtelierTheme.secondaryText)
-                    .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 32, height: 48).contentShape(Rectangle())
+                    .rotationEffect(.degrees(open == true ? 90 : 0)).frame(width: 32, height: 48).contentShape(Rectangle())
             }
-            .opacity(opens ? 1 : 0).disabled(!opens).accessibilityHidden(!opens)
-            .accessibilityLabel(open ? "Replier \(name)" : "Déplier \(name)")
-            Button { workspace.galleryFilter.folder = path; dismiss() } label: {
+            .opacity(open == nil ? 0 : 1).disabled(open == nil).accessibilityHidden(open == nil)
+            .accessibilityLabel(open == true ? "Replier \(name)" : "Déplier \(name)")
+            Button(action: choose) {
                 HStack(spacing: 12) {
-                    Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(AtelierTheme.text2).frame(width: 26)
-                    Text(name).foregroundStyle(AtelierTheme.text).lineLimit(1).truncationMode(.middle)
+                    mark.frame(width: 26)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).foregroundStyle(AtelierTheme.text)
+                        if let detail { Text(detail).font(.footnote).foregroundStyle(AtelierTheme.secondaryText) }
+                    }
+                    .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
-                    Text("\(count)").font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit()
-                    Image(systemName: "checkmark").font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text).opacity(path == chosen ? 1 : 0)
+                    end.font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit()
                 }
                 .frame(minHeight: 48).contentShape(Rectangle())
             }
-            .accessibilityAddTraits(path == chosen ? .isSelected : [])
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
         .buttonStyle(.plain)
         .padding(.leading, 6 + CGFloat(min(level, 5)) * 26).padding(.trailing, 14)
+    }
+}
+struct TreeSymbol: View {
+    let name: String
+    init(_ name: String) { self.name = name }
+    var body: some View { Image(systemName: name).font(.system(size: 18)).foregroundStyle(AtelierTheme.text2).accessibilityHidden(true) }
+}
+/// The place of the check is kept, so that the counts stay in line.
+struct TreeCheck: View {
+    let shown: Bool
+    var body: some View {
+        Image(systemName: "checkmark").font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text).opacity(shown ? 1 : 0).accessibilityHidden(true)
     }
 }
 

@@ -21,16 +21,28 @@ extension ExampleWorkspace {
         }
         library.articles = decode([LibraryArticle].self, [
             ["key": "ARTICLE1", "title": "Glacier albedo and wildfire smoke in western Canada", "creators": "Exemple, Solberg, Roy", "year": "2021", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00001", "pdfFile": "albedo.pdf",
-             "doi": "10.0000/exemple.2021.1", "collections": [1, 3], "annots": 3, "at": read(2, 4, 0.2),
+             "doi": "10.0000/exemple.2021.1", "collections": [12, 3, 41], "annots": 3, "at": read(2, 4, 0.2), "fav": true, "tags": ["albedo", "black carbon", "wildfire"],
              "abstract": "We follow the summer albedo of an invented set of glaciers over nine years. Dust and soot lower it most where bare ice is exposed early, and little where snow lasts."],
             ["key": "ARTICLE2", "title": "A daily snow cover product from MODIS", "creators": "Nakamura", "year": "2019", "publication": "Annales d’exemple", "hasPdf": true, "pdfKey": "PDF00002", "pdfFile": "modis.pdf",
-             "collections": [2], "annots": 2, "at": read(5, 12, 2)],
-            ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00003", "pdfFile": "suie.pdf", "collections": [1], "annots": 1],
-            ["key": "ARTICLE4", "title": "Grain growth and the reflectance of old snow", "creators": "Lindqvist, Moreau", "year": "2016", "publication": "Cahiers d’exemple", "hasPdf": true, "pdfKey": "PDF00004", "pdfFile": "grains.pdf", "collections": [2]],
-            ["key": "ARTICLE5", "title": "Partial pooling for short climate series", "creators": "Okafor", "year": "2020", "publication": "Annales d’exemple", "hasPdf": false, "collections": [3]],
-            ["key": "ARTICLE6", "title": "Seasonal runoff from small mountain basins", "creators": "Moreau, Haddad, Nakamura", "year": "2018", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00006", "pdfFile": "debit.pdf"]
+             "collections": [21, 42], "annots": 2, "at": read(5, 12, 2), "tags": ["albedo", "MODIS"]],
+            ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00003", "pdfFile": "suie.pdf", "collections": [12, 41], "annots": 1, "fav": true, "tags": ["black carbon", "snow grain"]],
+            ["key": "ARTICLE4", "title": "Grain growth and the reflectance of old snow", "creators": "Lindqvist, Moreau", "year": "2016", "publication": "Cahiers d’exemple", "hasPdf": true, "pdfKey": "PDF00004", "pdfFile": "grains.pdf", "collections": [2, 12, 41], "read": true, "tags": ["snow grain", "albedo"]],
+            ["key": "ARTICLE5", "title": "Partial pooling for short climate series", "creators": "Okafor", "year": "2020", "publication": "Annales d’exemple", "hasPdf": false, "collections": [3, 42], "sought": true, "tags": ["Bayesian"]],
+            ["key": "ARTICLE6", "title": "Seasonal runoff from small mountain basins", "creators": "Moreau, Haddad, Nakamura", "year": "2018", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00006", "pdfFile": "debit.pdf", "collections": [22]]
+        ] + moreArticles(read)) ?? []
+        for (index, key) in library.articles.map(\.key).enumerated() {
+            library.articles[index].library = key.hasPrefix("GROUP") ? 2 : 1
+            library.articles[index].dateAdded = String(format: "2026-%02d-01 09:00:00", max(1, 12 - index))
+        }
+        library.libraries = [LibraryRoot(id: 1, name: "Ma bibliothèque", group: false), LibraryRoot(id: 2, name: "Laboratoire d’exemple", group: true)]
+        library.collections = decode([LibraryCollection].self, [
+            ["id": 1, "key": "COLL0001", "library": 1, "name": "Feux et suie"], ["id": 11, "key": "COLL0011", "library": 1, "parent": 1, "name": "Panaches et transport"],
+            ["id": 12, "key": "COLL0012", "library": 1, "parent": 1, "name": "Poussière et carbone noir"], ["id": 2, "key": "COLL0002", "library": 1, "name": "Neige"],
+            ["id": 21, "key": "COLL0021", "library": 1, "parent": 2, "name": "MODIS"], ["id": 22, "key": "COLL0022", "library": 1, "parent": 2, "name": "Mesures de terrain"],
+            ["id": 3, "key": "COLL0003", "library": 1, "name": "Méthodes"], ["id": 4, "key": "COLL0004", "library": 1, "name": "Plan de lecture", "followed": true],
+            ["id": 42, "key": "COLL0042", "library": 1, "parent": 4, "name": "2. Les méthodes"], ["id": 41, "key": "COLL0041", "library": 1, "parent": 4, "name": "1. Les bases"],
+            ["id": 5, "key": "COLL0005", "library": 2, "name": "Séminaire d’hiver"]
         ]) ?? []
-        library.collections = decode([LibraryCollection].self, [["id": 1, "name": "Feux et suie"], ["id": 2, "name": "Neige"], ["id": 3, "name": "Méthodes"]]) ?? []
         library.marked = decode([MarkedArticle].self, [
             ["key": "ARTICLE1", "annotations": [
                 ["id": "m1", "page": 1, "text": "Dust layers exposed late in the season lower the albedo of bare ice.", "color": "yellow"],
@@ -42,6 +54,24 @@ extension ExampleWorkspace {
             ["key": "ARTICLE3", "annotations": [["id": "m6", "page": 2, "text": "Rain can wash the surface within a day.", "color": "yellow"]]]
         ]) ?? []
         library.markedTotal = 6
+    }
+
+    /// What fills the collections, so that a list has something to sort.
+    private static func moreArticles(_ read: (Int, Int, Double) -> [String: Any]) -> [[String: Any]] {
+        func made(_ key: String, _ title: String, _ who: String, _ year: Int, _ journal: String, in collections: [Int], _ more: [String: Any] = [:]) -> [String: Any] {
+            let base: [String: Any] = ["key": key, "title": title, "creators": who, "year": "\(year)", "publication": journal, "hasPdf": true, "collections": collections]
+            return base.merging(more) { _, new in new }
+        }
+        return [
+            made("ARTICLE7", "Airborne dust and the darkening of mountain ice", "Bélanger, Okafor, Tran", 2019, "Journal d’exemple", in: [12, 1], ["fav": true, "annots": 8, "at": read(9, 30, 4), "tags": ["dust", "albedo"]]),
+            made("ARTICLE8", "A two-layer model of snow with dark particles", "Tran, Lindqvist, Roy", 2022, "Annales d’exemple", in: [12, 3], ["read": true, "annots": 3, "tags": ["black carbon", "snow grain"]]),
+            made("ARTICLE9", "Neige, poussière et fonte : trois étés de mesures sur un glacier alpin", "Gagné, Moreau", 1978, "Cahiers d’exemple", in: [12, 22], ["hasPdf": false, "tags": ["dust", "mass balance"]]),
+            made("ARTICLE10", "Impurities at the surface of a temperate glacier through one season", "Okafor, Bélanger", 2017, "Journal d’exemple", in: [12], ["annots": 1, "tags": ["dust"]]),
+            made("ARTICLE11", "Smoke, soot and summer melt: a decade seen from space", "Roy, Tran, Gagné", 2024, "Revue d’exemple", in: [11, 21], ["fav": true, "read": true, "annots": 4, "tags": ["wildfire", "MODIS", "albedo"]]),
+            made("ARTICLE12", "Transport of a large smoke plume over the ranges", "Nakamura, Haddad", 2020, "Annales d’exemple", in: [11], ["tags": ["wildfire"]]),
+            made("GROUP001", "On the measurement of old snow", "Lindqvist", 2015, "Cahiers d’exemple", in: [5], ["tags": ["snow grain"]]),
+            made("GROUP002", "Winter balance from repeated surveys", "Tran, Moreau", 2021, "Journal d’exemple", in: [5], ["tags": ["mass balance"]])
+        ]
     }
 
     // MARK: Opening one

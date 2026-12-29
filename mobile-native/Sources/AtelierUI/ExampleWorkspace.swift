@@ -142,8 +142,13 @@ import UIKit
         case "attach-to-chat":
             workspace.select(.files); workspace.offered = workspace.gallery.remoteItems.first { $0.isFigure }
         case "figure", "figure-zone", "figure-remarks", "figure-actions", "compare": openFigure(scene, in: workspace)
-        case "articles", "articles-marks", "article": workspace.select(.articles)
-        case "articles-search": workspace.select(.articles); workspace.open(.articles)
+        case "articles": workspace.select(.articles)
+        case "articles-marks": workspace.select(.articles); workspace.open(.marks)
+        case "articles-collection", "article", "articles-file": workspace.select(.articles); workspace.open(.shelf(.collection(12)))
+        case "articles-plan": workspace.select(.articles); workspace.open(.shelf(.collection(4)))
+        case "articles-favorites": workspace.select(.articles); workspace.open(.shelf(.favorites))
+        case "articles-sort": workspace.select(.articles); workspace.open(.shelf(.all))
+        case "articles-search": workspace.select(.articles); workspace.open(.articleSearch(.all))
         case "calculations": workspace.open(.calculations)
         case "calculation": workspace.open(.calculations); workspace.open(.calculation("c1"))
         case "calculation-stopped": workspace.open(.calculations); workspace.open(.calculation("c4"))

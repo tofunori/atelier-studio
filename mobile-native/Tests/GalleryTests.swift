@@ -147,7 +147,7 @@ final class GalleryTests: XCTestCase {
         XCTAssertFalse(gallery.busy)
     }
 
-    @MainActor func testLibraryKeepsItsArticlesWithoutTheMacAndNarrowsThemHere() async throws {
+    @MainActor func testLibraryKeepsItsArticlesWithoutTheMac() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -155,15 +155,12 @@ final class GalleryTests: XCTestCase {
         article.collections = [4]
         let other = LibraryArticle(key: "b", title: "Other", creators: "Author", year: "2025", publication: "Journal", hasPdf: false, pdfKey: nil, pdfFile: nil)
         try JSONEncoder().encode([article, other]).write(to: folder.appendingPathComponent("articles.json"))
+        try JSONEncoder().encode([LibraryCollection(id: 4, name: "Neige", parent: nil)]).write(to: folder.appendingPathComponent("collections.json"))
         let library = LibraryModel(folder: folder)
         let gallery = auditGallery()
-        library.selectedCollection = 4
         await library.refresh(using: gallery)
-        XCTAssertEqual(library.listed.map(\.key), ["a"])
-        library.selectedCollection = 0
-        await library.refresh(using: gallery)
-        XCTAssertEqual(library.listed.map(\.key), ["a", "b"])
-        XCTAssertEqual(library.articles.count, 2)
+        XCTAssertEqual(library.articles.map(\.key), ["a", "b"])
+        XCTAssertEqual(library.tree.folder(.collection(4))?.keys, ["a"])
         XCTAssertNotNil(library.error)
     }
 
@@ -183,7 +180,7 @@ final class GalleryTests: XCTestCase {
         return GalleryModel(address: URL(string: "https://audit.invalid")!, token: "test", session: URLSession(configuration: configuration))
     }
 
-    @MainActor func testDelayedResponsesCannotReplaceNewerProjectsOrChangedLibrarySelection() async throws {
+    @MainActor func testDelayedResponsesCannotReplaceNewerProjectsOrLibrary() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [AuditDelayedProtocol.self]
         let gallery = GalleryModel(address: URL(string: "https://delayed.invalid")!, token: "test", session: URLSession(configuration: configuration))
@@ -212,13 +209,12 @@ final class GalleryTests: XCTestCase {
         let third = Task { await library.refresh(using: gallery) }
         let thirdWait = await XCTWaiter.fulfillment(of: [thirdStarted], timeout: 2)
         XCTAssertEqual(thirdWait, .completed)
-        // A collection chosen while the Mac answers, that it no longer has.
-        library.selectedCollection = 99
         func payload(_ key: String) -> String { #"{"items":[{"key":""# + key + #"","title":"Old","creators":"A","year":"2026","publication":"J","hasPdf":true}],"collections":[]}"# }
         AuditDelayedProtocol.state.respond(2, body: payload("old"))
         await third.value
         XCTAssertEqual(library.articles.map(\.key), ["old"])
-        XCTAssertEqual(library.selectedCollection, 0)
+        // An older Atelier: nothing to mark or file with.
+        XCTAssertFalse(library.keeps)
         XCTAssertNil(library.error)
 
         let fourthStarted = XCTestExpectation(description: "connection request")

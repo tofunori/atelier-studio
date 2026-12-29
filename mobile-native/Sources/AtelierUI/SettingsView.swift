@@ -14,9 +14,11 @@ struct CardGroup<Content: View>: View {
     var note: String? = nil
     /// Where the rules start: under the words of the rows.
     var rule: CGFloat = 14
+    /// The room above, less where another heading comes first.
+    var top: CGFloat = 16
     @ViewBuilder var content: Content
-    init(_ title: String? = nil, note: String? = nil, rule: CGFloat = 14, @ViewBuilder content: () -> Content) {
-        self.title = title; self.note = note; self.rule = rule; self.content = content()
+    init(_ title: String? = nil, note: String? = nil, rule: CGFloat = 14, top: CGFloat = 16, @ViewBuilder content: () -> Content) {
+        self.title = title; self.note = note; self.rule = rule; self.top = top; self.content = content()
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -35,7 +37,7 @@ struct CardGroup<Content: View>: View {
                     .padding(.horizontal, 14).padding(.top, 2)
             }
         }
-        .padding(.horizontal, 12).padding(.top, 16)
+        .padding(.horizontal, 12).padding(.top, top)
     }
 }
 
@@ -57,19 +59,28 @@ struct CardTitle: View {
 /// One line of a card: what it is, its value, and where it leads.
 struct CardRow: View {
     let title: String
+    /// A second line, under the title.
+    var detail: String? = nil
     var symbol: String? = nil
+    /// How far one is, in place of the symbol.
+    var progress: Double? = nil
     var value: String? = nil
     var leads = false
     var destructive = false
     var body: some View {
         HStack(spacing: 12) {
-            if let symbol { Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(AtelierTheme.text2).frame(width: 26) }
-            Text(title).foregroundStyle(destructive ? AtelierTheme.red : AtelierTheme.text)
+            if let progress { ProgressRing(fraction: progress).frame(width: 26) }
+            else if let symbol { Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(AtelierTheme.text2).frame(width: 26) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundStyle(destructive ? AtelierTheme.red : AtelierTheme.text).lineLimit(detail == nil ? nil : 1)
+                if let detail { Text(detail).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1) }
+            }
+            .multilineTextAlignment(.leading)
             Spacer(minLength: 8)
             if let value { Text(value).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1).monospacedDigit() }
             if leads { Image(systemName: "chevron.right").font(.footnote.weight(.medium)).foregroundStyle(AtelierTheme.tertiaryText) }
         }
-        .padding(.horizontal, 14).frame(minHeight: 48)
+        .padding(.horizontal, 14).padding(.vertical, detail == nil ? 0 : 9).frame(minHeight: 48)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

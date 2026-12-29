@@ -170,6 +170,9 @@ struct SegmentBar<Value: Hashable>: View {
     @Binding var selection: Value
     /// Laid over a document instead of a page of the app.
     var floats = false
+    /// Beside the chosen one: what touching it again changes.
+    var symbol: String?
+    var again: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Namespace private var thumb
@@ -181,9 +184,12 @@ struct SegmentBar<Value: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(items, id: \.value) { item in
                 let selected = item.value == selection
-                Button { selection = item.value } label: {
-                    Text(item.title)
-                        .font(.subheadline.weight(selected ? .medium : .regular))
+                Button { if selected, let again { again() } else { selection = item.value } } label: {
+                    HStack(spacing: 4) {
+                        Text(item.title)
+                        if selected, let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
+                    }
+                        .font(.subheadline.weight(selected ? .medium : .regular)).lineLimit(1)
                         .foregroundStyle(selected ? AtelierTheme.text : AtelierTheme.secondaryText)
                         .frame(maxWidth: .infinity, minHeight: floats ? 44 : 32)
                         .background { if selected { Capsule().fill(chosen).matchedGeometryEffect(id: "thumb", in: thumb) } }

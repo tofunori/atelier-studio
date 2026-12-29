@@ -242,17 +242,19 @@ struct FilterChip: View {
     var selected = false
     /// Inside a card, where the line is tighter.
     var small = false
+    /// What it counts, one and several.
+    var unit = ("fichier", "fichiers")
     let action: () -> Void
     private var spoken: String {
         let name = label ?? title ?? ""
-        return count.map { name + ", " + AtelierText.count($0, "fichier", "fichiers") } ?? name
+        return count.map { name + ", " + AtelierText.count($0, unit.0, unit.1) } ?? name
     }
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if let symbol { Image(systemName: symbol).font(.system(size: 15)) }
                 if let title { Text(title).font(.subheadline.weight(selected ? .medium : .regular)) }
-                if let count { Text("\(count)").font(.footnote).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit() }
+                if let count { Text(LibraryTree.number(count)).font(.footnote).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit() }
             }
             .foregroundStyle(selected ? AtelierTheme.text : AtelierTheme.text2)
             .fixedSize()
