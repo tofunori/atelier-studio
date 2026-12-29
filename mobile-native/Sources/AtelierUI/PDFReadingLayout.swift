@@ -29,15 +29,15 @@ extension PDFReadingExtractor {
         imageBounds.contains(bounds)
     }
 
-    private static let figureCaption = #"^(?:Figure|Fig\.)\s*(\d+)\s*[.:|]"#
-    private static let tableCaption = #"^(?:Table|Tableau)\s*([A-Z]?\d+)\s*(?:[.:|]|$)"#
-    private static let section = #"^(?:\d+(?:\.\d+)*\.?\s+\p{Lu}|(?:Abstract|Introduction|Methods?|Results|Discussion|Conclusions?|References|Acknowledg\w+|Résumé|Méthodes?|Résultats)\b)"#
+    static let figureCaption = #"^(?:Figure|Fig\.)\s*(\d+)\s*[.:|]"#
+    static let tableCaption = #"^(?:Table|Tableau)\s*([A-Z]?\d+)\s*(?:[.:|]|$)"#
+    private static let section = #"^(?:\d{1,2}(?:\.\d+)*\.?\s+\p{Lu}|(?:Abstract|Introduction|Methods?|Results|Discussion|Conclusions?|References|Acknowledg\w+|Résumé|Méthodes?|Résultats)\b)"#
 
-    private static func matches(_ text: String, _ pattern: String) -> Bool {
+    static func matches(_ text: String, _ pattern: String) -> Bool {
         text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
     /// Words made of letters, two at least: the marks of an axis are not words.
-    private static func words(_ text: String) -> Int {
+    static func words(_ text: String) -> Int {
         text.split { !($0.isLetter || $0 == "-" || $0 == "'" || $0 == "’") }.count(where: { $0.count > 1 })
     }
 
@@ -54,25 +54,20 @@ extension PDFReadingExtractor {
         let captions: [Int: [Int]]
         /// Where a figure or a table stops: a paragraph, a caption, the name of a section.
         let walls: Set<Int>
+        /// The foot of the running head: nothing over it belongs to the page.
+        let roof: CGFloat
 
         func column(of box: CGRect) -> Int? {
             columns.count < 2 ? nil : columns.firstIndex { box.minX > $0.lowerBound - 6 && box.maxX < $0.upperBound + 6 }
         }
     }
 
-    static func ground(_ lines: [Line], page: CGRect) -> Ground {
+    static func ground(_ lines: [Line], page: CGRect, roof: CGFloat? = nil) -> Ground {
         let heights = lines.map(\.bounds.height).filter { $0 > 0 && $0.isFinite }.sorted()
         let height = heights.isEmpty ? 10 : heights[heights.count / 2]
-        let wordy = lines.indices.filter { words(lines[$0].text) >= 5 }
-        // Two columns: the long lines keep to one side of the page or the other.
-        var columns = [page.minX...page.maxX]
-        let left = wordy.filter { lines[$0].bounds.maxX < page.midX + 8 }, right = wordy.filter { lines[$0].bounds.minX > page.midX - 8 }
-        if left.count >= 3, right.count >= 3, (left.count + right.count) * 10 >= wordy.count * 7 {
-            func range(_ side: [Int]) -> ClosedRange<CGFloat> {
-                side.map { lines[$0].bounds.minX }.min()!...side.map { lines[$0].bounds.maxX }.max()!
-            }
-            columns = [range(left), range(right)]
-        }
+        let columns = Self.columns(lines, page: page)
+        // Lines of code are read as they are printed: they are no paragraph.
+        let wordy = lines.indices.filter { lines[$0].role != .code && words(lines[$0].text) >= 5 }
         let measure = columns.map { $0.upperBound - $0.lowerBound }.min()! * (columns.count > 1 ? 1 : 0.7)
         // Two lines of one paragraph are set in the same size: the head of a table right under it is not.
         func under(_ upper: Int, _ lower: Int) -> Bool {
@@ -97,9 +92,9 @@ extension PDFReadingExtractor {
                 let side = columns.first { $0.contains(line.bounds.midX) && line.bounds.maxX < $0.upperBound + 6 }
                 let found = caption(from: index, in: lines, height: height, limit: side?.upperBound ?? page.maxX)
                 captions[index] = found; walls.formUnion(found)
-            } else if line.text.count < 120, matches(line.text, section), line.bold || line.bounds.height > height * 1.2 { walls.insert(index) }
+            } else if line.named || (line.text.count < 120 && matches(line.text, section) && (line.role == .heading || line.bold || line.core.height > height * 1.2)) { walls.insert(index) }
         }
-        return Ground(page: page, height: height, columns: columns, prose: prose, captions: captions, walls: walls)
+        return Ground(page: page, height: height, columns: columns, prose: prose, captions: captions, walls: walls, roof: min(page.maxY, roof ?? page.maxY))
     }
 
     /// A caption goes on below its first line, from the same edge and in the same size, until a gap or a row of cells.
@@ -119,9 +114,9 @@ extension PDFReadingExtractor {
         }
         return found
     }
-    private static func beside(_ one: CGRect, _ other: CGRect) -> Bool { abs(one.midY - other.midY) < min(one.height, other.height) * 0.5 }
+    static func beside(_ one: CGRect, _ other: CGRect) -> Bool { abs(one.midY - other.midY) < min(one.height, other.height) * 0.5 }
     /// A line whose words stand far apart is a row of a table. PDFKit may give the space between two cells a box as wide as the gap: only what is printed counts.
-    private static func gapped(_ line: Line) -> Bool {
+    static func gapped(_ line: Line) -> Bool {
         let units = Array(line.text.utf16), placed = line.anchors.count == units.count
         let boxes: [CGRect] = line.anchors.indices.compactMap { index in
             if placed, units[index] == 0x20 || units[index] == 0xA0 { return nil }
@@ -147,8 +142,8 @@ extension PDFReadingExtractor {
 
     /// Conservative layout preservation: no numeric token or equation is deleted.
     /// Captions stay selectable; labels enclosed by a figure become part of its image.
-    static func visualRegions(_ lines: [Line], pageBounds: CGRect) -> [VisualRegion] {
-        let ground = Self.ground(lines, page: pageBounds)
+    static func visualRegions(_ lines: [Line], pageBounds: CGRect, roof: CGFloat? = nil) -> [VisualRegion] {
+        let ground = Self.ground(lines, page: pageBounds, roof: roof)
         var regions: [VisualRegion] = []
         for (index, caption) in ground.captions.sorted(by: { $0.key < $1.key }) {
             let table = matches(lines[index].text, tableCaption)
@@ -182,7 +177,7 @@ extension PDFReadingExtractor {
             let above = lines.indices.filter { lines[$0].bounds.minY > line.bounds.maxY + 2 && across.contains(lines[$0].bounds.midX) }
             let highest = (above.map { lines[$0].bounds.maxY }.max() ?? 0) + 6
             return above.filter(ground.walls.contains).map { lines[$0].bounds.minY - 4 }.min()
-                ?? min(page.maxY, max(highest, page.maxY - page.height * 0.085))
+                ?? min(ground.roof, max(highest, page.maxY - page.height * 0.085))
         }
         // The band is first measured in the caption's own column: a figure of that column stops at its text.
         let own = ground.column(of: block).map { ground.columns[$0] } ?? page.minX...page.maxX
@@ -247,7 +242,10 @@ extension PDFReadingExtractor {
 
     private static func equationRegion(_ index: Int, lines: [Line], ground: Ground, taken: [VisualRegion]) -> VisualRegion? {
         let line = lines[index]
-        guard matches(line.text, #"[=∫∑√≤≥≈∂]"#), line.text.count < 100,
+        // « y ~ N(0, 1) » in the letters of a program is a line of code; with the sign of mathematics, set in from the edge, it is an equation.
+        let edge = (ground.columns.first { $0.contains(line.bounds.midX) } ?? ground.columns[0]).lowerBound
+        let inward = line.bounds.minX > max(edge, ground.prose.map { lines[$0].bounds.minX }.min() ?? edge) + ground.height
+        guard !line.mono, line.role != .code, matches(line.text, #"[=∫∑√≤≥≈∂]"#) || (inward && matches(line.text, #"[∼∝≡∈→⇒]"#)), line.text.count < 100,
               line.text.split(whereSeparator: \.isWhitespace).filter({ $0.count > 3 }).count < 3,
               // The short last line of a paragraph, « with p = 0.05. », is not an equation.
               !ground.prose.contains(index), !ground.captions.values.contains(where: { $0.contains(index) }),
@@ -291,14 +289,15 @@ extension PDFReadingExtractor {
         return (line.text[range].trimmingCharacters(in: .whitespaces), end, start.minX)
     }
 
-    func visualBlocks(_ lines: [Line], page: PDFPage, firstPage: Bool) throws -> [PDFReadingBlock] {
+    func visualBlocks(_ sheet: Sheet, page: PDFPage, roof: CGFloat?, firstPage: Bool) throws -> [PDFReadingBlock] {
+        let lines = sheet.lines
         let bounds = page.bounds(for: .cropBox)
         // Rotated pages need a different reading-order analysis. Keep the source intact.
         if page.rotation % 360 != 0, let picture = Self.picture(page, region: bounds, kind: .page) {
             return [PDFReadingBlock(id: 0, text: "", heading: false,
                 visual: PDFReadingVisual(bounds: bounds, image: picture.data, label: "Page tournée · originale", kind: .page, size: picture.size))]
         }
-        let candidates = Self.visualRegions(lines, pageBounds: bounds)
+        let candidates = Self.visualRegions(lines, pageBounds: bounds, roof: roof)
         var visuals: [(index: Int, region: VisualRegion, visual: PDFReadingVisual)] = []
         for region in candidates {
             try Task.checkCancellation()
@@ -314,7 +313,7 @@ extension PDFReadingExtractor {
         let told = Set(captions.values.joined())
         var result: [PDFReadingBlock] = [], pending: [Line] = []
         func flush() {
-            result += Self.blocks(pending, pageBounds: bounds, firstPage: firstPage)
+            result += Self.blocks(pending, pageBounds: bounds, firstPage: firstPage, sheet: sheet)
             pending = []
         }
         for index in 0...lines.count {
@@ -328,7 +327,7 @@ extension PDFReadingExtractor {
             guard index < lines.count else { continue }
             if let caption = captions[index] {
                 flush()
-                if let block = Self.caption(caption.map { lines[$0] }, pageBounds: bounds) { result.append(block) }
+                if let block = Self.caption(caption.map { lines[$0] }, pageBounds: bounds, sheet: sheet) { result.append(block) }
             }
             show(below: true)
             if told.contains(index) || taken.contains(index) { continue }
@@ -345,8 +344,9 @@ extension PDFReadingExtractor {
     }
 
     /// The lines of a caption make one block, whatever the size they are set in.
-    private static func caption(_ lines: [Line], pageBounds: CGRect) -> PDFReadingBlock? {
-        var parts = blocks(lines, pageBounds: pageBounds, firstPage: false)
+    private static func caption(_ lines: [Line], pageBounds: CGRect, sheet: Sheet) -> PDFReadingBlock? {
+        let plain = lines.map { line in var line = line; line.role = .text; return line }
+        var parts = blocks(plain, pageBounds: pageBounds, firstPage: false, sheet: sheet)
         guard !parts.isEmpty else { return nil }
         var whole = parts.removeFirst()
         for part in parts { whole = whole.appending(part) }

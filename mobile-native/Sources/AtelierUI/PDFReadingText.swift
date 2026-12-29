@@ -8,7 +8,8 @@ struct PDFReadingAnchor: Sendable {
     let bounds: CGRect
     let line: Int
     /// The PDF page of this character: a paragraph continued on the next page keeps both pages.
-    var page: Int = 0
+    /// Never left out: a mark made on it would land on another page.
+    let page: Int
 }
 
 struct PDFReadingVisual: Sendable {
@@ -44,11 +45,15 @@ struct PDFReadingBlock: Identifiable, Sendable {
     var label = 0
     /// The name of the article itself, set larger than its sections.
     var title = false
+    /// A note at the foot of the page.
+    var aside = false
+    /// Lines of code, or what a program prints: they keep their ends of lines.
+    var code = false
 
     /// Text one reads on from one block to the next.
-    var flows: Bool { visual == nil && !heading && label == 0 }
-    /// What a journal sets where there is room: a figure, a table, their captions.
-    var floats: Bool { label > 0 || visual?.kind == .figure || visual?.kind == .table }
+    var flows: Bool { visual == nil && !heading && label == 0 && !aside && !code }
+    /// What a journal sets where there is room: a figure, a table, their captions, a note.
+    var floats: Bool { label > 0 || aside || visual?.kind == .figure || visual?.kind == .table }
     /// Where one begins to read it on a page: a paragraph may go on at the top of the next column.
     func start(on page: Int) -> CGPoint? {
         if let visual { return CGPoint(x: visual.bounds.minX, y: visual.bounds.maxY - 1) }
@@ -86,8 +91,8 @@ struct PDFReadingBlock: Identifiable, Sendable {
             // "non-lethal" and "self-shading" read as compounds even when the dictionary knows the joined form.
             let prefix = Self.prefixes.contains(left.lowercased())
             if hyphen == 0xAD || (lowercase && !prefix && isWord((left + right).lowercased())) {
-                if let mark = located[join - 1], let previous = located[join - 2], previous.line == mark.line {
-                    located[join - 2] = PDFReadingAnchor(offset: previous.offset, bounds: previous.bounds.union(mark.bounds), line: previous.line)
+                if let mark = located[join - 1], let previous = located[join - 2], previous.line == mark.line, previous.page == mark.page {
+                    located[join - 2] = PDFReadingAnchor(offset: previous.offset, bounds: previous.bounds.union(mark.bounds), line: previous.line, page: previous.page)
                 }
                 units.removeSubrange((join - 1)...join); located.removeSubrange((join - 1)...join)
                 if !scripts.isEmpty { scripts.removeSubrange((join - 1)...join) }
@@ -347,6 +352,10 @@ actor PDFReadingExtractor {
     private let bytes: Data
     private var document: PDFDocument?
     private var pages: [Int: PDFReadingPage] = [:]
+    /// The sections the PDF lists, by page.
+    private var plan: [Int: Set<String>] = [:]
+    /// What stands at the head and at the foot of a page.
+    private var edges: [Int: Edges] = [:]
     init(bytes: Data) { self.bytes = bytes }
 
     struct Line {
@@ -357,18 +366,39 @@ actor PDFReadingExtractor {
         var levels: [Int8] = []
         /// The most common font size of the line, 0 when PDFKit gives none.
         var size: CGFloat = 0
-        /// Every letter of the line is set in bold.
+        /// The letters of the line are set in bold, in italics, in those of a typewriter.
         var bold = false
+        var slanted = false
+        var mono = false
+        /// What the line is on its page, and whether the plan of the PDF names it.
+        var role = Role.text
+        var named = false
+        /// Where most of its letters stand: one symbol of another font makes the line taller, not its letters.
+        var core: CGRect { frame ?? measured }
+        var frame: CGRect?
+        var measured: CGRect {
+            let boxes = anchors.compactMap { $0?.bounds }.filter { $0.height > 0 && $0.minY.isFinite && $0.maxY.isFinite }
+            guard boxes.count >= 3 else { return bounds }
+            let foot = boxes.map(\.minY).sorted()[boxes.count / 2], head = boxes.map(\.maxY).sorted()[boxes.count / 2]
+            return CGRect(x: bounds.minX, y: foot, width: bounds.width, height: max(1, head - foot))
+        }
     }
 
     func page(_ index: Int) throws -> PDFReadingPage {
         try Task.checkCancellation()
         if let cached = pages[index] { return cached }
         let result = try autoreleasepool {
-            if document == nil { document = PDFDocument(data: bytes) }
+            if document == nil {
+                document = PDFDocument(data: bytes)
+                for heading in document.map(PDFHeading.all(in:)) ?? [] {
+                    let name = Self.bare(heading.title)
+                    if name.count >= 3 { plan[heading.page, default: []].insert(name) }
+                }
+            }
             guard let page = document?.page(at: index), !document!.isLocked else { throw CocoaError(.fileReadCorruptFile) }
             let selections = page.selection(for: NSRange(location: 0, length: page.numberOfCharacters))?.selectionsByLine() ?? []
             let source = (page.string ?? "") as NSString
+            let fonts = page.pageRef.map(PDFReadingFonts.init(page:)) ?? PDFReadingFonts()
             var lines = selections.enumerated().compactMap { lineIndex, selection -> Line? in
                 var text = "", anchors: [PDFReadingAnchor?] = [], styles: [Style?] = []
                 for part in 0..<selection.numberOfTextRanges(on: page) {
@@ -400,22 +430,33 @@ actor PDFReadingExtractor {
                                              anchors: Array(anchors[range.location..<NSMaxRange(range)])), line: lineIndex)
                 (line.levels, line.size) = Self.levels(kept, text: trimmed)
                 line.bold = Self.isBold(kept, text: trimmed)
+                if let look = fonts.look(of: line.bounds) {
+                    line.bold = line.bold || look.face.bold; line.slanted = look.face.slanted; line.mono = look.face.mono; line.size = look.size
+                }
                 return line
             }
             // Some publishers omit spaces from their text layer. Vision supplies only word boundaries,
             // on glued lines, where its words match the original PDF characters.
-            if page.rotation == 0, lines.contains(where: { Self.looksGlued($0.text) }) {
+            if page.rotation == 0, lines.contains(where: { !$0.mono && Self.looksGlued($0.text) }) {
                 try Task.checkCancellation()
                 repairSpacing(in: &lines, page: page)
             }
             lines = Self.rows(lines)
             try Task.checkCancellation()
             let bounds = page.bounds(for: .cropBox)
-            let repeatedHeaders = neighboringHeaders(index)
-            let marginLines = lines.filter { Self.isMargin($0, pageBounds: bounds, firstPage: index == 0, repeatedHeaders: repeatedHeaders) }
-            let bodyLines = lines.filter { !Self.isMargin($0, pageBounds: bounds, firstPage: index == 0, repeatedHeaders: repeatedHeaders) }
-            return PDFReadingPage(index: index, blocks: try visualBlocks(bodyLines, page: page, firstPage: index == 0),
-                                  margins: Self.blocks(marginLines, pageBounds: bounds, firstPage: false))
+            // The pages of one side repeat each other, those of both sides sometimes do not.
+            let around = [index - 2, index - 1, index + 1, index + 2].map { edges(of: $0) }
+            var margins: [Line] = [], body: [Line] = []
+            for line in lines {
+                if Self.isMargin(line, among: lines, pageBounds: bounds, firstPage: index == 0, around: around) { margins.append(line) } else { body.append(line) }
+            }
+            let roof = margins.map(\.bounds.minY).filter { $0 > bounds.midY }.min()
+            let sheet = Self.sheet(body, page: bounds, firstPage: index == 0, plan: plan[index] ?? [])
+            var blocks = try visualBlocks(sheet, page: page, roof: roof, firstPage: index == 0)
+            if index == 0 {
+                blocks = Self.naming(blocks, title: document?.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String, height: sheet.height)
+            }
+            return PDFReadingPage(index: index, blocks: blocks, margins: Self.blocks(margins, pageBounds: bounds, firstPage: false))
         }
         pages[index] = result
         return result
@@ -570,7 +611,8 @@ actor PDFReadingExtractor {
         let span = pieces.map(\.bounds).reduce(CGRect.null) { $0.union($1) }
         return Line(text: String(decoding: result.map(\.code), as: UTF16.self),
                     bounds: CGRect(x: span.minX, y: band.bounds.minY, width: span.width, height: band.bounds.height),
-                    anchors: anchors, levels: levels.contains { $0 != 0 } ? levels : [], size: band.size, bold: pieces.allSatisfy(\.bold))
+                    anchors: anchors, levels: levels.contains { $0 != 0 } ? levels : [], size: band.size, bold: pieces.allSatisfy(\.bold),
+                    slanted: band.slanted, mono: band.mono)
     }
 
     /// A ligature (ﬁ, ﬂ, ﬀ) is one glyph for several characters: PDFKit returns the whole glyph for each
@@ -640,7 +682,7 @@ actor PDFReadingExtractor {
             guard let text = observation.topCandidates(1).first?.string else { return nil }
             return (observation.boundingBox, text)
         }
-        for index in lines.indices where Self.looksGlued(lines[index].text) {
+        for index in lines.indices where !lines[index].mono && Self.looksGlued(lines[index].text) {
             let box = lines[index].bounds
             let normalized = CGRect(x: (box.minX - crop.minX) / crop.width, y: (box.minY - crop.minY) / crop.height,
                                     width: box.width / crop.width, height: box.height / crop.height)
@@ -685,50 +727,69 @@ actor PDFReadingExtractor {
         return context.makeImage()
     }
 
-    static func blocks(_ source: [Line], pageBounds: CGRect, firstPage: Bool) -> [PDFReadingBlock] {
+    /// The lines of a page, or some of them, as paragraphs. The sheet they come from says what each one is.
+    static func blocks(_ source: [Line], pageBounds: CGRect, firstPage: Bool, sheet: Sheet? = nil) -> [PDFReadingBlock] {
         guard !source.isEmpty else { return [] }
-        var lines = source
+        let known = sheet ?? Self.sheet(source, page: pageBounds, firstPage: firstPage)
+        var lines = sheet == nil ? known.lines : source
         // Put the article before a narrow publication sidebar on first pages such as Wiley's.
         let wide = lines.filter { $0.bounds.width > pageBounds.width * 0.55 }
         if firstPage, wide.count >= 8, let start = wide.map(\.bounds.minX).min(), start > pageBounds.minX + pageBounds.width * 0.2 {
             lines = lines.filter { $0.bounds.minX >= start - 4 } + lines.filter { $0.bounds.minX < start - 4 }
         }
-        let heights = lines.map(\.bounds.height).filter { $0 > 0 && $0.isFinite }.sorted()
-        let bodyHeight = heights.isEmpty ? 10 : heights[heights.count / 2]
-        var result: [PDFReadingBlock] = [], text = "", heading = false
-        var anchors: [PDFReadingAnchor?] = [], joins: [Int] = [], levels: [Int8] = [], tallest: CGFloat = 0
+        var result: [PDFReadingBlock] = [], text = ""
+        var anchors: [PDFReadingAnchor?] = [], joins: [Int] = [], levels: [Int8] = []
         var previous: Line?
         func flush() {
-            guard !text.isEmpty else { return }
+            guard !text.isEmpty, let role = previous?.role else { return }
             let scripts = levels.contains { $0 != 0 } ? levels : []
-            var block = PDFReadingBlock(id: result.count, text: text, heading: heading, anchors: anchors, joins: joins, levels: scripts)
-            block.title = firstPage && heading && tallest > bodyHeight * 1.5
-            result.append(block)
-            text = ""; anchors = []; joins = []; levels = []; tallest = 0
+            result.append(PDFReadingBlock(id: result.count, text: text, heading: role == .heading, anchors: anchors, joins: joins, levels: scripts,
+                                          aside: role == .aside, code: role == .code))
+            text = ""; anchors = []; joins = []; levels = []
         }
-        let named = Self.boldHeadings(lines)
-        for (index, line) in lines.enumerated() {
-            let isHeading = line.bounds.height > bodyHeight * 1.35 && line.text.count < 180 || named.contains(index)
-            if let previous {
-                let gap = previous.bounds.minY - line.bounds.maxY
-                let column = abs(previous.bounds.minX - line.bounds.minX) > max(24, bodyHeight * 3) || gap < -bodyHeight
-                let sentence = Self.endsSentence(previous.text)
-                // A sentence cut at the foot of a column goes on at the top of the next one.
-                let continued = !sentence && (line.text.first?.isLowercase ?? false)
-                // Paragraphs set without space between them still open with an indent.
-                let indented = sentence && line.bounds.minX - previous.bounds.minX > max(3, bodyHeight * 0.4)
-                if (column && !continued) || gap > bodyHeight * 0.85 || isHeading != heading || indented {
-                    flush()
-                }
+        for line in lines {
+            if let previous, parts(previous, line, in: known) { flush() }
+            if let previous, !text.isEmpty {
+                // A line of code keeps its end; the pieces of one row stay on it.
+                let ends = line.role == .code && !beside(previous.core, line.core)
+                if line.role != .code { joins.append(text.utf16.count) }
+                text += ends ? "\n" : " "; anchors.append(nil); levels.append(0)
             }
-            if !text.isEmpty { joins.append(text.utf16.count); text += " "; anchors.append(nil); levels.append(0) }
             text += line.text
             anchors += line.anchors.count == line.text.utf16.count ? line.anchors : Array(repeating: nil, count: line.text.utf16.count)
             levels += line.levels.count == line.text.utf16.count ? line.levels : Array(repeating: 0, count: line.text.utf16.count)
-            heading = isHeading; previous = line; tallest = max(tallest, line.bounds.height)
+            previous = line
         }
         flush()
         return result
+    }
+
+    /// Whether a new block opens between two lines that follow each other.
+    private static func parts(_ previous: Line, _ line: Line, in sheet: Sheet) -> Bool {
+        let one = previous.core, next = line.core, gap = one.minY - next.maxY, body = sheet.height
+        // The lines of a reference and those set in from it.
+        if line.role == .hang, previous.role == .entry || previous.role == .hang { return false }
+        if line.role == .entry || line.role != previous.role { return true }
+        let shifted = abs(one.minX - next.minX) > max(24, body * 3)
+        switch line.role {
+        case .heading:
+            // « 1 » and « Introduction », set apart on one row.
+            if beside(one, next), next.minX > one.maxX - 1 { return false }
+            let centered = abs(one.midX - next.midX) < 8 && gap > -body
+            if previous.size > 0, line.size > 0, abs(previous.size - line.size) > 0.6 { return true }
+            return (shifted && !centered) || gap < -body || gap > max(body, next.height) * 0.85 || numbered(line.text)
+        case .code:
+            return !beside(one, next) && (gap > body * 0.85 || gap < -body)
+        case .aside:
+            return marked(line.text)
+        case .text, .entry, .hang:
+            let sentence = endsSentence(previous.text)
+            // A sentence cut at the foot of a column goes on at the top of the next one.
+            let continued = !sentence && (line.text.first?.isLowercase ?? false)
+            // Paragraphs set without space between them still open with an indent.
+            let indented = sentence && next.minX - one.minX > max(3, body * 0.4)
+            return ((shifted || gap < -body) && !continued) || gap > body * 0.85 || indented
+        }
     }
 
     static func endsSentence(_ text: String) -> Bool {
@@ -742,21 +803,42 @@ actor PDFReadingExtractor {
         PDFReadingSpacing.canonical(text.filter { !$0.isWhitespace }).replacingOccurrences(of: #"\d+"#, with: "#", options: .regularExpression)
     }
 
-    private func neighboringHeaders(_ index: Int) -> Set<String> {
-        var keys = Set<String>()
-        for neighbor in [index - 1, index + 1] where neighbor >= 0 {
-            guard let page = document?.page(at: neighbor) else { continue }
-            let bounds = page.bounds(for: .cropBox)
-            let band = CGRect(x: bounds.minX, y: bounds.maxY - bounds.height * 0.085, width: bounds.width, height: bounds.height * 0.085)
-            for line in page.selection(for: band)?.selectionsByLine() ?? [] {
-                if let text = line.string { keys.insert(Self.headerKey(text)) }
-            }
+    /// The lines at the head and at the foot of a page, and how far from its edge each one stands.
+    struct Edges { var head: [(key: String, place: CGFloat)] = [], foot: [(key: String, place: CGFloat)] = [] }
+    private static let band: CGFloat = 0.11
+
+    private func edges(of index: Int) -> Edges {
+        if let known = edges[index] { return known }
+        guard index >= 0, let page = document?.page(at: index) else { return Edges() }
+        let bounds = page.bounds(for: .cropBox), height = bounds.height * Self.band
+        func lines(_ from: CGFloat) -> [(text: String, box: CGRect)] {
+            (page.selection(for: CGRect(x: bounds.minX, y: from, width: bounds.width, height: height))?.selectionsByLine() ?? [])
+                .compactMap { line in line.string.map { ($0, line.bounds(for: page)) } }
         }
-        return keys
+        let found = Edges(head: lines(bounds.maxY - height).map { (Self.headerKey($0.text), bounds.maxY - $0.box.midY) },
+                          foot: lines(bounds.minY).map { (Self.headerKey($0.text), $0.box.midY - bounds.minY) })
+        edges[index] = found
+        return found
+    }
+    /// The same words at the same place, or most of them: the number of the page may be apart on one of them.
+    static func repeats(_ text: String, at place: CGFloat, in known: [(key: String, place: CGFloat)]) -> Bool {
+        let key = headerKey(text)
+        return known.contains { other in
+            guard abs(other.place - place) < 5 else { return false }
+            if other.key == key { return true }
+            let short = min(key.count, other.key.count), long = max(key.count, other.key.count)
+            return short >= 8 && short * 10 >= long * 6 && (key.contains(other.key) || other.key.contains(key))
+        }
     }
 
-    private static func isMargin(_ line: Line, pageBounds: CGRect, firstPage: Bool, repeatedHeaders: Set<String>) -> Bool {
-        line.bounds.maxY < pageBounds.minY + pageBounds.height * 0.045 ||
-        (!firstPage && line.bounds.minY > pageBounds.maxY - pageBounds.height * 0.085 && repeatedHeaders.contains(headerKey(line.text)))
+    /// The running head of the article and the number of the page: what stands at the same place on the pages around.
+    private static func isMargin(_ line: Line, among lines: [Line], pageBounds: CGRect, firstPage: Bool, around: [Edges]) -> Bool {
+        let middle = line.bounds.midY, head = pageBounds.maxY - middle, foot = middle - pageBounds.minY, limit = pageBounds.height * band
+        if line.bounds.maxY < pageBounds.minY + pageBounds.height * 0.045 { return true }
+        // A table that goes on from page to page repeats its first rows too, under the running head.
+        guard !matches(line.text, figureCaption), !matches(line.text, tableCaption) else { return false }
+        func rows(_ beyond: (CGFloat) -> Bool) -> Int { Set(lines.map(\.bounds.midY).filter(beyond).map { ($0 / 6).rounded() }).count }
+        if !firstPage, head < limit, rows({ $0 > middle + 5 }) < 2 { return around.contains { repeats(line.text, at: head, in: $0.head) } }
+        return foot < limit && rows({ $0 < middle - 5 }) < 2 && around.contains { repeats(line.text, at: foot, in: $0.foot) }
     }
 }

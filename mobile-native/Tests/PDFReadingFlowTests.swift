@@ -160,7 +160,7 @@ final class PDFReadingFlowTests: XCTestCase {
     func testHighlightCoversTheSpacesBetweenMarkedWords() {
         let text = "This is very important"
         let anchors: [PDFReadingAnchor?] = text.utf16.enumerated().map { index, unit in
-            unit == 0x20 ? nil : PDFReadingAnchor(offset: index, bounds: CGRect(x: Double(index) * 5, y: 100, width: 5, height: 9), line: 0)
+            unit == 0x20 ? nil : PDFReadingAnchor(offset: index, bounds: CGRect(x: Double(index) * 5, y: 100, width: 5, height: 9), line: 0, page: 0)
         }
         let block = PDFReadingBlock(id: 0, text: text, heading: false, anchors: anchors)
         XCTAssertEqual(block.ranges(inside: [CGRect(x: 0, y: 90, width: 200, height: 30)]), [NSRange(location: 0, length: 22)])

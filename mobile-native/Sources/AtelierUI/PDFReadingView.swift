@@ -75,8 +75,13 @@ import PDFKit
     /// The row of a place of the PDF: the section one names, the words that stand there, or what one reads next.
     func place(of spot: PDFSpot) -> Place {
         let page = pages[spot.page]
-        if let words = spot.words.map(Self.key), !words.isEmpty,
-           let named = page?.blocks.first(where: { $0.heading && Self.key($0.text).hasPrefix(words) }) { return Place(page: spot.page, block: named.id) }
+        if let words = spot.words, !PDFReadingExtractor.key(words).isEmpty {
+            let titles = page?.blocks.filter(\.heading) ?? [], whole = PDFReadingExtractor.key(words), bare = PDFReadingExtractor.bare(words)
+            // The plan of a PDF often leaves out the number of a section.
+            if let named = titles.first(where: { PDFReadingExtractor.key($0.text).hasPrefix(whole) }) ?? titles.first(where: { PDFReadingExtractor.bare($0.text) == bare }) {
+                return Place(page: spot.page, block: named.id)
+            }
+        }
         if let point = spot.point {
             // A paragraph begun on the page before is read there, whole.
             for index in [spot.page, spot.page - 1] {
@@ -91,7 +96,6 @@ import PDFKit
     func spot(of place: Place) -> PDFSpot {
         PDFSpot(page: place.page, point: pages[place.page]?.blocks.first { $0.id == place.block }?.start(on: place.page))
     }
-    private nonisolated static func key(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains)) }
 
     /// The sections the pages name themselves, for a PDF that carries no plan.
     func headings(in document: PDFDocument?) -> [PDFHeading] {
@@ -276,7 +280,7 @@ struct PDFReadingView: View {
     }
 
     private func words(_ block: PDFReadingBlock, row: Place) -> some View {
-        let caption = block.label > 0
+        let small = block.label > 0 || block.aside
         let notes = notes(under: block, page: row.page)
         return VStack(alignment: .leading, spacing: 4) {
             PDFReadingSelectableText(text: block.text, font: font(for: block), highlights: highlights(in: block), levels: block.levels,
@@ -284,8 +288,8 @@ struct PDFReadingView: View {
                 onAnnotate: { _ in }, onQuote: { _ in },
                 onOpenMark: open, onFigure: showFigure, onTap: tapped,
                 onSelect: { view, range, box in choose(view, range: range, box: box, block: block, page: row.page) },
-                leading: caption ? 0.2 : block.heading ? 0.12 : ReadingPanel.leading(spacing),
-                tone: UIColor(caption ? AtelierTheme.secondaryText : AtelierTheme.text), label: block.label)
+                leading: small || block.code ? 0.2 : block.heading ? 0.12 : ReadingPanel.leading(spacing),
+                tone: UIColor(small ? AtelierTheme.secondaryText : AtelierTheme.text), label: block.label)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(block.heading ? .isHeader : [])
                 .accessibilityIdentifier("pdfReadingText.\(row.page).\(row.block)")
@@ -311,8 +315,9 @@ struct PDFReadingView: View {
     }
 
     private func font(for block: PDFReadingBlock) -> UIFont {
-        // The words of a figure are those of the app; the article keeps its own letters.
-        if block.label > 0 { return .systemFont(ofSize: max(13, letters * 0.763), weight: .regular) }
+        // The words of a figure and the notes of a page are those of the app; the article keeps its own letters.
+        if block.label > 0 || block.aside { return .systemFont(ofSize: max(13, letters * 0.763), weight: .regular) }
+        if block.code { return .monospacedSystemFont(ofSize: max(12, letters * 0.7), weight: .regular) }
         let side = letters * (block.title ? 1.35 : block.heading ? 1.1 : 1)
         let base = UIFont.systemFont(ofSize: side, weight: block.heading ? .semibold : .regular)
         return readingFont == "system" ? base : UIFont(descriptor: base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: side)
