@@ -68,11 +68,11 @@ pub fn png(data: Vec<u8>, long: u32) -> Option<Vec<u8>> {
         let (source, row) = (from.data(), w as usize * 4);
         for (y, line) in to.data_mut().chunks_exact_mut(width as usize * 4).enumerate() {
             let (top, bottom) = bounds(y as u32, height, h);
-            for (x, point) in line.chunks_exact_mut(4).enumerate() {
+            for (x, point) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (left, right) = bounds(x as u32, width, w);
                 let mut sum = [0u32; 4];
                 for source in source.chunks_exact(row).take(bottom).skip(top) {
-                    for pixel in source[left * 4..right * 4].chunks_exact(4) {
+                    for pixel in source[left * 4..right * 4].as_chunks::<4>().0 {
                         for (sum, value) in sum.iter_mut().zip(pixel) { *sum += u32::from(*value); }
                     }
                 }

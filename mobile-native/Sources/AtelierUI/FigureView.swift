@@ -369,9 +369,9 @@ struct FigureCompareView: View {
         .accessibilityValue("\(Int(split * 100)) %")
         .accessibilityAdjustableAction { split = min(1, max(0, split + ($0 == .increment ? 0.1 : -0.1))) }
     }
-    private func choice(_ version: FigureModel.Version?, _ choose: @escaping (Int) -> Void) -> some View {
+    private func choice(_ version: FigureModel.Version?, _ choose: @escaping @MainActor (Int) -> Void) -> some View {
         Menu {
-            Picker("Version", selection: Binding(get: { version?.version ?? 0 }, set: choose)) {
+            Picker("Version", selection: Binding(get: { version?.version ?? 0 }, set: { choose($0) })) {
                 ForEach(figure.versions) { Text("Version \($0.version), \(AtelierText.moment($0.date))").tag($0.version) }
             }
         } label: {

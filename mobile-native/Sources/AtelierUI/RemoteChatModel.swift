@@ -34,7 +34,7 @@ import SwiftUI
         var endedAt: Int? = nil
     }
     struct Quote: Identifiable, Equatable, Codable, Sendable {
-        let id = UUID()
+        var id = UUID()
         let text: String
         let sourceRowID: String
         var sourceLabel: String? = nil

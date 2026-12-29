@@ -587,6 +587,6 @@ extension WorkspaceModel {
     func pagePicture(_ path: String, of item: GalleryArtifact?) async -> Data? {
         guard let file = neighbour(path, of: item), let data = try? await gallery.contents(file) else { return nil }
         guard file.ext == "pdf" else { return data }
-        return (try? await ArtifactPreviewRenderer.shared.render(data, pdf: true, maxPixelSize: 1_400))?.pngData()
+        return await ArtifactPreviewRenderer.shared.render(data, pdf: true, maxPixelSize: 1_400)?.pngData()
     }
 }

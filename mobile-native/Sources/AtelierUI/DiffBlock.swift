@@ -19,7 +19,7 @@ struct DiffBlock: View {
     }
     init(unified: String, limit: Int = 24) { lines = Self.lines(unified: unified); self.limit = limit }
 
-    static func lines(before: String, after: String) -> [Line] {
+    nonisolated static func lines(before: String, after: String) -> [Line] {
         let hunks = DocumentChangeHunk.group(DocumentChangeLine.compare(previous: before, current: after), context: 2)
         var result: [Line] = []
         for hunk in hunks {
@@ -30,7 +30,7 @@ struct DiffBlock: View {
         }
         return result
     }
-    static func lines(unified: String) -> [Line] {
+    nonisolated static func lines(unified: String) -> [Line] {
         var result: [Line] = []
         for raw in unified.components(separatedBy: "\n") {
             if raw.hasPrefix("+++") || raw.hasPrefix("---") || raw.hasPrefix("diff ") || raw.hasPrefix("index ") || raw.hasPrefix("\\") { continue }
@@ -44,7 +44,7 @@ struct DiffBlock: View {
         while result.last?.text.isEmpty == true { result.removeLast() }
         return result
     }
-    static func counts(_ lines: [Line]) -> (added: Int, removed: Int) {
+    nonisolated static func counts(_ lines: [Line]) -> (added: Int, removed: Int) {
         (lines.count { $0.kind == .added }, lines.count { $0.kind == .removed })
     }
 

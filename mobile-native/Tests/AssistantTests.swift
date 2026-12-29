@@ -213,7 +213,7 @@ import XCTest
         let workspace = WorkspaceModel()
         workspace.gallery.projects = [folder, project]
         XCTAssertNil(workspace.project(named: "f"))
-        XCTAssertEqual(workspace.gallery.namedProjects, [project])
+        XCTAssertEqual(workspace.gallery.namedProjects.map(\.id), ["p"])
     }
     func testAnHourIsWrittenAsInASentence() throws {
         var calendar = Calendar(identifier: .gregorian)
