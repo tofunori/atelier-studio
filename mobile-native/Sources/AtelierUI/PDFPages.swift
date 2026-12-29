@@ -316,7 +316,7 @@ class PageRestoringPDFView: PDFView {
 
     /// The place at the top of the view.
     private var top: (page: PDFPage, point: CGPoint)? {
-        let corner = CGPoint(x: bounds.midX, y: bounds.minY)
+        let corner = CGPoint(x: bounds.midX, y: bounds.minY + safeAreaInsets.top)
         guard bounds.height > 0, let page = self.page(for: corner, nearest: true) else { return nil }
         return (page, convert(corner, to: page))
     }
@@ -337,7 +337,7 @@ class PageRestoringPDFView: PDFView {
         guard held.end > Date.now, held.page.document === document, !pages.isTracking, !pages.isDecelerating else { letGo(); return }
         let head = held.point.map { convert($0, from: held.page).y }
             ?? convert(held.page.bounds(for: displayBox), from: held.page).minY - pageBreakMargins.top * scaleFactor
-        let place = head - bounds.minY
+        let place = head - bounds.minY - safeAreaInsets.top
         let least = -pages.adjustedContentInset.top
         let most = max(least, pages.contentSize.height + pages.adjustedContentInset.bottom - pages.bounds.height)
         let offset = min(most, max(least, pages.contentOffset.y + place))

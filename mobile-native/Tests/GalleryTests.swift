@@ -834,11 +834,13 @@ final class PDFReadingTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene); window.isHidden = false
         defer { window.isHidden = true }
-        let view = PageRestoringPDFView(frame: CGRect(x: 0, y: 0, width: 390, height: 650))
+        // As in the app, the pages begin under the bar of the screen.
+        let view = PageRestoringPDFView(frame: CGRect(x: 0, y: 120, width: 390, height: 600))
         view.autoScales = true; view.displayMode = .singlePageContinuous; view.pageBreakMargins = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
         view.document = document; view.bottomRoom = 60; view.restorePageWhenReady(1)
         window.addSubview(view); window.layoutIfNeeded()
-        func head() -> CGFloat { view.convert(page.bounds(for: .cropBox), from: page).minY }
+        func head() -> CGFloat { view.convert(page.bounds(for: .cropBox), from: page).minY - view.safeAreaInsets.top }
+        try await Task.sleep(for: .milliseconds(120))
         XCTAssertEqual(head(), 6 * view.scaleFactor, accuracy: 1.5)
         for room in [110.0, 170, 90] {
             view.bottomRoom = room; window.layoutIfNeeded()

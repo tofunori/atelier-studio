@@ -175,11 +175,12 @@ struct PDFReadingView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(model.rows(pageCount: pageCount, documentID: workspace.documentID, fingerprint: workspace.pdfFingerprint)) { row in
-                    line(row, width: width)
+                    // Each row is as wide as the screen: brought back to one when a panel opens, the page would else slide by its margin.
+                    line(row, width: width).frame(width: max(0, width)).frame(maxWidth: .infinity)
                 }
             }
             .scrollTargetLayout()
-            .frame(width: max(0, width)).padding(.horizontal, 24).frame(maxWidth: .infinity).padding(.bottom, 32)
+            .padding(.bottom, 32)
         }
         .scrollPosition(id: $position, anchor: .top)
         .contentMargins(.top, top + 8, for: .scrollContent)

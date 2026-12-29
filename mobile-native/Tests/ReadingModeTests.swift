@@ -125,10 +125,15 @@ final class ReadingModeTests: XCTestCase {
     // MARK: The parts of a page
 
     /// Words at their places on a line: a gap between two of them is a gap on the page.
-    private func line(_ parts: [(text: String, x: Double)], y: Double, index: Int, step: Double = 4.4, height: Double = 10, size: Double = 9.4) -> Line {
+    private func line(_ parts: [(text: String, x: Double)], y: Double, index: Int, step: Double = 4.4, height: Double = 10, size: Double = 9.4, spaced: Bool = false) -> Line {
         var text = "", anchors: [PDFReadingAnchor?] = [], box = CGRect.null
         for part in parts {
-            if !text.isEmpty { text += " "; anchors.append(nil) }
+            if !text.isEmpty {
+                // PDFKit gives some of its spaces a box, as wide as the gap they stand for.
+                let end = Double(box.maxX), gap = CGRect(x: end, y: y, width: part.x - end, height: height)
+                let space = PDFReadingAnchor(offset: index * 200 + anchors.count, bounds: gap, line: index)
+                text += " "; anchors.append(spaced ? space : nil)
+            }
             for (place, _) in part.text.utf16.enumerated() {
                 let bounds = CGRect(x: part.x + Double(place) * step, y: y, width: step, height: height)
                 anchors.append(PDFReadingAnchor(offset: index * 200 + anchors.count, bounds: bounds, line: index)); box = box.union(bounds)
@@ -152,8 +157,8 @@ final class ReadingModeTests: XCTestCase {
         XCTAssertEqual(wide.bounds.minX, 0)
     }
     func testATableStandsUnderItsCaptionOrOverIt() throws {
-        func rows(from top: Double, index: Int) -> [Line] {
-            (0..<4).map { line([("A\($0)", 36), ("412", 120), ("0.31", 180)], y: top - Double($0) * 11.6, index: index + $0) }
+        func rows(from top: Double, index: Int, spaced: Bool = false) -> [Line] {
+            (0..<4).map { line([("A\($0)", 36), ("412", 120), ("0.31", 180)], y: top - Double($0) * 11.6, index: index + $0, spaced: spaced) }
         }
         let caption = line([("Table 2. Summer means of the stations", 36)], y: 400, index: 0)
         let under = try XCTUnwrap(PDFReadingExtractor.visualRegions([caption] + rows(from: 384, index: 1) + prose(x: 36, from: 320, count: 5, index: 9, step: 5.6), pageBounds: sheet).first)
@@ -163,8 +168,11 @@ final class ReadingModeTests: XCTestCase {
         XCTAssertFalse(over.below); XCTAssertGreaterThan(over.bounds.minY, 409)
         // The head of a table right under a paragraph is not the end of it.
         let head = line([("Site", 36), ("Elevation", 60), ("Albedo", 105), ("Dust", 138), ("Melt", 160), ("Snow-free", 182)], y: 462, index: 20, step: 4, height: 9, size: 8)
-        let whole = try XCTUnwrap(PDFReadingExtractor.visualRegions(prose(x: 36, from: 520, count: 5, index: 30) + [head] + rows(from: 450, index: 1) + [caption], pageBounds: sheet).first)
-        XCTAssertGreaterThanOrEqual(whole.bounds.maxY, 471); XCTAssertLessThan(whole.bounds.maxY, 474)
+        for spaced in [false, true] {
+            let told = prose(x: 36, from: 520, count: 5, index: 30, step: 5.6) + [head] + rows(from: 450, index: 1, spaced: spaced) + [caption]
+            let whole = try XCTUnwrap(PDFReadingExtractor.visualRegions(told, pageBounds: sheet).first, "\(spaced)")
+            XCTAssertGreaterThanOrEqual(whole.bounds.maxY, 471); XCTAssertLessThan(whole.bounds.maxY, 474)
+        }
         // A caption with a paragraph under it holds no table.
         XCTAssertTrue(PDFReadingExtractor.visualRegions([caption] + prose(x: 36, from: 384, count: 6, index: 1, step: 5.6), pageBounds: sheet).isEmpty)
     }

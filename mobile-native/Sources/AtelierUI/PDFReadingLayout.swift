@@ -77,7 +77,9 @@ extension PDFReadingExtractor {
         // Two lines of one paragraph are set in the same size: the head of a table right under it is not.
         func under(_ upper: Int, _ lower: Int) -> Bool {
             let above = lines[upper].bounds, below = lines[lower].bounds
-            if lines[upper].size > 0, lines[lower].size > 0, abs(lines[upper].size - lines[lower].size) > 0.6 { return false }
+            if lines[upper].size > 0, lines[lower].size > 0 {
+                if abs(lines[upper].size - lines[lower].size) > 0.6 { return false }
+            } else if abs(above.height - below.height) > max(above.height, below.height) * 0.1 { return false }
             let gap = above.minY - below.maxY
             return gap < height * 0.9 && gap > -height * 0.6 && above.midY > below.midY && min(above.maxX, below.maxX) - max(above.minX, below.minX) > 0
         }
@@ -118,9 +120,13 @@ extension PDFReadingExtractor {
         return found
     }
     private static func beside(_ one: CGRect, _ other: CGRect) -> Bool { abs(one.midY - other.midY) < min(one.height, other.height) * 0.5 }
-    /// A line whose words stand far apart is a row of a table.
+    /// A line whose words stand far apart is a row of a table. PDFKit may give the space between two cells a box as wide as the gap: only what is printed counts.
     private static func gapped(_ line: Line) -> Bool {
-        let boxes = line.anchors.compactMap { $0?.bounds }
+        let units = Array(line.text.utf16), placed = line.anchors.count == units.count
+        let boxes: [CGRect] = line.anchors.indices.compactMap { index in
+            if placed, units[index] == 0x20 || units[index] == 0xA0 { return nil }
+            return line.anchors[index]?.bounds
+        }
         return zip(boxes, boxes.dropFirst()).contains { $1.minX - $0.maxX > max(8, line.bounds.height * 1.3) }
     }
 

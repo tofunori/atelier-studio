@@ -220,8 +220,8 @@ import XCTest
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Toronto"))
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 22)))
         let evening = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 21, minute: 4)))
-        XCTAssertEqual(AtelierText.at(evening, now: now, calendar: calendar), "à 21 h 04")
-        XCTAssertEqual(AtelierText.at(evening.addingTimeInterval(-86_400), now: now, calendar: calendar), "hier à 21 h 04")
+        XCTAssertEqual(AtelierText.at(evening, now: now, calendar: calendar), "à 21\u{a0}h\u{a0}04")
+        XCTAssertEqual(AtelierText.at(evening.addingTimeInterval(-86_400), now: now, calendar: calendar), "hier à 21\u{a0}h\u{a0}04")
     }
 }
 
