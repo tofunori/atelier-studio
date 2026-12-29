@@ -26,10 +26,11 @@ struct ChatGeneratedImage: View {
         let image: UIImage
     }
     private var requestID: String { "\(gateway.connectionRevision):\(threadID):\(eventID):\(retry)" }
+    private var pictureKey: String { "generated:\(gateway.connectionRevision):\(threadID):\(eventID)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let image {
+            if let image = image ?? DecodedPictures.shared.picture(pictureKey) {
                 Button { expanded = ExpandedImage(id: eventID, image: image) } label: {
                     Image(uiImage: image).resizable().scaledToFit()
                         .frame(maxWidth: 420, maxHeight: 360)
@@ -59,12 +60,14 @@ struct ChatGeneratedImage: View {
     }
 
     @MainActor private func load() async {
-        image = nil; failure = nil
+        image = DecodedPictures.shared.picture(pictureKey); failure = nil
+        guard image == nil else { return }
         do {
             let data = try await gateway.generatedChatImage(threadID: threadID, eventID: eventID)
             let rendered = await ArtifactPreviewRenderer.shared.render(data, pdf: false, maxPixelSize: 2048)
             try Task.checkCancellation()
             guard let rendered else { throw GalleryModel.GalleryError.message("Le fichier reçu n’est pas une image lisible.") }
+            DecodedPictures.shared.keep(rendered, for: pictureKey)
             image = rendered
         } catch is CancellationError { }
         catch {

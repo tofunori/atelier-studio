@@ -6,6 +6,24 @@ struct ChatJump: Equatable {
     let request = UUID()
 }
 
+/// The heights measured in the chats opened last. A list that knows them opens
+/// at its end, or where one was, without guessing and then moving.
+@MainActor final class ChatHeights {
+    private struct Measured { let thread: String; let width: CGFloat; let rows: [String: CGFloat] }
+    private var kept: [Measured] = []
+    func keep(_ rows: [String: CGFloat], of thread: String, width: CGFloat) {
+        guard !rows.isEmpty, width > 1 else { return }
+        kept.removeAll { $0.thread == thread }
+        kept.append(Measured(thread: thread, width: width, rows: rows))
+        if kept.count > 6 { kept.removeFirst() }
+    }
+    /// A list not laid out yet has no width: the phone rarely changes its own.
+    func rows(of thread: String, width: CGFloat) -> [String: CGFloat] {
+        guard let measured = kept.last(where: { $0.thread == thread }), width <= 1 || abs(measured.width - width) < 1 else { return [:] }
+        return measured.rows
+    }
+}
+
 /// UIKit owns scrolling and cell sizing; message content remains SwiftUI.
 struct NativeChatList: UIViewRepresentable {
     let items: [ChatTimelineItem]
@@ -27,6 +45,8 @@ struct NativeChatList: UIViewRepresentable {
     var jump: ChatJump? = nil
     /// Height of what floats over the end of the list.
     var bottomInset: CGFloat = 0
+    /// What was measured the last times these chats were open.
+    var heights: ChatHeights? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
     func makeUIView(context: Context) -> UITableView {
@@ -42,6 +62,7 @@ struct NativeChatList: UIViewRepresentable {
     }
     func updateUIView(_ table: UITableView, context: Context) { context.coordinator.update(self) }
     static func dismantleUIView(_ table: UITableView, coordinator: Coordinator) {
+        coordinator.keepHeights()
         coordinator.observation = nil; coordinator.followTask?.cancel(); coordinator.measureTask?.cancel()
         table.delegate = nil
     }
@@ -125,7 +146,9 @@ struct NativeChatList: UIViewRepresentable {
             }
             let changedThread = currentThread != next.threadID
             if changedThread {
-                currentThread = next.threadID; heights = [:]; restored = false; measurementGeneration += 1
+                keepHeights()
+                currentThread = next.threadID; restored = false; measurementGeneration += 1
+                heights = next.heights?.rows(of: next.threadID, width: table?.bounds.width ?? 0) ?? [:]
                 renderedCells = [:]; recentCells = []; pendingBookmark = nil
                 measureTask?.cancel(); measureTask = nil; pendingHeights = [:]
                 userOwnsScroll = !(next.bookmark?.followsTail ?? next.followsTail); reportedBottom = nil; reportedTop = nil
@@ -161,6 +184,11 @@ struct NativeChatList: UIViewRepresentable {
                 jumped = jump.request
                 bring(jump.rowID)
             }
+        }
+        /// For the next time this chat opens.
+        func keepHeights() {
+            guard !currentThread.isEmpty, let table else { return }
+            parent.heights?.keep(heights.filter { entries[$0.key] != nil }, of: currentThread, width: table.bounds.width)
         }
         private func bring(_ id: String) {
             guard let table, let path = source.indexPath(for: id) else { return }

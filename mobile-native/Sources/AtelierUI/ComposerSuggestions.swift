@@ -196,7 +196,7 @@ struct FileTile: View {
     @State private var image: UIImage?
     var body: some View {
         ZStack {
-            if let image {
+            if let image = image ?? gallery.knownMiniature(of: item, side: max(width, height)) {
                 Color.clear.overlay { Image(uiImage: image).resizable().scaledToFill() }
             } else {
                 AtelierTheme.control
@@ -214,9 +214,14 @@ extension GalleryModel {
     /// A picture of a figure or of a PDF's first page, small. `nil` when there is none.
     func miniature(of item: GalleryArtifact, side: CGFloat) async -> UIImage? {
         guard item.isImage || Self.thumbnailTypes.contains(item.ext), item.libraryKey == nil else { return nil }
-        let pixels = Int(side * 3)
+        if let known = knownMiniature(of: item, side: side) { return known }
+        let pixels = Int(side * 3), key = miniatureKey(item, pixels: pixels)
         do {
-            if let small = try await thumbnail(item) { return await ArtifactPreviewRenderer.shared.render(small, pdf: false, maxPixelSize: pixels) }
+            if let small = try await thumbnail(item) {
+                let drawn = await ArtifactPreviewRenderer.shared.render(small, pdf: false, maxPixelSize: pixels)
+                DecodedPictures.shared.keep(drawn, for: key)
+                return drawn
+            }
             if item.ext == "ipynb", let data = item.data, let drawn = FileGlimpse.picture(ofNotebook: data) {
                 return await ArtifactPreviewRenderer.shared.render(drawn, pdf: false, maxPixelSize: pixels)
             }
@@ -225,5 +230,13 @@ extension GalleryModel {
             guard item.data != nil || item.size <= 5 * 1024 * 1024 else { return nil }
             return await ArtifactPreviewRenderer.shared.render(try await contents(item), pdf: item.ext == "pdf", maxPixelSize: pixels)
         } catch { return nil }
+    }
+    /// The same, when it was already drawn and the file has not changed since.
+    func knownMiniature(of item: GalleryArtifact, side: CGFloat) -> UIImage? {
+        DecodedPictures.shared.picture(miniatureKey(item, pixels: Int(side * 3)))
+    }
+    private func miniatureKey(_ item: GalleryArtifact, pixels: Int) -> String? {
+        guard item.data == nil, let id = item.fileID, let version = item.version else { return nil }
+        return "miniature:\(connectionRevision):\(item.projectID ?? ""):\(id):\(version):\(pixels)"
     }
 }

@@ -47,6 +47,8 @@ mod gallery_routes;
 pub(crate) use gallery_routes::GalleryListing;
 #[path = "search_routes.rs"]
 mod search_routes;
+#[path = "replies.rs"]
+mod replies;
 pub(crate) use search_routes::SearchCache;
 
 /// État d'un document retouché par un agent, et ce qui y attend.
@@ -531,7 +533,7 @@ async fn list_projects(
 async fn list_threads(
     State(state): State<GatewayState>,
     headers: HeaderMap,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     guard_headers(&state, &headers).await?;
     let _ = require_device(&state, &headers, Scope::ChatRead).await?;
     state.refresh_catalog().await?;
@@ -579,7 +581,8 @@ async fn list_threads(
             }));
         }
     }
-    Ok(Json(json!({ "threads": threads })))
+    // L'Accueil la redemande toutes les cinq secondes.
+    replies::marked(&headers, json!({ "threads": threads })).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -759,14 +762,18 @@ async fn get_history(
     headers: HeaderMap,
     Path(thread_id): Path<String>,
     Query(q): Query<HistoryQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     guard_headers(&state, &headers).await?;
     let _ = require_device(&state, &headers, Scope::ChatRead).await?;
+    replies::long(&headers, history(&state, thread_id, q).await?).await
+}
+
+async fn history(state: &GatewayState, thread_id: String, q: HistoryQuery) -> ApiResult<Value> {
     let g = state.inner.lock().await;
     let after = q.after_sequence.unwrap_or(0);
 
     if after > 0 && g.config.min_retained_sequence > 0 && after < g.config.min_retained_sequence {
-        return Ok(Json(json!({
+        return Ok(json!({
             "type": "history",
             "threadId": thread_id,
             "events": [],
@@ -774,7 +781,7 @@ async fn get_history(
             "toSequence": 0,
             "complete": false,
             "snapshotRequired": true,
-        })));
+        }));
     }
 
     let fixture = g.fixture_history.get(&thread_id).cloned();
@@ -801,11 +808,11 @@ async fn get_history(
                 .filter(|cursor| Some(cursor.epoch.as_str()) == captured.epoch())
                 .and_then(|cursor| captured.replay_after(after, Some(&cursor.event_id), 4096));
             let Some((events, head)) = replay else {
-                return Ok(Json(json!({
+                return Ok(json!({
                     "type":"history", "threadId":thread_id, "events":[],
                     "fromSequence":0, "toSequence":0, "complete":false,
                     "snapshotRequired":true, "historyCursor":null,
-                })));
+                }));
             };
             let id = match events.last() {
                 Some(event) => event.pointer("/meta/eventId").and_then(Value::as_str),
@@ -816,7 +823,7 @@ async fn get_history(
         }
     };
     if after == 0 && has_sidecar {
-        if let Ok(history) = query_readonly(&state, "mobile-history", json!({"type":"getHistory","threadId":thread_id}), "history").await {
+        if let Ok(history) = query_readonly(state, "mobile-history", json!({"type":"getHistory","threadId":thread_id}), "history").await {
             if let Some(native) = history.get("events").and_then(Value::as_array) {
                 // The Mac may recover more dialogue in fewer rows (tool
                 // receipts are not transcripts). Compare journal positions
@@ -832,7 +839,7 @@ async fn get_history(
     }
     let (from, to) = history_bounds(&sliced);
 
-    Ok(Json(json!({
+    Ok(json!({
         "type": "history",
         "threadId": thread_id,
         "events": sliced,
@@ -841,7 +848,7 @@ async fn get_history(
         "toSequence": to,
         "complete": true,
         "snapshotRequired": false,
-    })))
+    }))
 }
 
 // ----- write (proxy or ack) -----

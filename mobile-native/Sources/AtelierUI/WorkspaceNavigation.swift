@@ -109,6 +109,8 @@ extension WorkspaceModel {
                       answered: chat.answeredRequests, preferences: chatPreferences, project: project,
                       hidden: sidebarPreferences.settings.hidden, folders: Set(gallery.workFolders.map(\.id)), limit: limit)
     }
+    /// What waits for an answer, wherever one is in the app.
+    var waiting: [HomeFeed.Waiting] { HomeFeed.pending(threads: chat.threads, reviews: home.reviews, answered: chat.answeredRequests) }
 
     /// A Mac is known, or the app shows its own example.
     var paired: Bool { gallery.hasAddress || chat.isPreview }

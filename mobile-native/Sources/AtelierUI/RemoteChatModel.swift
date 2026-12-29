@@ -63,6 +63,7 @@ import SwiftUI
     /// captured before a live delivery must never replace that delivery.
     func acceptHistory(_ envelope: ChatHistoryEnvelope, read: HistoryRead,
                        snapshot: Bool, notifyCompletion: Bool) -> Bool {
+        layDown()
         guard selected?.id == read.threadID, historyRead(for: read.threadID) == read,
               envelope.threadID == nil || envelope.threadID == read.threadID,
               envelope.complete, !envelope.snapshotRequired else { return false }
@@ -105,6 +106,9 @@ import SwiftUI
     var rows: [Row] = []
     var activityDisclosure: [String: Bool] = [:]
     func isTurnRunning(_ turn: String) -> Bool { activeTurns.contains(turn) }
+    var runningTurns: Set<String> { activeTurns }
+    /// How tall the messages were, for the list that shows them again.
+    @ObservationIgnored let heights = ChatHeights()
     var model = "" { didSet { scheduleSave() } }
     var effort = "" { didSet { scheduleSave() } }
     /// The choice of the phone, for every chat.
@@ -136,10 +140,11 @@ import SwiftUI
     private(set) var resumingInBackground = false
     @ObservationIgnored private var resumeStatusTask: Task<Void, Never>?
     var showsConnectionStatus: Bool { connection != .live && !resumingInBackground }
-    func sceneDidLeaveActive() { leftActiveState = true }
+    func sceneDidLeaveActive() { layDown(); leftActiveState = true }
     func sceneDidBecomeActive() {
         guard leftActiveState else { return }
         leftActiveState = false
+        layDown()
         guard selected != nil, !isPreview, connection != .associationRequired else { return }
         // A suspended socket may still look live. Replace it immediately on return,
         // retaining the transcript, draft and reading position throughout the handoff.
@@ -174,6 +179,7 @@ import SwiftUI
         return sending || running || !live ? "circle.dotted" : "circle.fill"
     }
     func reconnect() {
+        layDown()
         finishForegroundResume()
         live = false
         connection = selected == nil ? .idle : .connecting
@@ -268,6 +274,7 @@ import SwiftUI
     }
     func flushResume() async {
         guard let resumeStore, !restoring, !restoreFailed, !isPreview else { return }
+        layDown()
         do { try await resumeStore.save(snapshot()) }
         catch { self.error = "La sauvegarde du brouillon a échoué : " + error.localizedDescription }
     }
@@ -301,8 +308,7 @@ import SwiftUI
         guard !isPreview, gateway.connected, !loading else { return }
         loading = true; defer { loading = false }
         do {
-            struct Threads: Decodable { let threads: [Thread] }
-            let refreshed = try JSONDecoder().decode(Threads.self, from: await gateway.chatRequest(["threads"])).threads
+            let refreshed = try await readThreads(using: gateway, timeout: 20)
             try await gateway.loadProjects()
             try Task.checkCancellation()
             if refreshed != threads { threads = refreshed }
@@ -359,6 +365,7 @@ import SwiftUI
         try? await refreshProviders(using: gateway)
     }
     func showConversations(workspace: WorkspaceModel) {
+        layDown()
         cachedTranscript = currentTranscript()
         if let thread = selected { drafts[thread.id] = workspace.draft; threadAttachments[thread.id] = attachments; threadQuotes[thread.id] = quote; settings[thread.id] = ChatSettings(model: model, effort: effort, permissionMode: permissionMode.rawValue) }
         selected = nil; attachments = []; quote = nil; workspace.draft = ""; live = false; scheduleSave()
@@ -369,6 +376,7 @@ import SwiftUI
             if navigateToChat { workspace.surface = .chat }
             return
         }
+        layDown()
         let targetTranscript = cachedTranscript
         cachedTranscript = currentTranscript()
         let pending = selected == nil ? attachments : []
@@ -442,6 +450,7 @@ import SwiftUI
 
     func observe(using gateway: GalleryModel) async {
         guard !isPreview, let thread = selected else { return }
+        layDown()
         let id = thread.id, generation = reconnectGeneration
         func current() -> Bool { !Task.isCancelled && selected?.id == id && reconnectGeneration == generation }
         live = false; connection = .connecting
@@ -489,6 +498,7 @@ import SwiftUI
                                 (meta["sequence"] as? Int ?? Int.max) <= (historyCursor?.sequence ?? 0) &&
                                 (meta["eventId"] as? String).map { !seen.contains($0) } == true
                             if event["kind"] as? String == "historyChanged" || late {
+                                layDown()
                                 transcriptVersion &+= 1
                                 historyCursor = nil
                                 snapshotOnly = true
@@ -497,7 +507,7 @@ import SwiftUI
                                 break
                             }
                             historyCursor = historyCursor?.advanced(by: meta)
-                            apply(event)
+                            receive(event)
                         }
                     }
                 } onCancel: { streamTask.cancel() }
@@ -619,6 +629,45 @@ import SwiftUI
         replayIndex?.interactions ?? rows.indices.filter { rows[$0].kind == "interaction" }
     }
 
+    // MARK: An answer being written
+
+    /// It comes in dozens of pieces a second, and each one used to rework the
+    /// whole screen. They are laid down together, this often.
+    static let writingPace: Duration = .milliseconds(50)
+    private static let writing: Set<String> = ["delta", "stream_set", "streaming", "thinking_delta", "thinking_set", "thinking_live"]
+    @ObservationIgnored private var gathered: [[String: Any]] = []
+    @ObservationIgnored private var layingDown: Task<Void, Never>?
+    @ObservationIgnored private var laidDownAt: ContinuousClock.Instant?
+
+    /// What the next piece completes or replaces, and that the journal does not keep.
+    private static func passes(_ event: [String: Any]) -> Bool {
+        let kind = event["kind"] as? String ?? ""
+        if writing.contains(kind) { return true }
+        let meta = event["meta"] as? [String: Any]
+        return kind == "tool_update" && meta?["durable"] as? Bool != true
+    }
+    /// One event of the open stream. The first piece shows at once, the next
+    /// ones wait a moment for each other; everything else comes after them.
+    func receive(_ event: [String: Any]) {
+        guard Self.passes(event) else { layDown(); apply(event); return }
+        gathered.append(event)
+        guard layingDown == nil else { return }
+        let wait = laidDownAt.map { Self.writingPace - (ContinuousClock.now - $0) } ?? .zero
+        guard wait > .zero else { layDown(); return }
+        layingDown = Task { [weak self] in
+            do { try await Task.sleep(for: wait) } catch { return }
+            self?.layDown()
+        }
+    }
+    /// Everything received is in the rows. Called before they are read, kept or replaced.
+    func layDown() {
+        layingDown?.cancel(); layingDown = nil
+        guard !gathered.isEmpty else { return }
+        let events = gathered
+        gathered = []; laidDownAt = ContinuousClock.now
+        for event in events { apply(event) }
+    }
+
     func apply(_ event: [String: Any]) {
         guard let kind = event["kind"] as? String else { return }
         if !replayingHistory && !["heartbeat", "usage"].contains(kind) { transcriptVersion &+= 1 }
@@ -678,7 +727,9 @@ import SwiftUI
         if ["heartbeat", "usage"].contains(kind) { return }
         if ["delta", "stream_set", "streaming", "thinking_delta", "thinking_set", "thinking_live"].contains(kind) {
             guard !completedTurns.contains(turn) else { return }
-            activeTurns.insert(turn); running = true
+            // Said once: writing them again would wake everything that shows them.
+            if !activeTurns.contains(turn) { activeTurns.insert(turn) }
+            if !running { running = true }
             let thinking = kind.hasPrefix("thinking")
             let key = "\(turn):\(thinking ? "thinking" : "text")"
             if text.isEmpty && kind.hasSuffix("_set") {
@@ -769,6 +820,7 @@ import SwiftUI
         }
     }
     @discardableResult func send(_ prompt: String, using gateway: GalleryModel, includingAttachments: Bool = false, explicitFiles: [GalleryArtifact] = [], requestID: String? = nil, permissionOverride: ChatPermissionMode? = nil, onWillTransmit: (() -> Void)? = nil) async -> Bool {
+        layDown()
         guard !isPreview, let thread = selected, !sending, !running, (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !explicitFiles.isEmpty || (includingAttachments && (!attachments.isEmpty || quote != nil))) else { return false }
         sending = true; error = nil; defer { sending = false }
         await readMissingProviders(using: gateway)
@@ -888,10 +940,40 @@ import SwiftUI
     /// published when nothing changed, so the screen stays still.
     func refreshThreads(using gateway: GalleryModel) async throws {
         guard !isPreview, gateway.connected else { return }
-        struct Threads: Decodable { let threads: [Thread] }
-        let refreshed = try JSONDecoder().decode(Threads.self, from: await gateway.chatRequest(["threads"], timeout: 12)).threads
+        let refreshed = try await readThreads(using: gateway, timeout: 12)
         try Task.checkCancellation()
         if refreshed != threads { threads = refreshed }
+    }
+    private struct ThreadList: Decodable, Sendable { let threads: [Thread] }
+    /// The list as the Mac last gave it, and the mark that lets it say « nothing new ».
+    private struct KeptThreads { let revision: UUID; let mark: String; let threads: [Thread] }
+    private struct ThreadsReading { let revision: UUID; let since: ContinuousClock.Instant; let task: Task<[Thread], Error> }
+    @ObservationIgnored private var keptThreads: KeptThreads?
+    @ObservationIgnored private var threadsReading: ThreadsReading?
+    /// One reading for everyone who asks at the same time: the app that opens
+    /// asks three times. An older one is not waited for, its connection may have
+    /// died while the phone slept.
+    private func readThreads(using gateway: GalleryModel, timeout: TimeInterval) async throws -> [Thread] {
+        let revision = gateway.connectionRevision, now = ContinuousClock.now
+        if let reading = threadsReading, reading.revision == revision, now - reading.since < .seconds(2) {
+            return try await reading.task.value
+        }
+        let task = Task { try await self.askThreads(using: gateway, revision: revision, timeout: timeout) }
+        threadsReading = ThreadsReading(revision: revision, since: now, task: task)
+        let result = await task.result
+        if threadsReading?.task == task { threadsReading = nil }
+        return try result.get()
+    }
+    private func askThreads(using gateway: GalleryModel, revision: UUID, timeout: TimeInterval) async throws -> [Thread] {
+        let kept = keptThreads?.revision == revision ? keptThreads : nil
+        let reply = try await gateway.conditionalRequest(["threads"], etag: kept?.mark, timeout: timeout)
+        if reply.status == 304, let kept { return kept.threads }
+        let data = reply.data
+        let list = try await Task.detached(priority: .userInitiated) { try JSONDecoder().decode(ThreadList.self, from: data) }.value
+        // An older Mac gives no mark: it is asked for the whole list each time.
+        if let mark = reply.etag, !mark.isEmpty { keptThreads = KeptThreads(revision: revision, mark: mark, threads: list.threads) }
+        else { keptThreads = nil }
+        return list.threads
     }
     /// One chat of the list, changed in place.
     func replace(_ thread: Thread) {

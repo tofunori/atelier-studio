@@ -16,8 +16,7 @@ struct ConversationProjectGroup: Identifiable {
         }
         var result = grouped.compactMap { id, threads -> Self? in
             let name = id.isEmpty ? "Discussions libres" : id == unavailableID ? "Anciens projets" : names[id] ?? ""
-            let matches = threads.filter { query.isEmpty || name.localizedStandardContains(query) || $0.title.localizedStandardContains(query) }
-                .sorted { ($0.lastActivity ?? .distantPast, $0.id) > ($1.lastActivity ?? .distantPast, $1.id) }
+            let matches = threads.filter { query.isEmpty || name.localizedStandardContains(query) || $0.title.localizedStandardContains(query) }.newestFirst()
             return matches.isEmpty ? nil : Self(id: id, name: name, threads: matches)
         }
         if query.isEmpty {
@@ -48,7 +47,7 @@ struct WorkspaceSidebar: View {
     }
 
     var body: some View {
-        let waiting = workspace.feed().waiting
+        let waiting = workspace.waiting
         let asking = Set(waiting.compactMap { $0.thread?.conversationID })
         let all = groups, shown = preferences.visible(all)
         ScrollView {

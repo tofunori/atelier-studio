@@ -14,6 +14,7 @@ declare global {
 import { micromark } from 'micromark';
 import { gfm, gfmHtml } from 'micromark-extension-gfm';
 import { math, mathHtml } from 'micromark-extension-math';
+import { blocks } from './message-blocks';
 
 import hljs from 'highlight.js/lib/common';
 import latex from 'highlight.js/lib/languages/latex';
@@ -31,11 +32,12 @@ function normalizeMath(text: string) {
 const content = document.getElementById('content');
 const send = value => window.webkit?.messageHandlers?.chat?.postMessage(value);
 let latest = '', rendered = null;
-function paint() {
-  if (latest === rendered || !window.getSelection().isCollapsed) return;
-  rendered = latest;
+/** What a streamed message was painted from, block by block; `null` once it is painted whole. */
+let parts: {source: string; nodes: number}[] | null = null;
+let settling;
+const markup = (source: string) => {
   const next = document.createElement('div');
-  next.innerHTML = micromark(normalizeMath(latest), {
+  next.innerHTML = micromark(source, {
     extensions: [gfm(), math()],
     htmlExtensions: [gfmHtml(), mathHtml({throwOnError: false, trust: false})],
     allowDangerousHtml: false, allowDangerousProtocol: false,
@@ -54,29 +56,74 @@ function paint() {
     const wrapper = document.createElement('div'); wrapper.className = 'table-scroll';
     table.replaceWith(wrapper); wrapper.append(table);
   }
-  reconcile(content, next);
+  return next;
+};
+/**
+ * The message is painted whole the first time, and once more when it stops
+ * growing. In between, a word that arrives repaints only the block it is in:
+ * the cost of a word no longer grows with the length of the answer.
+ */
+function paint(whole = rendered === null) {
+  if ((latest === rendered && !whole) || !window.getSelection().isCollapsed) return;
+  rendered = latest;
+  const source = normalizeMath(latest);
+  if (whole) {
+    // Nothing moved: the blocks were right, and stay known.
+    if (reconcile(content, markup(source))) parts = null;
+  } else {
+    paintBlocks(blocks(source));
+    settle();
+  }
   refreshReadingHighlights();
   reportHeight();
   acknowledgePaint();
 }
+function paintBlocks(sources: string[]) {
+  const known = parts ?? [];
+  let same = 0, from = 0;
+  // The last block, then and now, has no line feed after it.
+  while (same < known.length - 1 && same < sources.length - 1 && known[same].source === sources[same]) from += known[same++].nodes;
+  const next = document.createElement('div');
+  parts = known.slice(0, same);
+  for (const [offset, source] of sources.slice(same).entries()) {
+    const last = same + offset === sources.length - 1;
+    const painted = markup(last ? source : source.replace(/(?:\n[ \t]*)+$/, ''));
+    if (!last) painted.append('\n');
+    parts.push({source, nodes: painted.childNodes.length});
+    next.append(...painted.childNodes);
+  }
+  reconcile(content, next, from);
+}
+function settle() {
+  clearTimeout(settling);
+  settling = setTimeout(() => {
+    if (!window.getSelection().isCollapsed) { settle(); return; }
+    paint(true);
+  }, 700);
+}
 // Keep existing paragraphs, code blocks and text nodes during a stream.
 // Selection already pauses painting; reconciliation avoids remounting the
 // unmodified prefix every 60 ms or on the final acknowledgement.
-function reconcile(target, source) {
+function reconcile(target, source, from = 0): boolean {
   const incoming = [...source.childNodes];
-  for (let index = 0; index < incoming.length; index++) {
-    const next = incoming[index], current = target.childNodes[index];
-    if (!current) { target.append(next); continue; }
-    if (current.nodeType !== next.nodeType || current.nodeName !== next.nodeName) { current.replaceWith(next); continue; }
-    if (current.nodeType === Node.TEXT_NODE) {
-      if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+  let moved = false;
+  // Walked by neighbour: asking for the nth child again is what a long message paid for.
+  let current = from ? target.childNodes[from] : target.firstChild;
+  for (const next of incoming) {
+    const after = current?.nextSibling ?? null;
+    if (!current) { target.append(next); moved = true; continue; }
+    if (current.nodeType !== next.nodeType || current.nodeName !== next.nodeName) { current.replaceWith(next); moved = true; }
+    else if (current.nodeType === Node.TEXT_NODE) {
+      if (current.nodeValue !== next.nodeValue) { current.nodeValue = next.nodeValue; moved = true; }
     } else if (current.nodeType === Node.ELEMENT_NODE) {
-      for (const attribute of [...current.attributes]) if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);
-      for (const attribute of [...next.attributes]) if (current.getAttribute(attribute.name) !== attribute.value) current.setAttribute(attribute.name, attribute.value);
-      reconcile(current, next);
+      for (const attribute of [...current.attributes]) if (!next.hasAttribute(attribute.name)) { current.removeAttribute(attribute.name); moved = true; }
+      for (const attribute of [...next.attributes]) if (current.getAttribute(attribute.name) !== attribute.value) { current.setAttribute(attribute.name, attribute.value); moved = true; }
+      if (reconcile(current, next)) moved = true;
     }
+    current = after;
   }
-  while (target.childNodes.length > incoming.length) target.lastChild.remove();
+  while (current) { const after = current.nextSibling; current.remove(); current = after; moved = true; }
+  return moved;
 }
 content.addEventListener('click', event => {
   const button = (event.target as Element).closest('.codebar button');
@@ -88,7 +135,8 @@ content.addEventListener('click', event => {
 let scheduled = false;
 window.updateMessage = text => {
   latest = text;
-  if (!scheduled) { scheduled = true; setTimeout(() => { scheduled = false; paint(); }, 60); }
+  // Nothing is shown yet: there is no earlier image worth waiting on.
+  if (!scheduled) { scheduled = true; setTimeout(() => { scheduled = false; paint(); }, rendered === null ? 0 : 60); }
 };
 window.setFontSize = size => { document.documentElement.style.setProperty('--body-size', Math.max(12, Math.min(60, size)) + 'px'); reportHeight(); };
 window.clearSelection = () => { window.getSelection().removeAllRanges(); paint(); };
@@ -149,6 +197,8 @@ function readingMatches(index, value) {
 }
 let readingNotes: ReadingNote[] = [], readingRanges: {id: string; range: Range; style: string; ink: string}[] = [];
 function refreshReadingHighlights() {
+  // Without a note there is nothing to find again in the text.
+  if (!readingNotes.length && !readingRanges.length) return;
   readingRanges = [];
   const index = readingIndex();
   for (const note of readingNotes) {

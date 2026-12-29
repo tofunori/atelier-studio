@@ -32,6 +32,9 @@ public struct AtelierRootView: View {
         .transaction { if reduceMotion { $0.animation = nil } }
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .task { await start() }
+        .task(id: started && workspace.paired) {
+            if started && workspace.paired { MessagePages.shared.prepare() } else { MessagePages.shared.stop() }
+        }
         .modifier(WorkspaceUpkeep(workspace: workspace))
         .onChange(of: scenePhase) { _, phase in phase == .active ? cameBack() : left() }
         .onOpenURL { url in
@@ -94,6 +97,9 @@ public struct AtelierRootView: View {
         let arguments = ProcessInfo.processInfo.arguments
         let example = arguments.contains("--chat-render-fixture") || arguments.contains("--example")
         if !example {
+            // The list one opens on comes first: the last chat and the last
+            // document take longer to read, and nothing shows them yet.
+            workspace.home.restore(into: workspace)
             await workspace.chat.restore(workspace: workspace)
             let left = UserDefaults.standard.double(forKey: Self.leftKey)
             let brief = Date.now.timeIntervalSince1970 - left < Self.shortAbsence
@@ -101,7 +107,6 @@ public struct AtelierRootView: View {
             let reading = await workspace.restoreDocument()
             if !(brief && reading) { workspace.path = WorkspacePath(tab: .home, routes: []) }
             if brief && place == "chat" && workspace.chat.selected != nil { workspace.surface = .chat }
-            workspace.home.restore(into: workspace)
         }
         started = true
         if let link = pendingLink { pendingLink = nil; handle(link) }

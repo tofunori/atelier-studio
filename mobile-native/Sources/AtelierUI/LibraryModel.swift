@@ -137,22 +137,49 @@ struct LibraryNote: Codable, Identifiable {
         var errorDescription: String? { "Cet article n’a pas de PDF dans Zotero." }
     }
     private let folder: URL?
-    init(folder: URL? = nil, defaults: UserDefaults = .standard) {
+    @ObservationIgnored private let keeper = LibraryKeeper()
+    /// The lists kept on the phone are being read.
+    private(set) var opening = false
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    /// The app opens on its home screen: the lists are read beside it, unless
+    /// `later` is false. A folder of one's own is read at once.
+    init(folder: URL? = nil, defaults: UserDefaults = .standard, later: Bool? = nil) {
         self.defaults = defaults
         recent = defaults.array(forKey: Self.recentName) as? [Int] ?? []
         self.folder = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Library", isDirectory: true)
-        if self.folder != nil {
-            // Caches of what the Mac says of Zotero, rewritten on refresh.
-            articles = kept([LibraryArticle].self, "articles.json") ?? []
-            collections = kept([LibraryCollection].self, "collections.json") ?? []
-            libraries = kept([LibraryRoot].self, "libraries.json") ?? []
-            marked = kept([MarkedArticle].self, "marks.json") ?? []
-            readNotes()
+        guard let place = self.folder else { return }
+        // Never later: a note written before they are read would replace them.
+        readNotes()
+        guard later ?? (folder == nil) else { show(Kept(in: place)); return }
+        opening = true
+        let before = stamp
+        reading = Task { [weak self] in
+            let kept = await Task.detached(priority: .userInitiated) { Kept(in: place) }.value
+            guard let self else { return }
+            // What was given meanwhile is newer than what was kept.
+            if self.stamp == before { self.show(kept) }
+            self.opening = false; self.reading = nil
         }
     }
-    private func kept<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
-        folder.flatMap { try? JSONDecoder().decode(type, from: Data(contentsOf: $0.appendingPathComponent(name))) }
+    /// What the Mac said of Zotero last time, rewritten on refresh.
+    private struct Kept: Sendable {
+        let articles: [LibraryArticle], collections: [LibraryCollection], libraries: [LibraryRoot], marked: [MarkedArticle]
+        init(in folder: URL) {
+            func read<T: Decodable>(_ type: [T].Type, _ name: String) -> [T] {
+                (try? JSONDecoder().decode(type, from: Data(contentsOf: folder.appendingPathComponent(name)))) ?? []
+            }
+            articles = read([LibraryArticle].self, "articles.json")
+            collections = read([LibraryCollection].self, "collections.json")
+            libraries = read([LibraryRoot].self, "libraries.json")
+            marked = read([MarkedArticle].self, "marks.json")
+        }
     }
+    private func show(_ kept: Kept) {
+        articles = kept.articles; collections = kept.collections; libraries = kept.libraries
+        if marked.isEmpty { marked = kept.marked }
+    }
+    /// Once the lists kept on the phone are here.
+    func opened() async { await reading?.value }
     private func changed() { arranged = nil; stamp = UUID() }
     /// The collections and the groups, as a tree.
     var tree: LibraryTree {
@@ -221,6 +248,7 @@ struct LibraryNote: Codable, Identifiable {
         let revision = gallery.connectionRevision
         busy = true; error = nil
         defer { if refreshID == id { busy = false } }
+        await opened()
         do {
             struct Payload: Decodable, Sendable { let items: [LibraryArticle]; let collections: [LibraryCollection]; let libraries: [LibraryRoot]? }
             while true {
@@ -233,14 +261,12 @@ struct LibraryNote: Codable, Identifiable {
                 guard refreshID == id, !Task.isCancelled, gallery.connectionRevision == revision else { return }
                 // Something was marked or filed meanwhile: this list may not know it yet.
                 guard before == writes else { continue }
-                forgetMark()
+                let roots = fresh.libraries ?? []
                 if articles != fresh.items { articles = fresh.items }
                 if collections != fresh.collections { collections = fresh.collections }
-                if libraries != fresh.libraries ?? [] { libraries = fresh.libraries ?? [] }
-                try store(JSONEncoder().encode(articles), name: "articles.json")
-                try store(JSONEncoder().encode(collections), name: "collections.json")
-                try store(JSONEncoder().encode(libraries), name: "libraries.json")
-                if let etag = reply.etag, !etag.isEmpty { try store(Data(etag.utf8), name: Self.etagName) }
+                if libraries != roots { libraries = roots }
+                guard let folder else { throw CocoaError(.fileWriteUnknown) }
+                try await keeper.keep(fresh.items, fresh.collections, roots, mark: reply.etag, named: Self.etagName, in: folder)
                 return
             }
         } catch {
@@ -248,8 +274,6 @@ struct LibraryNote: Codable, Identifiable {
                gallery.connectionRevision == revision { self.error = error.localizedDescription }
         }
     }
-    /// Without it the Mac sends the whole list again.
-    private func forgetMark() { if let folder { try? FileManager.default.removeItem(at: folder.appendingPathComponent(Self.etagName)) } }
 
     // MARK: What one changes from here
 
@@ -332,12 +356,15 @@ struct LibraryNote: Codable, Identifiable {
 
     /// The passages marked in all the articles. What is already here stays when the Mac does not answer.
     func refreshMarks(using gallery: GalleryModel) async throws {
-        struct Payload: Decodable { let items: [MarkedArticle]; let total: Int }
+        struct Payload: Decodable, Sendable { let items: [MarkedArticle]; let total: Int }
         let revision = gallery.connectionRevision
-        let fresh = try JSONDecoder().decode(Payload.self, from: await gallery.chatRequest(["zotero", "highlights"], timeout: 30))
+        await opened()
+        let data = try await gallery.chatRequest(["zotero", "highlights"], timeout: 30)
+        let fresh = try await Task.detached { try JSONDecoder().decode(Payload.self, from: data) }.value
         guard !Task.isCancelled, gallery.connectionRevision == revision else { return }
         marked = fresh.items; markedTotal = fresh.total
-        try store(JSONEncoder().encode(fresh.items), name: "marks.json")
+        guard let folder else { throw CocoaError(.fileWriteUnknown) }
+        try await keeper.keep(fresh.items, in: folder)
     }
     /// Cached PDFs are trimmed, least recently opened first, from above the
     /// limit down to the target. Replaceable in tests.
@@ -445,7 +472,27 @@ struct LibraryNote: Codable, Identifiable {
     }
     private func store(_ data: Data, name: String) throws {
         guard let folder else { throw CocoaError(.fileWriteUnknown) }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUnlessOpen])
+        try LibraryKeeper.write(data, to: folder.appendingPathComponent(name))
+    }
+}
+
+/// Writes what the Mac says of Zotero, one reply after the other, away from the
+/// screen: thousands of articles take a moment to encode.
+private actor LibraryKeeper {
+    static func write(_ data: Data, to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+    func keep(_ articles: [LibraryArticle], _ collections: [LibraryCollection], _ libraries: [LibraryRoot], mark: String?, named name: String, in folder: URL) throws {
+        // Without its mark the Mac sends the whole list again: it goes first, and comes back last.
+        let kept = folder.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: kept)
+        try Self.write(JSONEncoder().encode(articles), to: folder.appendingPathComponent("articles.json"))
+        try Self.write(JSONEncoder().encode(collections), to: folder.appendingPathComponent("collections.json"))
+        try Self.write(JSONEncoder().encode(libraries), to: folder.appendingPathComponent("libraries.json"))
+        if let mark, !mark.isEmpty { try Self.write(Data(mark.utf8), to: kept) }
+    }
+    func keep(_ marked: [MarkedArticle], in folder: URL) throws {
+        try Self.write(JSONEncoder().encode(marked), to: folder.appendingPathComponent("marks.json"))
     }
 }

@@ -28,12 +28,12 @@ pub(super) async fn library(State(state): State<GatewayState>, headers: HeaderMa
     guard_headers(&state, &headers).await?;
     require_device(&state, &headers, Scope::FilesRead).await?;
     let dir = state.inner.lock().await.config.atelier_dir.clone();
-    let (etag, body) = read(&state, move |library| {
+    read(&state, move |library| {
         // La révision d'abord : un changement pendant la lecture en donnera une autre.
         let revision = library.revision();
         let search = Search::of(&dir).missed;
         let etag = format!("\"2-{revision}-{:x}-{}\"", hacher(&search), query.collection_id.unwrap_or(0));
-        if if_none_match_fresh(&headers, &etag) { return Some((etag, None)); }
+        if if_none_match_fresh(&headers, &etag) { return Some(replies::json(&headers, Some(etag), None)); }
         let catalogue = library.catalogue().ok()?;
         let marks = library.marques();
         let items: Vec<Value> = ancien::notices(&catalogue, "").into_iter()
@@ -62,13 +62,8 @@ pub(super) async fn library(State(state): State<GatewayState>, headers: HeaderMa
         let libraries: Vec<Value> = catalogue.bibliotheques.iter()
             .map(|b| json!({"id": b.id, "name": b.nom, "group": b.groupe.is_some()})).collect();
         let body = json!({"items": items, "collections": collections, "libraries": libraries});
-        Some((etag, Some(body.to_string())))
-    }).await?;
-    let answer = Response::builder().header(header::ETAG, etag).header(header::CACHE_CONTROL, "private, no-cache");
-    Ok(match body {
-        Some(body) => answer.header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(body)),
-        None => answer.status(StatusCode::NOT_MODIFIED).body(axum::body::Body::empty()),
-    }.unwrap())
+        Some(replies::json(&headers, Some(etag), Some(body.to_string())))
+    }).await
 }
 
 /// La dernière recherche de PDF, telle que le Mac la garde (`zotero_pdfs`) :
@@ -205,10 +200,10 @@ pub(super) async fn search(State(state): State<GatewayState>, headers: HeaderMap
 }
 
 /// Tous les surlignés, article par article, le dernier touché d'abord.
-pub(super) async fn highlights(State(state): State<GatewayState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+pub(super) async fn highlights(State(state): State<GatewayState>, headers: HeaderMap) -> ApiResult<Response> {
     guard_headers(&state, &headers).await?;
     require_device(&state, &headers, Scope::FilesRead).await?;
-    read(&state, |library| {
+    read(&state, move |library| {
         let catalogue = library.catalogue().ok()?;
         let marks = library.marques();
         let mut items: Vec<_> = catalogue.notices.iter()
@@ -224,6 +219,6 @@ pub(super) async fn highlights(State(state): State<GatewayState>, headers: Heade
             room -= found.len();
             shown.push(json!({"key": item.cle, "annotations": found}));
         }
-        Some(json!({"items": shown, "total": total}))
-    }).await.map(Json)
+        Some(replies::json(&headers, None, Some(json!({"items": shown, "total": total}).to_string())))
+    }).await
 }

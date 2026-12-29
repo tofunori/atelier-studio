@@ -98,24 +98,7 @@ struct HomeFeed: Equatable {
         var feed = HomeFeed()
         /// A chat without a project works in a folder of its own.
         func place(_ thread: RemoteChatModel.Thread) -> String { thread.projectId.map { folders.contains($0) ? "" : $0 } ?? "" }
-        var requests: [String: Waiting] = [:]
-        for thread in threads {
-            for request in thread.attention?.requests ?? [] where !answered.contains(request.requestId) {
-                // A specialist's request also shows in the chat that called it: keep that one.
-                if requests[request.requestId]?.thread?.parentId == nil, requests[request.requestId] != nil { continue }
-                requests[request.requestId] = Waiting(kind: .request(request), thread: thread, at: (request.at ?? 0) / 1000)
-            }
-            if thread.attention?.paused == true {
-                feed.waiting.append(Waiting(kind: .paused, thread: thread, at: thread.repliedAt?.timeIntervalSince1970 ?? 0))
-            }
-        }
-        feed.waiting += requests.values
-        feed.waiting += reviews.map { Waiting(kind: .review($0), thread: nil, at: ($0.at ?? 0) / 1000) }
-        // An assistant stopped on a question comes first, then what can wait.
-        feed.waiting.sort { left, right in
-            let ranks = (rank(left), rank(right))
-            return ranks.0 == ranks.1 ? (left.at, left.id) < (right.at, right.id) : ranks.0 < ranks.1
-        }
+        feed.waiting = pending(threads: threads, reviews: reviews, answered: answered)
         let asking = Set(threads.filter { !($0.attention?.requests ?? []).allSatisfy { answered.contains($0.requestId) } }.map(\.conversationID))
         feed.working = conversations.filter { $0.running && !asking.contains($0.conversationID) && $0.parentId == nil }
         let busy = Set(feed.working.map(\.conversationID))
@@ -125,14 +108,35 @@ struct HomeFeed: Equatable {
         }
         let pinned = quiet.filter { preferences.settings.pinned.contains($0.conversationID) }
         let others = quiet.filter { !preferences.settings.pinned.contains($0.conversationID) }
-        feed.recent = newest(pinned) + newest(others).prefix(max(0, limit - pinned.count))
+        feed.recent = pinned.newestFirst() + others.newestFirst().prefix(max(0, limit - pinned.count))
         return feed
+    }
+    /// What waits for an answer, alone: the bar under the screens asks for
+    /// nothing else, and need not sort every chat to know.
+    static func pending(threads: [RemoteChatModel.Thread], reviews: [DocumentReviewNotice], answered: Set<String>) -> [Waiting] {
+        var waiting: [Waiting] = []
+        var requests: [String: Waiting] = [:]
+        for thread in threads {
+            for request in thread.attention?.requests ?? [] where !answered.contains(request.requestId) {
+                // A specialist's request also shows in the chat that called it: keep that one.
+                if requests[request.requestId]?.thread?.parentId == nil, requests[request.requestId] != nil { continue }
+                requests[request.requestId] = Waiting(kind: .request(request), thread: thread, at: (request.at ?? 0) / 1000)
+            }
+            if thread.attention?.paused == true {
+                waiting.append(Waiting(kind: .paused, thread: thread, at: thread.repliedAt?.timeIntervalSince1970 ?? 0))
+            }
+        }
+        waiting += requests.values
+        waiting += reviews.map { Waiting(kind: .review($0), thread: nil, at: ($0.at ?? 0) / 1000) }
+        // An assistant stopped on a question comes first, then what can wait.
+        waiting.sort { left, right in
+            let ranks = (rank(left), rank(right))
+            return ranks.0 == ranks.1 ? (left.at, left.id) < (right.at, right.id) : ranks.0 < ranks.1
+        }
+        return waiting
     }
     private static func rank(_ item: Waiting) -> Int {
         switch item.kind { case .request: 0; case .paused: 1; case .review: 2 }
-    }
-    private static func newest(_ threads: [RemoteChatModel.Thread]) -> [RemoteChatModel.Thread] {
-        threads.sorted { ($0.lastActivity ?? .distantPast, $0.id) > ($1.lastActivity ?? .distantPast, $1.id) }
     }
 }
 
@@ -160,10 +164,10 @@ struct HomeFeed: Equatable {
     @ObservationIgnored private var reviewsMissing: UUID?
     @ObservationIgnored private var lastReviews = Date.distantPast
     @ObservationIgnored private var lastRuns = Date.distantPast
-    @ObservationIgnored private var saved: Data?
+    @ObservationIgnored private var lastCopy: Copy?
 
-    struct Copy: Codable {
-        struct Project: Codable { let id: String; let name: String }
+    struct Copy: Codable, Sendable {
+        struct Project: Codable, Equatable, Sendable { let id: String; let name: String }
         var threads: [RemoteChatModel.Thread]
         var projects: [Project]
         var at: Date
@@ -178,8 +182,20 @@ struct HomeFeed: Equatable {
         reviews = []; reach = .unknown; tailscaleOff = false; calculations = CalculationsModel()
         project = nil; opened = nil; failures = [:]
         lastReviews = .distantPast; lastRuns = .distantPast
+        lastCopy = nil
     }
-    static func discardCopy() { try? FileManager.default.removeItem(at: file) }
+    /// One copy after the other, away from the screen.
+    private nonisolated static let writing = DispatchQueue(label: "atelier.home.copy", qos: .utility)
+    nonisolated static func discardCopy() { writing.async { try? FileManager.default.removeItem(at: file) } }
+    private nonisolated static func write(_ copy: Copy, to file: URL) {
+        writing.async {
+            guard let data = try? JSONEncoder().encode(copy) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+    /// Returns once every copy asked for is on disk.
+    nonisolated static func written() { writing.sync {} }
     /// What was on screen last time, without what only a live Mac can answer.
     func restore(into workspace: WorkspaceModel, from file: URL = HomeModel.file) {
         guard workspace.chat.threads.isEmpty, workspace.gallery.connected,
@@ -199,9 +215,11 @@ struct HomeFeed: Equatable {
         let chat = workspace.chat, assistants = RemoteChatModel.ProviderList(providers: chat.providers, accepts: chat.accepts)
         let copy = Copy(threads: threads, projects: projects, at: seenAt ?? .now,
                         assistants: chat.providers.isEmpty ? nil : assistants, assistantsAt: chat.providersAt)
-        guard let data = try? JSONEncoder().encode(copy) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        // The step of a running chat changes every few seconds, and is not kept.
+        if let last = lastCopy, copy.at.timeIntervalSince(last.at) < 60, last.threads == copy.threads,
+           last.projects == copy.projects, last.assistantsAt == copy.assistantsAt { return }
+        lastCopy = copy
+        Self.write(copy, to: file)
     }
 
     /// One reading. Chats every time, documents and computations less often.

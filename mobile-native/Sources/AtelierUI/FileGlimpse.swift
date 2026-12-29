@@ -115,6 +115,7 @@ struct FilePreview: View {
     }
 
     @ViewBuilder private func drawn(_ k: CGFloat, _ size: CGSize) -> some View {
+        let image = self.image ?? gallery.knownMiniature(of: item, side: width)
         if item.ext == "ipynb", let glimpse, let image { notebook(glimpse, image, k, size) }
         else if let image { picture(image, size) }
         else if let glimpse {

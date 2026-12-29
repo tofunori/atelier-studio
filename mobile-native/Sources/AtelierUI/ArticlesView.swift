@@ -37,7 +37,7 @@ struct ArticlesView: View {
     private func load() async { if !workspace.chat.isPreview { await library.refresh(using: workspace.gallery) } }
 
     @ViewBuilder private var nothing: some View {
-        if library.busy { WorkRing().frame(maxWidth: .infinity).padding(.top, 60) }
+        if library.busy || library.opening { WorkRing().frame(maxWidth: .infinity).padding(.top, 60) }
         else if library.error == nil && workspace.home.reach != .asleep { EmptyNote(title: "Aucun article", detail: "Ta bibliothèque Zotero du Mac s’affiche ici.").padding(.top, 24) }
     }
     @ViewBuilder private var places: some View {

@@ -53,8 +53,6 @@ import SwiftUI
         max(settings.opened[group.id] ?? .distantPast, group.threads.compactMap(\.lastActivity).max() ?? .distantPast)
     }
     nonisolated static func date(_ string: String?) -> Date? {
-        guard let string else { return nil }
-        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string))
-            ?? (try? Date.ISO8601FormatStyle().parse(string))
+        string.flatMap(MacDate.parse)
     }
 }
