@@ -17,9 +17,10 @@ export function PhraseModelRow({ s, ws, save }: { s: Settings; ws: WebSocket | n
   useEffect(() => {
     if (ws?.readyState !== 1) return;
     const hear = (event: MessageEvent) => {
-      const { type, providers } = JSON.parse(event.data);
-      if (type !== "providerStatus" || !Array.isArray(providers)) return;
-      setAgents(AGENTS.flatMap((id) => providers.filter((row: ProviderCatalogRow) => row.id === id && row.ok)));
+      const message: { type?: string; providers?: ProviderCatalogRow[] } | null = JSON.parse(event.data);
+      if (message?.type !== "providerStatus" || !Array.isArray(message.providers)) return;
+      const { providers } = message;
+      setAgents(AGENTS.flatMap((id) => providers.filter((row) => row.id === id && row.ok)));
     };
     ws.addEventListener("message", hear);
     ws.send(JSON.stringify({ type: "providerStatus" }));
