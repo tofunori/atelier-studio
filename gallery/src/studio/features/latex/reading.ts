@@ -587,8 +587,13 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let arrive: (() => void) | null = null;
   const land = (): void => { arrive?.(); arrive = null; rest.near(); };
 
-  /** Tenir la place a pu arrêter un défilement doux : il repart d'où il est. */
-  const resume = (): void => { if (heading && !heading.strayed) revealSourceLine(heading.line); };
+  /** Tenir la place a pu arrêter un défilement doux : il repart d'où il est. On
+   *  s'approchait déjà du même passage : s'en éloigner, c'est toujours partir. */
+  const resume = (): void => {
+    if (!heading || heading.strayed) return;
+    const {line, nearing} = heading;
+    if (revealSourceLine(line)) heading.nearing ||= nearing;
+  };
   let late = false;
   /** Onglet caché : la fenêtre garde sa taille, plus rien d'autre n'en a. */
   const offScreen = (): boolean => !options.right.clientHeight && doc.documentElement.clientHeight > 0;

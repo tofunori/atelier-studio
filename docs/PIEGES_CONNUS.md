@@ -916,10 +916,11 @@ au-dessus poussait donc la ligne lue), ou l'on corrigeait deux images trop tard.
   (`shownLines`). Écrire `scrollTop`, même à sa propre valeur, arrête un
   défilement doux en cours.
 - En Lecture, la page qui défile vers un passage compte pour ce passage (`heading`),
-  tant qu'elle s'en approche. Deux pièges. Le défilement d'avant court encore une
+  tant qu'elle s'en approche. Trois pièges. Le défilement d'avant court encore une
   image ou deux après qu'on en a demandé un autre : s'éloigner au départ ne veut pas
-  dire qu'on a emmené la page ailleurs. Et un passage déjà à l'écran n'arrête pas une
-  page qui s'en va : il faut l'y rappeler. Chromium sous Linux ne montre pas le
+  dire qu'on a emmené la page ailleurs. Un passage déjà à l'écran n'arrête pas une
+  page qui s'en va : il faut l'y rappeler. Et une page qui se recale puis repart
+  (`resume`) garde ce qu'elle savait de sa route. Chromium sous Linux ne montre pas le
   premier, sauf avec `--disable-lcd-text --enable-prefer-compositing-to-lcd-text`,
   qui le font défiler à part de la page, comme sur le Mac.
 - Une ligne de plus de 20 000 caractères n'est pas dessinée en entier et sa

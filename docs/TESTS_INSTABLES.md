@@ -486,6 +486,25 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Reproduire** : Chromium défile comme sur le Mac avec `--disable-lcd-text
   --enable-prefer-compositing-to-lcd-text`. Le même essai, six à la fois :
   12 échecs sur 60 avant, 0 sur 60 après. Sans ces options, 0 sur 60 même avant.
+- **Vu une quatrième fois**, le 2026-12-29 : job 162190370178 (PR #350, e2e 2/2,
+  projet `webkit-scroll`), « 1 / 1 » au lieu de « 1 / 2 ». Encore un défaut de
+  l'app. Quand du texte change de hauteur en route, la page se recale et repart
+  (`resume`). Elle oubliait alors qu'elle s'approchait déjà : l'emmener ailleurs à
+  cet instant passait pour l'élan d'un défilement d'avant, et la touche décidait le
+  passage 55, hors de l'écran. Elle s'en souvient maintenant.
+- **Mesures** : l'essai « leaving a trip that just started again… » provoque ce
+  moment. Chromium avec les options du Mac, cinq à la fois : 30 échecs sur 30
+  avant, 0 sur 30 après. Ce moment n'a pas été filmé sur la CI : le lien avec ce
+  rouge vient du symptôme, identique.
+
+### `gallery/tests/e2e/latex_diff_place.spec.ts` — « in Reading mode, turning back on the way shows that passage again, and the key decides it » (banc WebKitGTK du cloud)
+
+- **Vu** : au cloud, pas encore sur la CI, le 2026-12-29. Quatre jeux à la fois :
+  2 échecs sur 40 avec le code de main, 2 sur 40 avec la correction ci-dessus.
+- **Symptôme** : après la décision, la page s'arrête à 954 px du passage suivant
+  (`Expected: 0, Received: 954`).
+- **Cause** : inconnue.
+- **Statut** : ouvert. Propriétaire et échéance à fixer par Thierry.
 
 ### `tests/visual/chat-defilement.spec.ts` — « redescendre à la fin reprend le suivi »
 
