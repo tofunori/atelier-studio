@@ -42,10 +42,23 @@ trap cleanup EXIT
 # shellcheck source=../relance-app.sh
 source "$SCRIPT"
 
+# Fausse app : une copie de sleep. Selon sa version, macOS tue au lancement soit
+# la copie simple, soit la copie signée de nouveau : garder celle qui démarre.
+fake_app() {
+  cp "$(command -v sleep)" "$1" || return 1
+  "$1" 0 2>/dev/null && return 0
+  rm -f "$1"
+  cp "$(command -v sleep)" "$1" || return 1
+  codesign --force --sign - "$1" 2>/dev/null
+  "$1" 0 2>/dev/null && return 0
+  echo "la fausse app ne démarre pas : $1" >&2
+  exit 1
+}
+
 # --- Faux Atelier --------------------------------------------------------
 
 mkdir -p "$SERVERS"
-cp "$(command -v sleep)" "$WORK/$RELANCE_NOM_APP"
+fake_app "$WORK/$RELANCE_NOM_APP"
 # Serveur de chat : lance un faux CLI dans son propre groupe (comme
 # process_group(0) côté Rust), qui lance lui-même un enfant, puis un faux
 # calcul détaché, lui aussi en groupe propre et stdio sur /dev/null (comme
@@ -153,6 +166,25 @@ start_fake_atelier
 (stop_atelier) >/dev/null 2>&1
 check "arrêt : un processus étranger n'est pas touché" 'alive "$BYSTANDER"'
 kill -KILL "$BYSTANDER" 2>/dev/null
+
+# Un serveur MCP dont le CLI est mort : dans le groupe de l'app, sans parent.
+# L'app a ici son propre groupe, comme lancée par `open`.
+rm -f "$WORK/mcp"
+python3 -c '
+import os, subprocess, sys
+os.setpgrp()
+subprocess.run(["bash", "-c", "sleep 300 >/dev/null 2>&1 & echo $! >\"$1\"", "_", sys.argv[2]])
+os.execv(sys.argv[1], [sys.argv[1], "300"])
+' "$WORK/$RELANCE_NOM_APP" "$WORK/mcp" &
+APP_ALONE=$!
+echo "$APP_ALONE" >>"$PIDS_FILE"
+disown "$APP_ALONE"
+tries=0
+while { [ ! -s "$WORK/mcp" ] || [ -z "$(app_pids)" ]; } && [ "$tries" -lt 40 ]; do sleep 0.1; tries=$((tries + 1)); done
+MCP_PID="$(cat "$WORK/mcp")"
+check "orphelin : dans le groupe de l'app, hors de ses descendants" '[ "$(pgid_of "$MCP_PID")" = "$APP_ALONE" ] && ! descendants "$APP_ALONE" | grep -qx "$MCP_PID"'
+(stop_atelier) >"$WORK/stop4.out" 2>&1
+check "orphelin : arrêté avec l'app" '[ $? = 0 ] && ! alive "$APP_ALONE" && ! alive "$MCP_PID"'
 
 # --- Lancé depuis Atelier ? ---------------------------------------------
 
@@ -264,7 +296,8 @@ check "retour sans précédente : refus, courante intacte" '[ $? = 1 ] && [ "$(i
 # Comme /Applications/Atelier.app (DMG) ou le target/ d'un autre worktree.
 OTHER_BUNDLE="$WORK/Autre dossier/Atelier.app"
 mkdir -p "$OTHER_BUNDLE/Contents/MacOS"
-cp "$(command -v sleep)" "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP"
+# Reprendre celle qui démarre : macOS refuse de réécrire dans une .app lancée.
+cp "$WORK/$RELANCE_NOM_APP" "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP"
 "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP" 300 &
 OTHER_PID=$!
 echo "$OTHER_PID" >>"$PIDS_FILE"

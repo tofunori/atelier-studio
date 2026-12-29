@@ -51,6 +51,10 @@ pas ».
   en groupe propre ce qui **doit survivre** à une relance : calculs détachés
   (`atelier-run`), jobs `nohup … &` du terminal intégré, noyaux, outils. Le
   script les laisse vivre et les liste.
+  Un processus sans parent resté dans le groupe **de l'app** (serveur MCP dont
+  le CLI est mort) est arrêté, lui : il survivrait sous le nom
+  `Atelier.garde`, et macOS redemanderait sans fin l'accès à Documents, chaque
+  accord effaçant l'autre (vécu le 2026-12-29).
 - Les serveurs écrivent leurs journaux dans `~/Library/Logs/Atelier/`
   (`studio-server.log`, `gallery-<port>.log`, 5 Mo par fichier, trois anciens
   gardés), y compris la trace d'un panic.
