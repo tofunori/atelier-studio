@@ -259,7 +259,7 @@ struct ProjectFilePicker: View {
     @State private var loading = true
     @State private var problem: String?
     private var shown: [GalleryArtifact] {
-        items.filter { $0.isImage == figures && $0.archive != true && (query.isEmpty || $0.name.localizedStandardContains(query) || ($0.folder ?? "").localizedStandardContains(query)) }
+        items.filter { $0.isPicture == figures && $0.archive != true && (query.isEmpty || $0.name.localizedStandardContains(query) || ($0.folder ?? "").localizedStandardContains(query)) }
     }
     var body: some View {
         let gallery = workspace.gallery, shown = shown

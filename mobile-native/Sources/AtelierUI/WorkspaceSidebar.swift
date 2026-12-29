@@ -89,8 +89,8 @@ struct WorkspaceSidebar: View {
     @ViewBuilder private func places(waiting: Int) -> some View {
         let running = workspace.home.calculations.runs.filter(\.live).count
         place("À traiter", "tray", count: waiting, selected: workspace.pad?.talk == .home) { workspace.select(.home) }
-        place("Fichiers", "folder") { workspace.select(.files) }
-        place("Articles", "books.vertical") { workspace.library.shelf = .library; workspace.select(.articles) }
+        place("Galerie", "square.grid.2x2") { workspace.select(.files) }
+        place("Bibliothèque", "books.vertical") { workspace.library.shelf = .library; workspace.select(.articles) }
         place("Surlignés", "highlighter") { workspace.library.shelf = .marks; workspace.select(.articles) }
         place("Calculs", "gauge.with.needle", count: running) { workspace.open(.calculations) }
     }

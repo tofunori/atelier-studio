@@ -6,10 +6,12 @@
 mod attention;
 pub mod auth;
 pub mod error;
+mod glimpse;
 pub mod hostcheck;
 pub mod notify;
 pub mod pairing_code;
 pub mod path_policy;
+mod picture;
 pub mod rate_limit;
 pub mod routes;
 pub mod scopes;

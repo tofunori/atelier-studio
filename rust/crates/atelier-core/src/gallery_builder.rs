@@ -251,7 +251,7 @@ pub fn image_thumb_key(path: &Path, mtime: u64) -> String {
 /// svg à w=480 (`gallery.rs:436-443` : suffixe `:svg-rsvg`, jamais présent
 /// dans `image_thumb_key`). Le builder ne génère pas ces vignettes — cette
 /// clé sert uniquement à les marquer `live` pour le GC.
-fn image_thumb_key_svg(path: &Path, mtime: u64) -> String {
+pub fn image_thumb_key_svg(path: &Path, mtime: u64) -> String {
     let mut hash = Md5::new();
     hash.update(format!("{}:{mtime}:480:svg-rsvg", path.to_string_lossy()));
     hex::encode(hash.finalize())

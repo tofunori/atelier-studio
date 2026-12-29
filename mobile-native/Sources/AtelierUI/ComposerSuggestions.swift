@@ -181,7 +181,7 @@ extension GalleryArtifact {
     var stem: String { (name as NSString).deletingPathExtension }
     /// « Figure, figures/2024 »
     var caption: String {
-        let kind = isImage ? "Figure" : ext == "pdf" ? "PDF" : ["tex", "docx", "md", "txt"].contains(ext) ? "Document" : ["csv", "tsv"].contains(ext) ? "Tableau" : ext == "ipynb" ? "Cahier" : "Code"
+        let kind = isPicture ? "Figure" : ext == "pdf" ? "PDF" : ["tex", "docx", "md", "txt"].contains(ext) ? "Document" : ["csv", "tsv"].contains(ext) ? "Tableau" : ext == "ipynb" ? "Cahier" : "Code"
         return [kind, folder ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
@@ -213,10 +213,15 @@ struct FileTile: View {
 extension GalleryModel {
     /// A picture of a figure or of a PDF's first page, small. `nil` when there is none.
     func miniature(of item: GalleryArtifact, side: CGFloat) async -> UIImage? {
-        guard item.isImage || item.ext == "pdf", item.libraryKey == nil else { return nil }
+        guard item.isImage || Self.thumbnailTypes.contains(item.ext), item.libraryKey == nil else { return nil }
         let pixels = Int(side * 3)
         do {
             if let small = try await thumbnail(item) { return await ArtifactPreviewRenderer.shared.render(small, pdf: false, maxPixelSize: pixels) }
+            if item.ext == "ipynb", let data = item.data, let drawn = FileGlimpse.picture(ofNotebook: data) {
+                return await ArtifactPreviewRenderer.shared.render(drawn, pdf: false, maxPixelSize: pixels)
+            }
+            // The other kinds need the Mac to draw them.
+            guard item.isImage || item.ext == "pdf" else { return nil }
             guard item.data != nil || item.size <= 5 * 1024 * 1024 else { return nil }
             return await ArtifactPreviewRenderer.shared.render(try await contents(item), pdf: item.ext == "pdf", maxPixelSize: pixels)
         } catch { return nil }

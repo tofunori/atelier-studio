@@ -17,6 +17,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var size: Int = 0
     var annotationRegion: FigureRegion?
     var favorite: Bool? = nil
+    var status: FileStatus? = nil
     /// The Mac's listing tag (size and modification time): changes with the file.
     var version: String? = nil
     /// Folder inside the project ("" at its root): tells apart files that share a name.
@@ -37,7 +38,8 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         if ext == "tex" { return "LaTeX" }
         return "Texte"
     }
-    var supported: Bool { kind != "Texte" || ["docx", "txt", "md", "ipynb", "csv", "tsv", "json", "py", "r", "bib", "yaml", "yml", "toml", "swift", "js", "jsx", "ts", "tsx", "rs", "sh", "bash", "html", "css", "svg", "sty", "cls"].contains(ext) }
+    /// Opens in a screen of the app. The others open as the system shows them.
+    var supported: Bool { kind != "Texte" || ["docx", "txt", "md", "ipynb", "csv", "tsv", "json", "py", "r", "bib", "yaml", "yml", "toml", "swift", "js", "jsx", "ts", "tsx", "rs", "jl", "sh", "bash", "html", "htm", "css", "svg", "sty", "cls"].contains(ext) }
 }
 
 @MainActor @Observable final class GalleryModel {
@@ -54,7 +56,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     private struct Projects: Decodable { let projects: [Project] }
     /// A file as the Mac lists it.
     struct Listed: Decodable {
-        let fileId: String; let name: String; let size: Int; let favorite: Bool?
+        let fileId: String; let name: String; let size: Int; let favorite: Bool?; let status: String?
         let etag: String?; let modifiedAt: Double?
         let folder: String?; let archive: Bool?
         let figureVersion: Int?
@@ -64,12 +66,26 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         let items: [Listed]
         let nextOffset: Int?
         let snapshot: String?
+        /// Absent from a Mac that knows neither the statuses nor the views.
+        let views: [View]?
+        struct View: Decodable {
+            let id: String; let label: String; let extensions: [String]
+            let favorites: Bool; let status: String; let folder: String
+            var saved: SavedView {
+                SavedView(id: id, label: label, formats: Set(extensions.map { FileFormat.of($0).id }),
+                          statuses: Set([FileStatus(rawValue: status)].compactMap { $0 }), favorites: favorites, folder: folder)
+            }
+        }
     }
     private struct Pair: Decodable { let token: String }
     var localItems: [GalleryArtifact] = [] { didSet { files = ProjectFiles(localItems + remoteItems) } }
     var remoteItems: [GalleryArtifact] = [] { didSet { files = ProjectFiles(localItems + remoteItems) } }
-    /// The same files, arranged as the « Fichiers » tab shows them.
+    /// How many files the projects one looked at hold, and when the last one changed.
+    private(set) var seen: [String: (count: Int, latest: Date?)] = [:]
+    /// The same files, arranged as the gallery shows them.
     private(set) var files = ProjectFiles([])
+    /// The views saved in the Mac's gallery. `nil`: this Mac says nothing of them, nor of the statuses.
+    private(set) var macViews: [SavedView]?
     var projects: [Project] = []
     /// Those one opened in Atelier, as opposed to the folders of single chats.
     var namedProjects: [Project] { projects.filter { !$0.isWorkFolder } }
@@ -79,8 +95,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var connectionRevision = UUID()
     var busy = false
     private var refreshID = UUID()
-    private var favoriteRevision = 0
+    private var markRevision = 0
+    /// What was marked here, until a listing older than the mark can no longer undo it.
     private var favoriteUpdates: [String: (revision: Int, on: Bool)] = [:]
+    private var statusUpdates: [String: (revision: Int, status: FileStatus?)] = [:]
     @ObservationIgnored private var projectsRequestID = UUID()
     var error: String?
     var hasAddress: Bool { baseURL != nil }
@@ -93,10 +111,12 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     private var token = ""
     private var identities: [String: UUID] = [:]
     @ObservationIgnored private var cache = ArtifactDataCache()
-    /// Connection on which the Mac turned out to lack `remote/v1/thumb`.
-    @ObservationIgnored private var thumbnailRouteMissing: UUID?
-    /// Thumbnails the Mac declined, by cache key, with the time a retry is allowed.
-    @ObservationIgnored private var thumbnailRefusals: [String: Date] = [:]
+    /// Routes the Mac turned out to lack, with the connection on which it was seen.
+    @ObservationIgnored private var missingRoutes: [String: UUID] = [:]
+    /// Previews the Mac declined, by cache key, with the time a retry is allowed.
+    @ObservationIgnored private var refusals: [String: Date] = [:]
+    /// First lines already read, by cache key.
+    @ObservationIgnored private var glimpses: [String: FileGlimpse] = [:]
     private let session: URLSession
 
     init(address: URL, token: String, session: URLSession) {
@@ -143,7 +163,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         baseURL = nil; token = ""; connected = false; error = nil
         connectionRevision = UUID()
         remoteItems = []; cache = ArtifactDataCache(); identities = [:]; projects = []; selectedProject = ""
-        favoriteUpdates = [:]; thumbnailRefusals = [:]
+        favoriteUpdates = [:]; statusUpdates = [:]; refusals = [:]; glimpses = [:]; macViews = nil; seen = [:]
     }
     /// The same file keeps the same identity, whichever list names it.
     func identity(project: String, file: String) -> UUID {
@@ -167,7 +187,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         baseURL = url; token = paired.token; connected = true
         connectionRevision = UUID()
         remoteItems = []; cache = ArtifactDataCache(); identities = [:]; projects = []; selectedProject = ""
-        favoriteUpdates = [:]; thumbnailRefusals = [:]
+        favoriteUpdates = [:]; statusUpdates = [:]; refusals = [:]; glimpses = [:]; macViews = nil; seen = [:]
         do { try await loadProjects() }
         catch {
             // Pairing and credential rotation already succeeded. Keep that usable
@@ -198,15 +218,20 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         guard refreshID == requestID, !Task.isCancelled else { return }
         guard !selectedProject.isEmpty else { remoteItems = []; return }
         let project = selectedProject
-        let startingFavoriteRevision = favoriteRevision
-        if remoteItems.contains(where: { $0.projectID != project }) { remoteItems.removeAll { $0.projectID != project } }
+        let startingRevision = markRevision
+        if remoteItems.contains(where: { $0.projectID != project }) { remoteItems.removeAll { $0.projectID != project }; macViews = nil }
         do {
-            let items = try await galleryItems(project)
+            let (items, views) = try await galleryListing(project)
             try Task.checkCancellation()
             guard selectedProject == project, refreshID == requestID else { return }
+            macViews = views
+            let current = items.filter { $0.archive != true }
+            seen[project] = (current.count, current.compactMap(\.modifiedAt).max().map(Date.init(timeIntervalSince1970:)))
             remoteItems = items.map {
                 var item = artifact($0, project: project)
-                if let update = favoriteUpdates[project + ":" + $0.fileId], update.revision > startingFavoriteRevision { item.favorite = update.on }
+                let key = project + ":" + $0.fileId
+                if let update = favoriteUpdates[key], update.revision > startingRevision { item.favorite = update.on }
+                if let update = statusUpdates[key], update.revision > startingRevision { item.status = update.status }
                 return item
             }
         } catch is CancellationError {} catch {
@@ -215,7 +240,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     }
     func artifact(_ item: Listed, project: String) -> GalleryArtifact {
         GalleryArtifact(id: identity(project: project, file: item.fileId), name: item.name, fileID: item.fileId, projectID: project, size: item.size,
-                        favorite: item.favorite, version: item.version, folder: item.folder, archive: item.archive,
+                        favorite: item.favorite, status: item.status.flatMap(FileStatus.init(rawValue:)), version: item.version, folder: item.folder, archive: item.archive,
                         modifiedAt: item.modifiedAt.map(Date.init(timeIntervalSince1970:)), versions: item.figureVersion)
     }
     private(set) var favoriteRequests: Set<String> = []
@@ -226,11 +251,34 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         struct Result: Decodable { let favorite: Bool }
         let data = try await chatRequest(["file", id, "favorite"], body: ["on": on])
         let result = try JSONDecoder().decode(Result.self, from: data)
-        favoriteRevision += 1
-        favoriteUpdates[(item.projectID ?? "") + ":" + id] = (favoriteRevision, result.favorite)
-        for index in remoteItems.indices where remoteItems[index].fileID == id && remoteItems[index].projectID == item.projectID {
-            remoteItems[index].favorite = result.favorite
+        markRevision += 1
+        favoriteUpdates[(item.projectID ?? "") + ":" + id] = (markRevision, result.favorite)
+        if let index = place(of: item) { remoteItems[index].favorite = result.favorite }
+    }
+    /// The gallery shows the status at once, and the former one again when the Mac declines it.
+    func setStatus(_ item: GalleryArtifact, to status: FileStatus?) async throws {
+        guard let id = item.fileID, let index = place(of: item), remoteItems[index].status != status else { return }
+        let key = (item.projectID ?? "") + ":" + id, former = remoteItems[index].status
+        markRevision += 1
+        let revision = markRevision
+        statusUpdates[key] = (revision, status)
+        remoteItems[index].status = status
+        do { _ = try await chatRequest(["file", id, "status"], body: ["status": status?.rawValue ?? NSNull()]) }
+        catch {
+            // A later choice stands.
+            if statusUpdates[key]?.revision == revision {
+                statusUpdates[key] = nil
+                if let index = place(of: item) { remoteItems[index].status = former }
+            }
+            throw error
         }
+        markRevision += 1
+        if statusUpdates[key]?.revision == revision { statusUpdates[key] = (markRevision, status) }
+    }
+    /// What a Mac would have said, for the screens shown without one.
+    func pretend(views: [SavedView], seen: [String: (count: Int, latest: Date?)]) { macViews = views; self.seen = seen }
+    private func place(of item: GalleryArtifact) -> Int? {
+        remoteItems.firstIndex { $0.fileID == item.fileID && $0.projectID == item.projectID }
     }
     /// A local import must remain readable after the file provider revokes
     /// access or changes its file. Keep large PDFs on private, file-backed
@@ -281,22 +329,68 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         cache.insert(data, for: key)
         return data
     }
-    /// File types the Mac renders into a thumbnail (`GET /remote/v1/thumb`).
-    static let thumbnailTypes: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "pdf"]
-    /// A small PNG (at most 480 px) the Mac renders for an image or a PDF, so
-    /// the grid needs neither the whole file nor the 5 MB preview limit.
-    /// `nil`: the Mac offers none for this file (another type, a file imported
-    /// on the iPhone, a Mac without the route), so the caller previews the file
-    /// itself. A thrown error: the Mac declined it, and the placeholder stays.
+    /// File types the Mac renders into a thumbnail (`GET /remote/v1/thumb`):
+    /// pictures, figures, first pages, the figure of a notebook, and the web
+    /// pages its own gallery already photographed.
+    static let thumbnailTypes: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "pdf", "svg", "ipynb", "html"]
+    /// A small PNG (at most 480 px) the Mac renders, so the grid needs neither
+    /// the whole file nor the 5 MB preview limit. `nil`: the Mac offers none
+    /// for this file (another type, a file imported on the iPhone, a Mac
+    /// without the route), so the caller previews the file itself. A thrown
+    /// error: the Mac declined it.
     func thumbnail(_ item: GalleryArtifact) async throws -> Data? {
         guard item.data == nil, let id = item.fileID, Self.thumbnailTypes.contains(item.ext) else { return nil }
-        let revision = connectionRevision
-        guard thumbnailRouteMissing != revision else { return nil }
-        let key = "thumb:" + cacheKey(item, id: id) + ":" + (item.version ?? "")
+        let key = previewKey("thumb", item, id: id)
         if let data = cache.value(for: key) { return data }
-        if let retry = thumbnailRefusals[key], retry > Date() { throw GalleryError.missingFile }
+        guard let data = try await preview("thumb", item, id: id, key: key, holds: Self.isSmallPicture) else { return nil }
+        cache.insert(data, for: key)
+        return data
+    }
+    /// The first lines or the first cells of a file. `nil`: nothing to show of it.
+    func glimpse(_ item: GalleryArtifact) async -> FileGlimpse? {
+        guard FileGlimpse.types.contains(item.ext) else { return nil }
+        guard let id = item.fileID else { return item.data.flatMap { FileGlimpse(local: $0, ext: item.ext) } }
+        let key = previewKey("glimpse", item, id: id)
+        if let known = glimpses[key] { return known }
+        let found: FileGlimpse?
+        if let data = item.data { found = FileGlimpse(local: data, ext: item.ext) }
+        else {
+            let data = try? await preview("glimpse", item, id: id, key: key) { (try? JSONDecoder().decode(FileGlimpse.self, from: $0)) != nil }
+            found = data.flatMap { try? JSONDecoder().decode(FileGlimpse.self, from: $0) }
+        }
+        if glimpses.count >= 800 { glimpses.removeAll() }
+        glimpses[key] = found
+        return found
+    }
+    func keep(_ glimpse: FileGlimpse, for item: GalleryArtifact) {
+        if let id = item.fileID { glimpses[previewKey("glimpse", item, id: id)] = glimpse }
+    }
+    /// A figure drawn large by the Mac. `nil`: this Mac only gives its source.
+    func drawing(_ item: GalleryArtifact) async throws -> Data? {
+        guard item.ext == "svg", item.data == nil, let id = item.fileID else { return nil }
+        let key = previewKey("picture", item, id: id)
+        if let data = cache.value(for: key) { return data }
+        guard let data = try? await preview("picture", item, id: id, key: key, holds: Self.isPicture) else {
+            try Task.checkCancellation()
+            return nil
+        }
+        cache.insert(data, for: key)
+        return data
+    }
+    private static func isPicture(_ data: Data) -> Bool {
+        CGImageSourceCreateWithData(data as CFData, nil).map { CGImageSourceGetCount($0) > 0 } == true
+    }
+    private static func isSmallPicture(_ data: Data) -> Bool { data.count <= 4 * 1024 * 1024 && isPicture(data) }
+    private func previewKey(_ route: String, _ item: GalleryArtifact, id: String) -> String {
+        route + ":" + cacheKey(item, id: id) + ":" + (item.version ?? "")
+    }
+    /// What `route` says of a file. `nil` on a Mac older than the route.
+    private func preview(_ route: String, _ item: GalleryArtifact, id: String, key: String, holds: (Data) -> Bool) async throws -> Data? {
+        let revision = connectionRevision
+        guard missingRoutes[route] != revision else { return nil }
+        if let retry = refusals[key], retry > Date() { throw GalleryError.missingFile }
         guard let baseURL else { throw GalleryError.invalidAddress }
-        var url = baseURL.appendingPathComponent("remote/v1/thumb").appendingPathComponent(id)
+        var url = baseURL.appendingPathComponent("remote/v1").appendingPathComponent(route).appendingPathComponent(id)
         // The Mac ignores `v`: a changed file simply gets a new cache entry.
         if let version = item.version, !version.isEmpty { url.append(queryItems: [URLQueryItem(name: "v", value: version)]) }
         var request = URLRequest(url: url)
@@ -308,36 +402,29 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         let explained = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) != nil
         if (status == 404 || status == 405) && !explained {
             // No JSON error: this Mac predates the route. Ask again after re-pairing.
-            thumbnailRouteMissing = revision
+            missingRoutes[route] = revision
             return nil
         }
         guard (200..<300).contains(status) else {
             // 404 unavailable or 400 too large hold for this version of the
             // file; 503 (the Mac is busy) and 429 may be asked again later.
-            thumbnailRefusals[key] = [429, 503].contains(status) ? Date().addingTimeInterval(60) : Date.distantFuture
+            refusals[key] = [429, 503].contains(status) ? Date().addingTimeInterval(60) : Date.distantFuture
             throw GalleryError.server(status)
         }
-        guard data.count <= 4 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) > 0 else {
+        guard holds(data) else {
             // An older Mac may answer an unknown path with its web page.
-            thumbnailRouteMissing = revision
+            missingRoutes[route] = revision
             return nil
         }
-        cache.insert(data, for: key)
         return data
-    }
-    func previewText(_ item: GalleryArtifact) async throws -> String {
-        if let data = item.data { return String(decoding: data.prefix(65_536), as: UTF8.self) }
-        guard let id = item.fileID else { throw GalleryError.missingFile }
-        if let data = cache.value(for: cacheKey(item, id: id)) { return String(decoding: data.prefix(65_536), as: UTF8.self) }
-        if item.size == 0 { return "" }
-        let data = try await remoteContents(item, range: "bytes=0-65535")
-        return String(decoding: data.prefix(65_536), as: UTF8.self)
     }
     func composerFiles(project: String) async throws -> [GalleryArtifact] {
         try await galleryItems(project).map { artifact($0, project: project) }
     }
     private func galleryItems(_ project: String, finding fileID: String? = nil) async throws -> [Listed] {
+        try await galleryListing(project, finding: fileID).items
+    }
+    private func galleryListing(_ project: String, finding fileID: String? = nil) async throws -> (items: [Listed], views: [SavedView]?) {
         var items: [Listed] = []
         var offset = 0
         var snapshot: String?
@@ -348,8 +435,8 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             let page = try JSONDecoder().decode(Index.self, from: data)
             snapshot = page.snapshot
             items.append(contentsOf: page.items.filter { seen.insert($0.fileId).inserted })
-            if let fileID, items.contains(where: { $0.fileId == fileID }) { return items }
-            guard let next = page.nextOffset else { return items }
+            if let fileID, items.contains(where: { $0.fileId == fileID }) { return (items, nil) }
+            guard let next = page.nextOffset else { return (items, page.views?.map(\.saved)) }
             guard next > offset else { throw GalleryError.message("La liste des fichiers s’est arrêtée en route. Réessaie.") }
             offset = next
         }
@@ -401,7 +488,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
                 let items = try await galleryItems(project, finding: id)
                 if items.contains(where: { $0.fileId == id }) { return id }
             }
-            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouve-le dans Fichiers ; ton message est gardé.")
+            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouve-le dans la galerie ; ton message est gardé.")
         }
         guard let baseURL, var data = item.data else { throw GalleryError.attachmentTooLarge }
         var name = item.name
@@ -421,7 +508,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     private func cacheKey(_ item: GalleryArtifact, id: String) -> String {
         "\(connectionRevision):\(item.projectID ?? ""):\(id)"
     }
-    func invalidate(_ item: GalleryArtifact) { if let id = item.fileID { cache.remove(cacheKey(item, id: id)) } }
+    func invalidate(_ item: GalleryArtifact) {
+        guard let id = item.fileID else { return }
+        cache.remove(cacheKey(item, id: id)); cache.remove(previewKey("picture", item, id: id))
+    }
     func chatRequest(_ components: [String], body: [String: Any]? = nil, timeout: TimeInterval = 20, query: [URLQueryItem] = [], method: String = "POST") async throws -> Data {
         guard let baseURL else { throw GalleryError.invalidAddress }
         var url = baseURL.appendingPathComponent("remote/v1")

@@ -87,8 +87,8 @@ import XCTest
     func testAScreenAlreadyOpenIsReturnedToNeverStackedTwice() {
         var path = WorkspacePath(tab: .home, routes: []).opening(.chat).opening(.document).opening(.chat)
         XCTAssertEqual(path.routes, [.chat])
-        path = WorkspacePath(tab: .files, routes: [.folder("figures"), .document]).showing(.gallery)
-        XCTAssertEqual(path, WorkspacePath(tab: .files, routes: [.folder("figures")]))
+        path = WorkspacePath(tab: .files, routes: [.search, .document]).showing(.gallery)
+        XCTAssertEqual(path, WorkspacePath(tab: .files, routes: [.search]))
         XCTAssertEqual(path.surface, .gallery)
         XCTAssertEqual(path.showing(.home), WorkspacePath(tab: .home, routes: []))
     }

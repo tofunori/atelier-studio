@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -61,6 +62,7 @@ public struct AtelierRootView: View {
         .sheet(isPresented: $workspace.newChatRequested) { NewChatView(workspace: workspace) }
         .sheet(isPresented: $workspace.chatPickerRequested) { ConversationPicker(workspace: workspace) }
         .sheet(item: $workspace.offered) { OfferedFileSheet(workspace: workspace, file: $0) }
+        .quickLookPreview($workspace.glanced)
         .sheet(item: $workspace.settingsRequested) { SettingsSheet(workspace: workspace, page: $0) }
         .overlay {
             if connecting {

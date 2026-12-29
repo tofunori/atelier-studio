@@ -95,27 +95,54 @@ final class FilesTests: XCTestCase {
         GalleryArtifact(name: name, folder: folder, archive: archive, modifiedAt: Date(timeIntervalSince1970: 1_000_000 - age))
     }
 
-    func testFilesAreArrangedByWhatOneDoesWithThem() {
+    func testTheFoldersAreATreeThatCountsWhatIsBelow() {
         let files = ProjectFiles([
-            file("trace.py", "figures", age: 1), file("fig1.png", "figures", age: 30), file("figure_2.pdf", "figures/essais", age: 5),
-            file("chapitre1.docx", "manuscrit", age: 10), file("article.tex", "manuscrit", age: 2), file("vieux.tex", "_archives", age: 0, archive: true)
+            file("trace.py", "figures", age: 1), file("fig1.png", "figures", age: 30), file("figure_2.pdf", "figures/essais", age: 5), file("lisezmoi.md"),
+            file("a.png", "fig/x/y", age: 2), file("vieux.tex", "_archives", archive: true)
         ])
-        XCTAssertEqual(files.figures.map(\.name), ["figure_2.pdf", "fig1.png"], "The latest first")
-        XCTAssertEqual(files.documents.map(\.name), ["article.tex", "chapitre1.docx"], "Neither the scripts nor the copies")
-        XCTAssertEqual(files.folders, ["figures", "manuscrit"])
-        XCTAssertEqual(files.content(of: "figures").folders, ["essais"])
-        XCTAssertEqual(files.content(of: "figures").files.map(\.name), ["fig1.png", "trace.py"])
-        XCTAssertEqual(files.content(of: "_archives").files.count, 0)
-        XCTAssertEqual(files.content(of: "_archives", archives: true).files.count, 1)
+        XCTAssertEqual(files.total, 5); XCTAssertEqual(files.archived, 1)
+        XCTAssertEqual(files.folders.map(\.path), ["fig", "figures"], "Two folders that share a start are not mixed, and copies have none")
+        XCTAssertEqual(files.folders[1].count, 3); XCTAssertEqual(files.folders[1].children.map(\.name), ["essais"])
+        XCTAssertEqual(files.folders[0].children.first?.children.first, ProjectFiles.Folder(path: "fig/x/y", count: 1, children: []))
     }
-    func testFoldersThatShareAStartAreNotMixed() {
-        XCTAssertEqual(ProjectFiles.children(of: "fig", in: [file("a.png", "figures/x"), file("b.png", "fig/y")]), ["y"])
+    @MainActor func testTheShelfCountsTheFormatsOfTheFolder() {
+        let files = ProjectFiles([file("a.png", "figures", age: 3), file("b.png", "figures", age: 1), file("c.svg", "figures/essais", age: 2), file("d.csv", "resultats"), file("e.zzz", "figures")])
+        var filter = GalleryFilterState(formats: ["png"], folder: "figures")
+        var content = GalleryShelf.make(files, filter: filter, order: .name)
+        XCTAssertEqual(content.count, 2)
+        XCTAssertEqual(content.formats.map { "\($0.id) \($0.count)" }, ["png 2", "svg 1", "zzz 1"], "The other formats stay on offer")
+        XCTAssertEqual(content.sections.flatMap(\.items).map(\.name), ["a.png", "b.png"])
+        filter.formats = ["csv"]
+        content = GalleryShelf.make(files, filter: filter, order: .recent)
+        XCTAssertEqual(content.count, 0); XCTAssertTrue(content.sections.isEmpty)
+        XCTAssertTrue(content.formats.contains { $0.id == "csv" && $0.count == 0 }, "What one chose can be taken back")
     }
-    func testFiguresAreGroupedUnderTheFolderTouchedLast() {
-        let files = ProjectFiles([file("a.png", "un", age: 9), file("b.png", "deux", age: 1), file("c.png", "un", age: 20)])
-        let groups = ProjectFiles.groups(files.figures)
-        XCTAssertEqual(groups.map(\.folder), ["deux", "un"])
-        XCTAssertEqual(groups[1].items.map(\.name), ["a.png", "c.png"])
+    func testFilesAreUnderTheirTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Toronto"))
+        func day(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 12) -> Date { calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour)) ?? .distantPast }
+        let now = day(2026, 12, 29, 9)
+        func title(_ date: Date?) -> String { GallerySection.time(date, now: now, calendar: calendar) }
+        XCTAssertEqual(title(day(2026, 12, 29, 0)), "Aujourd’hui"); XCTAssertEqual(title(day(2026, 12, 28, 23)), "Cette semaine")
+        XCTAssertEqual(title(day(2026, 12, 22)), "Plus tôt en décembre"); XCTAssertEqual(title(day(2026, 11, 30)), "Novembre")
+        XCTAssertEqual(title(day(2025, 12, 29)), "Décembre 2025"); XCTAssertEqual(title(nil), "Sans date")
+        let items = [day(2026, 12, 29, 8), day(2026, 12, 27), day(2026, 12, 26)].enumerated().map { GalleryArtifact(name: "\($0.offset).png", modifiedAt: $0.element) }
+        XCTAssertEqual(GallerySection.arrange(items, by: .recent, now: now, calendar: calendar).map { $0.items.count }, [1, 2])
+    }
+    func testFilesAreUnderTheFolderTouchedLast() {
+        let files = ProjectFiles([file("a.png", "un", age: 9), file("b.png", "deux", age: 1), file("c.png", "un", age: 20), file("d.png", age: 30)])
+        let sections = GallerySection.arrange(files.all, by: .folder)
+        XCTAssertEqual(sections.map(\.title), ["deux", "un", "Racine du projet"])
+        XCTAssertEqual(sections[1].items.map(\.name), ["a.png", "c.png"])
+    }
+    func testAFileOnTheDeviceSaysItsFirstWords() throws {
+        func glimpse(_ text: String, _ ext: String) -> FileGlimpse? { FileGlimpse(local: Data(text.utf8), ext: ext) }
+        XCTAssertEqual(glimpse("# Notes\n\n- **Un** point\n", "md"), FileGlimpse(kind: .note, title: "Notes", lines: ["Un point"]))
+        XCTAssertEqual(glimpse("région;albédo\nCôte;0,48\n", "csv"), FileGlimpse(kind: .table, rows: [["région", "albédo"], ["Côte", "0,48"]]))
+        XCTAssertEqual(glimpse("\\documentclass{article}\n\\begin{document}\n\nLa neige.\n", "tex")?.lines.first, "La neige.")
+        XCTAssertEqual(glimpse("\nimport os\n", "py")?.lines.first, "import os")
+        XCTAssertNil(glimpse("<html></html>", "html"), "A web page needs the Mac")
+        XCTAssertNil(glimpse("a\0b", "txt"))
     }
 
     @MainActor func testSearchReadsAnExcerptOfTheMac() throws {

@@ -41,31 +41,62 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(gallery.remoteItems.first?.favorite, true)
         XCTAssertTrue(gallery.favoriteRequests.isEmpty)
     }
-    func testPythonAndFavoritesFiltersCombineWithSearch() throws {
-        let python = GalleryArtifact(name: "scripts/Model.PY", fileID: "a", projectID: "p", favorite: true)
-        XCTAssertEqual(python.kind, "Python")
-        XCTAssertTrue(python.supported)
+    func testFiltersAddUp() throws {
+        let python = GalleryArtifact(name: "scripts/Model.PY", fileID: "a", projectID: "p", favorite: true, status: .candidate, folder: "scripts")
+        XCTAssertEqual(python.format.name, "Python"); XCTAssertTrue(python.supported)
+        let table = GalleryArtifact(name: "Model.csv", favorite: true)
         var filter = GalleryFilterState()
-        filter.type = "Python"; filter.favoritesOnly = true; filter.query = "model"
-        XCTAssertTrue(filter.matches(python))
-        XCTAssertFalse(filter.matches(GalleryArtifact(name: "Model.py")))
-        XCTAssertFalse(filter.matches(GalleryArtifact(name: "Model.pdf", favorite: true)))
-        filter.query = "unrelated"
-        XCTAssertFalse(filter.matches(python))
+        XCTAssertEqual(filter.count, 0); XCTAssertTrue(filter.matches(python)); XCTAssertTrue(filter.matches(table))
+        filter.toggle("py"); filter.favorites = true
+        XCTAssertEqual(filter.count, 2)
+        XCTAssertTrue(filter.matches(python)); XCTAssertFalse(filter.matches(table)); XCTAssertFalse(filter.matches(GalleryArtifact(name: "Model.py")))
+        // Another format adds its files: it takes nothing away.
+        filter.toggle("csv"); XCTAssertTrue(filter.matches(table)); XCTAssertTrue(filter.matches(python))
+        filter.toggle(FileStatus.chosen); XCTAssertFalse(filter.matches(python))
+        filter.toggle(FileStatus.candidate); XCTAssertTrue(filter.matches(python)); XCTAssertFalse(filter.matches(table), "A file without a status answers to none")
+        filter.folder = "figures"; XCTAssertFalse(filter.matches(python))
+        filter.clear(); XCTAssertEqual(filter, GalleryFilterState(folder: "figures"), "The folder stays")
         let legacy = try JSONDecoder().decode(GalleryArtifact.self, from: JSONEncoder().encode(GalleryArtifact(name: "old.py")))
-        XCTAssertNil(legacy.favorite)
+        XCTAssertNil(legacy.favorite); XCTAssertNil(legacy.status)
     }
-    func testArchivedCopiesStayHiddenUntilAskedAndFoldersAreSearchable() {
+    func testArchivedCopiesStayHiddenUntilAsked() {
         let current = GalleryArtifact(name: "results_en.tex", fileID: "a", projectID: "p", folder: "manuscrit/journal", archive: false)
         let backup = GalleryArtifact(name: "results_en.tex", fileID: "b", projectID: "p", folder: "_archives/2026-10-19_chiffres_TS", archive: true)
         // A Mac older than the flag sends neither field: the file stays visible.
         let older = GalleryArtifact(name: "results_en.tex", fileID: "c", projectID: "p")
         var filter = GalleryFilterState()
         XCTAssertEqual([current, backup, older].filter(filter.matches).map(\.fileID), ["a", "c"])
-        filter.showArchives = true
+        filter.archives = true
         XCTAssertEqual([current, backup, older].filter(filter.matches).map(\.fileID), ["a", "b", "c"])
-        filter.query = "journal"
+        filter.folder = "manuscrit"
         XCTAssertEqual([current, backup, older].filter(filter.matches).map(\.fileID), ["a"])
+    }
+    func testAWholeFamilyIsChosenThenLeft() {
+        var filter = GalleryFilterState(formats: ["png", "py"])
+        filter.toggle(all: ["png", "svg"]); XCTAssertEqual(filter.formats, ["png", "svg", "py"])
+        filter.toggle(all: ["png", "svg"]); XCTAssertEqual(filter.formats, ["py"])
+    }
+    func testFormatsAreThoseOfTheMac() {
+        XCTAssertEqual(["jpeg", "JPG", "markdown", "htm", "mov", "xls"].map { FileFormat.of($0).id }, ["jpg", "jpg", "md", "html", "mp4", "xlsx"])
+        XCTAssertEqual(FileFormat.of("docx").name, "Word")
+        XCTAssertEqual(FileFormat.of("toml").name, "TOML"); XCTAssertEqual(FileFormat.of("toml").family, .data)
+        XCTAssertEqual(FileFormat.of("").name, "Sans extension")
+        XCTAssertTrue(GalleryArtifact(name: "carte.svg").isFigure); XCTAssertTrue(GalleryArtifact(name: "fig3.pdf").isFigure); XCTAssertFalse(GalleryArtifact(name: "manuscrit.pdf").isFigure)
+        XCTAssertFalse(GalleryArtifact(name: "regions.xlsx").supported, "The system shows it")
+    }
+    func testAViewIsAppliedRecognizedAndKept() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "views-" + UUID().uuidString))
+        var filter = GalleryFilterState(folder: "figures", archives: true)
+        let figures = SavedView.common[0]
+        filter.apply(figures)
+        XCTAssertEqual(filter, GalleryFilterState(formats: ["png", "svg", "pdf"], folder: "figures"), "A view without a folder leaves one where one is")
+        XCTAssertTrue(filter.shows(figures))
+        filter.toggle("csv"); XCTAssertFalse(filter.shows(figures))
+        let own = SavedView(id: "1", label: "Mes tableaux", formats: ["csv"], statuses: [.chosen], favorites: true, folder: "resultats", own: true)
+        SavedView.keep([own], for: "p1", in: defaults)
+        XCTAssertEqual(SavedView.kept(for: "p1", in: defaults), [own]); XCTAssertEqual(SavedView.kept(for: "p2", in: defaults), [])
+        filter.apply(own); XCTAssertEqual(filter.folder, "resultats"); XCTAssertTrue(filter.shows(own))
+        SavedView.keep([], for: "p1", in: defaults); XCTAssertEqual(SavedView.kept(for: "p1", in: defaults), [])
     }
 
     func testRemoteCacheEvictsLeastRecentlyUsedBytesAndRejectsOversizedEntry() {
@@ -1032,6 +1063,46 @@ final class MacServicesTests: XCTestCase {
         do { _ = try await library.pdf("KEY2", using: gallery); XCTFail("No copy to fall back on") } catch {}
     }
 
+    @MainActor func testTheMacSaysItsViewsItsStatusesAndTheFirstWordsOfAFile() async throws {
+        let gallery = makeGallery(RoutesProtocol.self, host: "routes.test"), routes = RoutesProtocol.state
+        gallery.connected = true; gallery.projects = [.init(projectId: "p", name: "P")]; gallery.selectedProject = "p"
+        routes.reset([
+            "/remote/v1/gallery/p": (200, #"{"items":[{"fileId":"f1","name":"a.png","size":3,"modifiedAt":1727000000,"status":"candidate"},{"fileId":"f2","name":"b.tex","size":4,"modifiedAt":1727000100}],"views":[{"id":"final","label":"Pour l’article","extensions":["png"],"favorites":false,"status":"final","folder":"figures"}]}"#),
+            "/remote/v1/file/f1/status": (200, #"{"status":"final"}"#),
+            "/remote/v1/glimpse/f2": (200, #"{"kind":"code","lines":["La neige."]}"#)
+        ])
+        await gallery.refresh()
+        XCTAssertNil(gallery.error)
+        XCTAssertEqual(gallery.remoteItems.first?.status, .candidate)
+        XCTAssertEqual(gallery.macViews, [SavedView(id: "final", label: "Pour l’article", formats: ["png"], statuses: [.chosen], folder: "figures")])
+        XCTAssertEqual(gallery.seen["p"]?.count, 2); XCTAssertEqual(gallery.seen["p"]?.latest, Date(timeIntervalSince1970: 1_727_000_100))
+        let figure = try XCTUnwrap(gallery.remoteItems.first), text = try XCTUnwrap(gallery.remoteItems.last)
+        try await gallery.setStatus(figure, to: .chosen)
+        XCTAssertEqual(gallery.remoteItems.first?.status, .chosen)
+        // The first words are asked for once.
+        for _ in 0..<2 {
+            let glimpse = await gallery.glimpse(text)
+            XCTAssertEqual(glimpse, FileGlimpse(kind: .code, lines: ["La neige."]))
+        }
+        XCTAssertEqual(routes.count("/remote/v1/glimpse/f2"), 1)
+    }
+    @MainActor func testARefusedStatusGoesBackAndAnOlderMacHasNone() async throws {
+        let gallery = makeGallery(RoutesProtocol.self, host: "older.test"), routes = RoutesProtocol.state
+        gallery.connected = true; gallery.projects = [.init(projectId: "p", name: "P")]; gallery.selectedProject = "p"
+        routes.reset(["/remote/v1/gallery/p": (200, #"{"items":[{"fileId":"f1","name":"a.svg","size":3},{"fileId":"f2","name":"b.tex","size":4}]}"#)])
+        await gallery.refresh()
+        XCTAssertNil(gallery.macViews, "Neither statuses nor views to offer")
+        let drawing = try XCTUnwrap(gallery.remoteItems.first), text = try XCTUnwrap(gallery.remoteItems.last)
+        do { try await gallery.setStatus(drawing, to: .rejected); XCTFail("No route") } catch {}
+        XCTAssertNil(gallery.remoteItems.first?.status)
+        for _ in 0..<2 {
+            let glimpse = await gallery.glimpse(text), picture = try await gallery.drawing(drawing)
+            XCTAssertNil(glimpse); XCTAssertNil(picture)
+        }
+        // A Mac without the routes is asked once.
+        XCTAssertEqual(routes.count("/remote/v1/glimpse/f2"), 1); XCTAssertEqual(routes.count("/remote/v1/picture/f1"), 1)
+    }
+
     @MainActor func testPDFQuotaRemovesLeastRecentlyOpenedCopiesButNeverTheOpenedOne() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1258,6 +1329,26 @@ private final class ThumbnailProtocol: URLProtocol, @unchecked Sendable {
         } else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
         }
+    }
+    override func stopLoading() {}
+}
+
+/// Answers the routes it was given, and a bare 404 to the others.
+private final class RoutesProtocol: URLProtocol, @unchecked Sendable {
+    final class State: @unchecked Sendable {
+        private let lock = NSLock()
+        private var routes: [String: (status: Int, body: String)] = [:]
+        private var paths: [String] = []
+        func reset(_ routes: [String: (Int, String)]) { lock.withLock { self.routes = routes.mapValues { (status: $0.0, body: $0.1) }; paths = [] } }
+        func answer(_ path: String) -> (status: Int, body: String) { lock.withLock { paths.append(path); return routes[path] ?? (status: 404, body: "") } }
+        func count(_ path: String) -> Int { lock.withLock { paths.filter { $0 == path }.count } }
+    }
+    static let state = State()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let answer = Self.state.answer(request.url?.path ?? "")
+        stubReply(self, status: answer.status, body: Data(answer.body.utf8), headers: ["Content-Type": "application/json"])
     }
     override func stopLoading() {}
 }

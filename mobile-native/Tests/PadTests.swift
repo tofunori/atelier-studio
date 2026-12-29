@@ -37,10 +37,10 @@ final class PadTests: XCTestCase {
 
     @MainActor func testTheWorkKeepsItsWayBackWhileTheChatMoves() {
         let workspace = workspace()
-        workspace.select(.files); workspace.open(.folder("figures"))
+        workspace.select(.files); workspace.open(.search)
         workspace.surface = .chat
-        workspace.open(.folder("figures/explorations"))
-        XCTAssertEqual(workspace.pad?.work.routes, [.folder("figures"), .folder("figures/explorations")])
+        workspace.open(.articles)
+        XCTAssertEqual(workspace.pad?.work.routes, [.search, .articles])
         XCTAssertEqual(workspace.pad?.talk, .chat)
         // The calculations open over the work, and never push the chat away.
         workspace.open(.calculations)

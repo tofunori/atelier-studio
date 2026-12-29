@@ -226,7 +226,9 @@ private struct FigureActions: View {
     private func write(_ item: GalleryArtifact?) -> URL? {
         guard let item, let picture else { return nil }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("atelier-partage", isDirectory: true)
-        let url = folder.appendingPathComponent(figure.attachment?.name ?? item.name)
+        // What is on screen is a picture, even of a drawing.
+        let name = figure.attachment?.name ?? item.name
+        let url = folder.appendingPathComponent(item.ext == "svg" ? (name as NSString).deletingPathExtension + ".png" : name)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try picture.write(to: url, options: .atomic)

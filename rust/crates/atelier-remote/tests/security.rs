@@ -1493,6 +1493,43 @@ async fn generated_image_save_uses_thread_project_and_requires_write_scope() {
 }
 
 #[tokio::test]
+async fn a_status_and_the_saved_views_are_those_of_the_desktop_gallery() {
+    let (h, admin, host) = boot().await;
+    let base = h.base_url();
+    let (_, token) = pair_device(&base, &admin, &host, "status").await;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("fig3.svg"), b"<svg/>").unwrap();
+    std::fs::write(root.path().join("survol.mp4"), b"film").unwrap();
+    let state_path = root.path().join(".fig_state.json");
+    std::fs::write(&state_path, json!({"favs": ["fig3.svg"], "workflow": {"fig3.svg": "draft", "autre.png": "final"}, "filePresets": [
+        {"id": "a", "label": "Brouillons", "extensions": ["png", "svg"], "view": {"status": "draft", "folder": "figs"}},
+        {"id": "b", "label": "Collection", "extensions": ["png"], "view": {"collection": "Figures"}},
+        {"id": "c", "label": "Cahiers", "extensions": ["ipynb"]},
+    ]}).to_string()).unwrap();
+    let pid = h.state.inner.lock().await.projects.register_project(root.path(), None).project_id;
+    let url = format!("{base}/remote/v1/gallery/{pid}");
+    let get = || async { client().get(&url).header("host", &host).header("x-atelier-device-token", &token).send().await.unwrap().json::<Value>().await.unwrap() };
+    let index = get().await;
+    assert_eq!(index["views"], json!([
+        {"id": "a", "label": "Brouillons", "extensions": ["png", "svg"], "favorites": false, "status": "draft", "folder": "figs"},
+        {"id": "c", "label": "Cahiers", "extensions": ["ipynb"], "favorites": false, "status": "", "folder": ""},
+    ]), "une vue que l'iPhone ne sait pas suivre n'est pas montrée");
+    let item = |index: &Value, name: &str| index["items"].as_array().unwrap().iter().find(|item| item["name"] == name).unwrap().clone();
+    assert_eq!((&item(&index, "fig3.svg")["status"], &item(&index, "survol.mp4")["kind"]), (&json!("draft"), &json!("video")));
+    let status_url = format!("{base}/remote/v1/file/{}/status", item(&index, "fig3.svg")["fileId"].as_str().unwrap());
+    let set = |status: Value| client().post(&status_url).header("host", &host).header("x-atelier-device-token", &token).json(&json!({"status": status})).send();
+    assert_eq!(set(json!("final")).await.unwrap().status(), 200);
+    assert_eq!(item(&get().await, "fig3.svg")["status"], "final");
+    assert_eq!(set(json!("parfait")).await.unwrap().status(), 400);
+    assert_eq!(set(Value::Null).await.unwrap().status(), 200);
+    assert_eq!(item(&get().await, "fig3.svg")["status"], Value::Null);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!((&stored["workflow"], &stored["favs"]), (&json!({"autre.png": "final"}), &json!(["fig3.svg"])));
+    assert_eq!(client().post(&status_url).header("host", &host).json(&json!({"status": "final"})).send().await.unwrap().status(), 401);
+    h.shutdown().await;
+}
+
+#[tokio::test]
 async fn gallery_favorites_share_project_state_and_preserve_metadata() {
     let (h, admin, host) = boot().await;
     let base = h.base_url();

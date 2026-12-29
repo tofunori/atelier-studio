@@ -16,7 +16,7 @@ struct ArticlesView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ScreenTitle("Articles") {
+                ScreenTitle("Bibliothèque") {
                     Button { workspace.open(.articles) } label: {
                         Image(systemName: "magnifyingglass").font(.system(size: 19)).frame(width: 44, height: 44).contentShape(Rectangle())
                     }

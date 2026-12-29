@@ -11,7 +11,7 @@ L'historique des étapes et des validations est dans [REDESIGN.md](REDESIGN.md),
 ## Ce que fait l'app
 
 La refonte du 2026-12-28 (direction « A · Accueil ») tient en trois endroits,
-et tout le reste s'ouvre par-dessus : Accueil, Fichiers, Articles.
+et tout le reste s'ouvre par-dessus : Accueil, Galerie, Bibliothèque.
 
 - **Accueil** : ce qui attend une réponse (demande d'accord, question,
   modifications à relire), ce qui travaille, puis les chats récents. Une
@@ -20,8 +20,10 @@ et tout le reste s'ouvre par-dessus : Accueil, Fichiers, Articles.
   fichiers, citer un passage, arrêter, modifier un message, répondre aux
   demandes et aux questions. Un message écrit pendant une réponse, ou pendant
   que le Mac dort, part tout seul ensuite.
-- **Fichiers** : documents, figures et dossiers des projets. Une figure se
-  compare d'une version à l'autre et s'annote par zones.
+- **Galerie** : tous les fichiers d'un projet, chacun avec son aperçu, comme dans
+  la galerie du Mac. On les filtre par format, statut, favori et dossier, on les
+  trie, on garde ses filtres sous un nom. Une figure se compare d'une version à
+  l'autre et s'annote par zones.
 - **Documents** : Word, LaTeX, Markdown, cahiers, tableaux et code. Les
   modifications d'un assistant se relisent une à une, un passage se reformule.
   Le Mac écrit dans le Word ; l'iPhone lui dit quoi changer. Quand un texte a

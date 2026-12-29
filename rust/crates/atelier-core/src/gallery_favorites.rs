@@ -1,6 +1,6 @@
 //! Shared project favorites. The state lock covers each read/modify/write transaction.
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs::{File, OpenOptions}, io, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io, path::Path};
 
 pub fn lock(root: &Path) -> io::Result<File> {
     let path = root.join(".fig_state.lock");
@@ -37,6 +37,29 @@ pub fn set(root: &Path, relative: &str, on: bool) -> Result<(), Box<dyn std::err
     write(root, &value)?;
     Ok(())
 }
+/// Les statuts que la galerie connaît : brouillon, candidat, final, rejeté.
+pub const STATUSES: [&str; 4] = ["draft", "candidate", "final", "rejected"];
+/// Statut de chaque fichier, par chemin relatif (clé `workflow` de l'état).
+pub fn statuses(value: &Value) -> BTreeMap<String, String> {
+    value.get("workflow").and_then(Value::as_object).into_iter().flatten()
+        .filter_map(|(path, status)| Some((path.clone(), status.as_str().filter(|s| STATUSES.contains(s))?.to_owned())))
+        .collect()
+}
+/// Pose le statut d'un fichier, ou le retire (`None`). Les autres clés de
+/// l'état, et les statuts des autres fichiers, ne bougent pas.
+pub fn set_status(root: &Path, relative: &str, status: Option<&str>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _lock = lock(root)?;
+    let mut value = read(root)?;
+    if !value["workflow"].is_object() { value["workflow"] = json!({}); }
+    if let Some(workflow) = value["workflow"].as_object_mut() {
+        match status {
+            Some(status) => { workflow.insert(relative.into(), json!(status)); }
+            None => { workflow.remove(relative); }
+        }
+    }
+    write(root, &value)?;
+    Ok(())
+}
 /// Dossier des sauvegardes quotidiennes de `.fig_state.json` : sous
 /// `.fig_thumbs/`, à côté de `pdf_annots.json`, plutôt qu'un `backups/` à la
 /// racine du projet, au milieu des figures de Thierry.
@@ -68,6 +91,22 @@ mod tests {
     fn merge_preserves_remote_additions_and_removals() {
         assert_eq!(merge(&json!({"favs":["phone.py"]}), &json!(["old.pdf"]), &json!(["old.pdf","mac.py"])), json!(["mac.py","phone.py"]));
         assert_eq!(merge(&json!({"favs":["phone.py","old.pdf"]}), &json!(["old.pdf"]), &json!([])), json!(["phone.py"]));
+    }
+    #[test]
+    fn a_status_moves_alone() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".fig_state.json"),
+            r#"{"favs":["a.svg"],"workflow":{"a.svg":"draft","b.png":"final","c.png":"inventé"}}"#).unwrap();
+        set_status(root.path(), "a.svg", Some("candidate")).unwrap();
+        set_status(root.path(), "b.png", None).unwrap();
+        let state = read(root.path()).unwrap();
+        assert_eq!(statuses(&state), BTreeMap::from([("a.svg".into(), "candidate".into())]));
+        assert_eq!(state["workflow"]["c.png"], "inventé", "ce qu'on ne connaît pas reste");
+        assert_eq!(state["favs"], json!(["a.svg"]));
+        // un projet sans état encore
+        let bare = tempfile::tempdir().unwrap();
+        set_status(bare.path(), "x.pdf", Some("final")).unwrap();
+        assert_eq!(statuses(&read(bare.path()).unwrap())["x.pdf"], "final");
     }
     #[test]
     fn each_rewrite_keeps_the_day_backup_under_fig_thumbs() {

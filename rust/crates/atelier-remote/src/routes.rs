@@ -95,6 +95,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/interaction", post(interaction_msg))
         .route("/remote/v1/gallery/{project_id}", get(gallery_index))
         .route("/remote/v1/file/{file_id}/favorite", post(set_gallery_favorite))
+        .route("/remote/v1/file/{file_id}/status", post(set_gallery_status))
         .route(
             "/remote/v1/files/{project_id}/{*rel}",
             get(get_file_by_path),
@@ -104,6 +105,8 @@ pub fn router(state: GatewayState) -> Router {
             get(get_file_by_id).delete(trash_file_by_id),
         )
         .route("/remote/v1/thumb/{file_id}", get(thumb_routes::thumb))
+        .route("/remote/v1/glimpse/{file_id}", get(thumb_routes::glimpse))
+        .route("/remote/v1/picture/{file_id}", get(thumb_routes::picture))
         // Admin (loopback + admin token)
         .route("/remote/admin", get(admin_page))
         .route("/remote/admin/pairing/start", post(admin_pairing_start))
@@ -1294,21 +1297,59 @@ async fn gallery_index(
     let offset = query.offset.min(total);
     let mut page: Vec<Value> = items.iter().skip(offset).take(500).cloned().collect();
     let project = state.inner.lock().await.projects.get(&project_id).cloned().ok_or_else(|| ApiError::not_found("projet inconnu"))?;
-    let (favorites, versions) = tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::read(&project.root)
-        .map(|value| (atelier_core::gallery_favorites::favorites(&value), atelier_core::figure_history::counts(&project.root))))
+    let (favorites, statuses, views, versions) = tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::read(&project.root)
+        .map(|value| (atelier_core::gallery_favorites::favorites(&value), atelier_core::gallery_favorites::statuses(&value),
+            gallery_views(&value), atelier_core::figure_history::counts(&project.root))))
         .await.map_err(|_| ApiError::bad_request("gallery_state","Lecture interrompue"))?
         .map_err(|_| ApiError::bad_request("gallery_state","Lecture des favoris impossible"))?;
     let mut g = state.inner.lock().await;
     for item in &mut page {
         if let Some(rel) = item.as_object_mut().and_then(|obj| obj.remove("_relative")) {
             item["favorite"] = json!(favorites.contains(rel.as_str().unwrap_or_default()));
+            if let Some(status) = statuses.get(rel.as_str().unwrap_or_default()) { item["status"] = json!(status); }
             if let Some(count) = versions.get(rel.as_str().unwrap_or_default()) { item["figureVersion"] = json!(count); }
             g.projects.register_file(&project_id, rel.as_str().unwrap_or_default())?;
         }
     }
     let end = offset + page.len();
     Ok(Json(json!({"projectId": project_id, "count": page.len(), "total": total,
-        "snapshot": snapshot, "nextOffset": if end < total { Some(end) } else { None }, "items": page})))
+        "snapshot": snapshot, "nextOffset": if end < total { Some(end) } else { None }, "views": views, "items": page})))
+}
+
+/// The views saved in the Mac's gallery: a name and the formats it shows.
+/// One that also filters by something the phone does not know is left out,
+/// rather than shown with the wrong files.
+fn gallery_views(state: &Value) -> Vec<Value> {
+    state["filePresets"].as_array().into_iter().flatten().filter_map(|preset| {
+        let view = &preset["view"];
+        let says = |key: &str| view[key].as_str().unwrap_or_default();
+        if !says("collection").is_empty() || !says("query").is_empty() || view["rate"].as_u64().unwrap_or(0) > 0
+            || view["archive"] == true || view["hidden"] == true { return None; }
+        let status = says("status");
+        if !status.is_empty() && !atelier_core::gallery_favorites::STATUSES.contains(&status) { return None; }
+        Some(json!({"id": preset["id"].as_str()?, "label": preset["label"].as_str()?, "extensions": preset["extensions"].as_array()?,
+            "favorites": view["favorites"] == true, "status": status, "folder": says("folder")}))
+    }).take(40).collect()
+}
+
+#[derive(Deserialize)]
+struct StatusBody { status: Option<String> }
+async fn set_gallery_status(
+    State(state): State<GatewayState>, headers: HeaderMap,
+    Path(file_id): Path<String>, Json(body): Json<StatusBody>,
+) -> ApiResult<Json<Value>> {
+    guard_headers(&state, &headers).await?;
+    require_device(&state, &headers, Scope::GalleryRead).await?;
+    require_device(&state, &headers, Scope::FilesWrite).await?;
+    if body.status.as_deref().is_some_and(|status| !atelier_core::gallery_favorites::STATUSES.contains(&status)) {
+        return Err(ApiError::bad_request("invalid_status", "statut inconnu"));
+    }
+    let (project, _, relative) = state.inner.lock().await.projects.resolve_file_id(&file_id)?;
+    let status = body.status.clone();
+    tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::set_status(&project.root, &relative, status.as_deref()))
+        .await.map_err(|_| ApiError::bad_request("gallery_state", "Enregistrement interrompu"))?
+        .map_err(|_| ApiError::bad_request("gallery_state", "Enregistrement du statut impossible"))?;
+    Ok(Json(json!({"status": body.status})))
 }
 
 #[derive(Deserialize)]
@@ -1521,8 +1562,9 @@ fn gallery_kind(ext: &str) -> &'static str {
         "tex" | "bib" | "sty" | "cls" => "latex",
         "docx" => "word",
         "ipynb" => "notebook",
-        "md" | "txt" | "csv" | "json" | "yaml" | "yml" | "toml" => "data",
-        "rs" | "py" | "r" | "jl" | "ts" | "tsx" | "js" | "jsx" | "css" | "html" => "code",
+        "md" | "txt" | "csv" | "tsv" | "xlsx" | "xls" | "json" | "yaml" | "yml" | "toml" => "data",
+        "rs" | "py" | "r" | "jl" | "ts" | "tsx" | "js" | "jsx" | "css" | "html" | "sh" => "code",
+        "mp4" | "m4v" | "mov" => "video",
         _ => "other",
     }
 }

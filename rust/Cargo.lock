@@ -503,6 +503,7 @@ dependencies = [
  "atelier-workspace",
  "atelier-zotero",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "hex",
  "http-body-util",
@@ -510,6 +511,7 @@ dependencies = [
  "qrcodegen",
  "rand 0.8.7",
  "reqwest",
+ "resvg",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -522,6 +524,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zip",
 ]
 
 [[package]]

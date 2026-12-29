@@ -46,7 +46,7 @@ struct PhoneShell: View {
                         do { try await Task.sleep(for: .seconds(workspace.home.reach == .asleep ? 12 : 5)) } catch { return }
                     }
                 }
-        case .files: FilesView(workspace: workspace)
+        case .files: GalleryView(workspace: workspace)
         case .articles: ArticlesView(workspace: workspace)
         }
     }
@@ -114,9 +114,6 @@ struct RouteScreen: View {
             CalculationsView(workspace: workspace)
         case .calculation(let id): CalculationView(workspace: workspace, id: id)
         case .settings(let page): SettingsPageView(workspace: workspace, page: page) { workspace.open(.settings($0)) }
-        case .figures(let folder): FigureGalleryView(workspace: workspace, folder: folder)
-        case .documents: DocumentsView(workspace: workspace).navigationBarTitleDisplayMode(.inline)
-        case .folder(let folder): FolderView(workspace: workspace, folder: folder).navigationBarTitleDisplayMode(.inline)
         case .search: SearchView(workspace: workspace)
         case .articles: ArticleSearchView(workspace: workspace)
         }

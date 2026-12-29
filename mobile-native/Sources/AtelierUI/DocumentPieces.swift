@@ -531,14 +531,8 @@ struct DocumentMenu<Extra: View>: View {
             .sheet(item: $shared) { ShareSheet(file: $0).presentationDetents([.medium, .large]) }
     }
     private func share(_ item: GalleryArtifact) async {
-        do {
-            let data = try await workspace.gallery.contents(item)
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("atelier-partage", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent(item.name)
-            try data.write(to: url, options: .atomic)
-            shared = SharedFile(url: url)
-        } catch { workspace.documentError = error.localizedDescription }
+        do { shared = try await workspace.sharedCopy(of: item) }
+        catch { workspace.documentError = error.localizedDescription }
     }
 }
 

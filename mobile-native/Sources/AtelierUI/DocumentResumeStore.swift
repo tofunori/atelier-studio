@@ -81,7 +81,7 @@ actor DocumentResumeStore {
         if let sequence, sequence <= published { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let item = snapshot.artifact
-        guard snapshot.source == nil, item.ext == "pdf" || item.isImage,
+        guard snapshot.source == nil, item.ext == "pdf" || item.isPicture,
               item.data == nil || item.data == snapshot.bytes else {
             // Sources may contain an unsaved draft and a distinct original.
             // Keep their self-contained, backwards-compatible representation.
@@ -174,7 +174,7 @@ extension WorkspaceModel {
             // A closed PDF or image only needs a bookmark. Decode and check
             // the page range when the user actually returns to the document.
             let item = snapshot.artifact
-            if !snapshot.visible, snapshot.source == nil, item.ext == "pdf" || item.isImage {
+            if !snapshot.visible, snapshot.source == nil, item.ext == "pdf" || item.isPicture {
                 let origin: Surface = snapshot.article == nil ? .gallery : .articles
                 lastDocuments[origin] = OpenDocumentBookmark(artifact: item, data: snapshot.bytes, article: snapshot.article)
                 if item.ext == "pdf" {

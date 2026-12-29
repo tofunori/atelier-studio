@@ -199,7 +199,7 @@ struct SearchView: View {
                         if workspace.opening == hit.item.id { WorkRing() }
                     }
                 }
-                .buttonStyle(.atelierRow).disabled(!hit.item.supported).opacity(hit.item.supported ? 1 : 0.5)
+                .buttonStyle(.atelierRow)
             }
         }
         if !articles.isEmpty {

@@ -36,6 +36,11 @@ hex = "0.4"
 rand = "0.8"
 # Le code à viser pour associer un iPhone (MIT, sans dépendance).
 qrcodegen = "1.8"
+# L'aperçu d'une figure SVG, et le début d'un classeur ou d'un Word : sans
+# programme extérieur, pour que Mac et Linux montrent la même chose.
+resvg = "0.48"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 mime_guess = "2"
 http-body-util = { workspace = true }

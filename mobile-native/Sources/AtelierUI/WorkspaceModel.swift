@@ -225,7 +225,8 @@ final class WorkspaceModel {
         let retainedPendingRemote = pendingRemoteSources[item.id]
         let retainedUpdate = documentUpdates[item.id]
         let incomingFingerprint = item.ext == "pdf" ? PDFAnnotations.fingerprint(data) : ""
-        let incomingText = incomingFingerprint.isEmpty && !item.isImage ? String(data: data, encoding: .utf8) : nil
+        let drawn = item.isImage || item.isDrawing(data)
+        let incomingText = incomingFingerprint.isEmpty && !drawn ? String(data: data, encoding: .utf8) : nil
         if let saved = savedDocuments[item.id], saved.sourceAvailable,
            originalSources[item.id] != saved.source || originalSources[item.id] == incomingText {
             source = saved.source; sourceName = saved.sourceName; pdfName = saved.pdfName
@@ -307,6 +308,8 @@ final class WorkspaceModel {
     var home = HomeModel()
     /// The file being read from the Mac before it opens.
     var opening: UUID?
+    /// A copy the system shows, of a kind the app has no screen for.
+    var glanced: URL?
     var chatPreferences = ChatPreferences()
 
     var surface: Surface = .chat {
@@ -850,7 +853,7 @@ final class WorkspaceModel {
             sourceAvailable = false
             source = ""
             documentMode = .pdf
-        } else if item.isImage {
+        } else if item.isImage || item.isDrawing(data) {
             guard let decoded = UIImage(data: data) else { throw ImportError.unreadableImage }
             image = decoded; imageName = item.name; pdfDocument = nil; sourceAvailable = false; source = ""
         } else if item.ext == "docx" {
@@ -866,19 +869,19 @@ final class WorkspaceModel {
             pdfDocument = nil
             documentMode = Self.readable.contains(item.ext) ? .reading : .source
         }
-        if !item.isImage { image = nil }
+        if !(item.isImage || item.isDrawing(data)) { image = nil }
         if item.ext != "docx" { word = nil }
         pdfPage = 0
     }
 
     /// Files read as a page before one looks at their source.
-    static let readable: Set<String> = ["tex", "md", "markdown", "csv", "tsv", "ipynb"]
+    static let readable: Set<String> = ["tex", "md", "markdown", "csv", "tsv", "ipynb", "html", "htm"]
 
     enum ImportError: LocalizedError {
         case unreadablePDF, unreadableText, unreadableImage, wordFromElsewhere
         var errorDescription: String? {
             switch self {
-            case .wordFromElsewhere: "Un document Word s’ouvre depuis le Mac. Ajoute-le à un projet, il apparaîtra dans Fichiers."
+            case .wordFromElsewhere: "Un document Word s’ouvre depuis le Mac. Ajoute-le à un projet, il apparaîtra dans la galerie."
             case .unreadableImage: "Cette image est illisible."
             case .unreadablePDF: "Ce PDF est vide, verrouillé ou illisible."
             case .unreadableText: "Ce fichier texte doit être encodé en UTF-8."

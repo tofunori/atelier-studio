@@ -11,7 +11,7 @@ const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB default
 const ALLOWED_EXTS: &[&str] = &[
     "pdf", "png", "jpg", "jpeg", "svg", "gif", "webp", "md", "tex", "bib", "txt", "csv", "json",
     "html", "css", "rs", "py", "r", "jl", "ts", "tsx", "js", "jsx", "toml", "yaml", "yml",
-    "docx", "ipynb",
+    "docx", "ipynb", "xlsx", "xls", "sh", "tsv", "mp4", "m4v", "mov",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
