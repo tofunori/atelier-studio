@@ -42,12 +42,17 @@ trap cleanup EXIT
 # shellcheck source=../relance-app.sh
 source "$SCRIPT"
 
-# Fausse app : une copie de sleep. macOS tue au lancement la copie d'un binaire
-# à lui tant qu'elle n'est pas signée de nouveau.
+# Fausse app : une copie de sleep. Selon sa version, macOS tue au lancement soit
+# la copie simple, soit la copie signée de nouveau : garder celle qui démarre.
 fake_app() {
   cp "$(command -v sleep)" "$1" || return 1
-  [ "$(uname -s)" = Darwin ] || return 0
+  "$1" 0 2>/dev/null && return 0
+  rm -f "$1"
+  cp "$(command -v sleep)" "$1" || return 1
   codesign --force --sign - "$1" 2>/dev/null
+  "$1" 0 2>/dev/null && return 0
+  echo "la fausse app ne démarre pas : $1" >&2
+  exit 1
 }
 
 # --- Faux Atelier --------------------------------------------------------
