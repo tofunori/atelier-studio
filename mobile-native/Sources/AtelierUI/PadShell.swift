@@ -93,7 +93,7 @@ struct PadShell: View {
                 ZStack {
                     ForEach([WorkspaceTab.files, .articles], id: \.self) { tab in
                         if visited.contains(tab) || workspace.pad?.work.tab == tab {
-                            Group { if tab == .files { FilesView(workspace: workspace) } else { ArticlesView(workspace: workspace) } }
+                            Group { if tab == .files { GalleryView(workspace: workspace) } else { ArticlesView(workspace: workspace) } }
                                 .opacity(workspace.pad?.work.tab == tab ? 1 : 0)
                                 .allowsHitTesting(workspace.pad?.work.tab == tab)
                                 .accessibilityHidden(workspace.pad?.work.tab != tab)

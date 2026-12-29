@@ -45,6 +45,10 @@ enum AtelierTheme {
     /// A highlighted passage.
     static let mark = tone(0xfbe7a3, 0x5d4e1c)
 
+    /// Behind the white signs of a row one slides.
+    static let slid = tone(0x7a7870, 0x57564f)
+    static let slidStrong = tone(0x57554e, 0x403f3a)
+
     /// Soft shadow under raised content: depth without a border.
     static let shadow = Color(uiColor: UIColor { traits in
         UIColor(white: 0, alpha: traits.userInterfaceStyle == .dark ? 0.4 : 0.07)

@@ -9,6 +9,8 @@ struct NewChatDraft {
     var provider: String?
     var model: String?
     var effort = ""
+    /// Starts in « Mode plan ».
+    var planning = false
     /// What the text asks about a figure, for the Mac to keep once it is sent.
     var remarks: FigureRemarks?
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
@@ -21,6 +23,8 @@ extension WorkspaceModel {
         let project: String
         let provider: RemoteChatModel.Provider?
         let model: String
+        let effort: String
+        let permission: ChatPermissionMode
     }
     var newChatPlan: NewChatPlan {
         let defaults = UserDefaults.standard
@@ -28,8 +32,11 @@ extension WorkspaceModel {
         let project = newChat.project ?? chat.creationProjectID
         let provider = StartModel.provider(in: chat.creationProviders, id: newChat.provider ?? start)
         let chosen = newChat.model ?? (provider?.id == start ? preferred : "")
-        let model = provider?.models.contains(chosen) == true ? chosen : provider?.defaultModel ?? ""
-        return NewChatPlan(project: gallery.projects.contains { $0.id == project } ? project : "", provider: provider, model: model)
+        let model = provider.map { $0.offers(chosen) ? $0.wire(chosen) : $0.defaultModel } ?? ""
+        let effort = chat.efforts(of: provider, model: model).contains(newChat.effort) ? newChat.effort : ""
+        let plans = newChat.planning && chat.permissionModes(of: provider).contains(.plan)
+        return NewChatPlan(project: gallery.projects.contains { $0.id == project } ? project : "", provider: provider, model: model,
+                           effort: effort, permission: plans ? .plan : chat.settledPermissionMode(for: provider))
     }
     /// Opens the sheet with a text already in it, over what was being written there.
     func startNewChat(text: String, files: [GalleryArtifact], project: String? = nil) {
@@ -49,7 +56,8 @@ extension WorkspaceModel {
         draft = written.text; composerSelection = nil
         chat.attachments = Array((written.files + chat.attachments).prefix(6))
         if !plan.model.isEmpty { chat.model = plan.model }
-        chat.effort = written.effort
+        chat.effort = plan.effort
+        if plan.permission == .plan { chat.choose(.plan) }
         newChat = NewChatDraft()
         return written.text
     }
@@ -65,7 +73,7 @@ struct NewChatView: View {
     @State private var problem: String?
     @FocusState private var writing: Bool
     @Environment(\.dismiss) private var dismiss
-    private enum Panel: String, Identifiable { case attach, place; var id: String { rawValue } }
+    private enum Panel: String, Identifiable { case attach, place, settings; var id: String { rawValue } }
 
     var body: some View {
         let plan = workspace.newChatPlan
@@ -88,13 +96,15 @@ struct NewChatView: View {
         .sheet(item: $sheet, onDismiss: { writing = true }) { panel in
             switch panel {
             case .attach: AttachSheet(workspace: workspace, room: 6 - workspace.newChat.files.count) { workspace.newChat.files.append($0) }
-            case .place: NewChatPlace(workspace: workspace)
+            case .place: ProjectPicker(workspace: workspace, selection: plan.project) { workspace.newChat.project = $0 }
+            case .settings: NewChatSettings(workspace: workspace)
             }
         }
         .task {
             writing = !workspace.chat.isPreview
             #if targetEnvironment(simulator)
             if ExampleWorkspace.scene == "new-chat-place" { sheet = .place }
+            if ExampleWorkspace.scene == "new-chat-settings" { sheet = .settings }
             #endif
             if !workspace.chat.isPreview { await workspace.chat.loadCatalog(using: workspace.gallery) }
         }
@@ -113,8 +123,8 @@ struct NewChatView: View {
                 .padding(.horizontal, 12)
             } else {
                 HStack(spacing: 8) {
-                    chip(workspace.project(named: plan.project) ?? "Sans projet", "folder")
-                    chip(plan.provider.map { workspace.chat.name(of: plan.model, by: $0) } ?? "Modèle du Mac", "sparkles")
+                    chip(workspace.project(named: plan.project) ?? "Sans projet", "folder", opens: .place, hint: "Change le projet")
+                    chip(plan.provider.map { $0.name(of: plan.model) } ?? "Modèle du Mac", plan.provider?.symbol ?? "sparkles", opens: .settings, hint: "Change l’assistant, le modèle et les autorisations")
                 }
                 .padding(.horizontal, 16)
                 bar
@@ -123,8 +133,8 @@ struct NewChatView: View {
         .padding(.top, 8).padding(.bottom, 8)
         .background(AtelierTheme.background)
     }
-    private func chip(_ title: String, _ symbol: String) -> some View {
-        Button { sheet = .place } label: {
+    private func chip(_ title: String, _ symbol: String, opens panel: Panel, hint: String) -> some View {
+        Button { sheet = panel } label: {
             HStack(spacing: 7) {
                 Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(AtelierTheme.text2)
                 Text(title).font(.subheadline).foregroundStyle(AtelierTheme.text).lineLimit(1)
@@ -132,7 +142,7 @@ struct NewChatView: View {
             .padding(.horizontal, 14).frame(minHeight: 36).background(AtelierTheme.control, in: Capsule())
             .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(creating).accessibilityHint("Change le projet ou l’assistant")
+        .buttonStyle(.plain).disabled(creating).accessibilityHint(hint)
     }
     private var bar: some View {
         let full = workspace.newChat.files.count >= 6, ready = !workspace.newChat.isEmpty && !creating
@@ -172,49 +182,5 @@ struct NewChatView: View {
                 if await chat.send(text, using: workspace.gallery, includingAttachments: true), chat.selected?.id == thread, workspace.draft == text { workspace.draft = "" }
             } catch { problem = error.localizedDescription; writing = true }
         }
-    }
-}
-
-/// The project, the assistant and its model, on one page.
-struct NewChatPlace: View {
-    @Bindable var workspace: WorkspaceModel
-    var body: some View {
-        let plan = workspace.newChatPlan, chat = workspace.chat
-        SheetFrame("Où et avec qui") {
-            VStack(alignment: .leading, spacing: 0) {
-                SectionTitle("Projet")
-                ForEach(workspace.gallery.projects) { project in place(project.name, id: project.id, letters: workspace.projectSymbols[project.name], chosen: plan.project) }
-                place("Sans projet", id: "", letters: nil, chosen: plan.project)
-                if chat.creationProviders.isEmpty {
-                    EmptyNote(title: "Les assistants viennent du Mac", detail: "Ils paraîtront dès qu’il répondra.")
-                } else {
-                    SectionTitle("Assistant")
-                    ForEach(chat.creationProviders) { provider in
-                        ChoiceRow(title: provider.label, selected: provider.id == plan.provider?.id) {
-                            guard provider.id != plan.provider?.id else { return }
-                            workspace.newChat.provider = provider.id; workspace.newChat.model = provider.defaultModel; workspace.newChat.effort = ""
-                        }
-                    }
-                }
-                if let provider = plan.provider {
-                    if provider.models.count > 1 {
-                        SectionTitle("Modèle")
-                        ForEach(provider.models, id: \.self) { model in
-                            ChoiceRow(title: chat.name(of: model, by: provider), selected: model == plan.model) { workspace.newChat.provider = provider.id; workspace.newChat.model = model }
-                        }
-                    }
-                    EffortPicker(efforts: provider.efforts, effort: $workspace.newChat.effort)
-                }
-            }
-        }
-        .presentationDetents([.large])
-    }
-    private func place(_ name: String, id: String, letters: String?, chosen: String) -> some View {
-        Button { workspace.newChat.project = id } label: {
-            ListRow(title: name) { ProjectTile(letters: letters) } trailing: {
-                Image(systemName: "checkmark").font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text).opacity(id == chosen ? 1 : 0)
-            }
-        }
-        .buttonStyle(.atelierRow).accessibilityAddTraits(id == chosen ? .isSelected : [])
     }
 }

@@ -21,16 +21,28 @@ extension ExampleWorkspace {
         }
         library.articles = decode([LibraryArticle].self, [
             ["key": "ARTICLE1", "title": "Glacier albedo and wildfire smoke in western Canada", "creators": "Exemple, Solberg, Roy", "year": "2021", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00001", "pdfFile": "albedo.pdf",
-             "doi": "10.0000/exemple.2021.1", "collections": [1, 3], "annots": 3, "at": read(2, 4, 0.2),
+             "doi": "10.0000/exemple.2021.1", "collections": [12, 3, 41], "annots": 3, "at": read(2, 4, 0.2), "fav": true, "tags": ["albedo", "black carbon", "wildfire"],
              "abstract": "We follow the summer albedo of an invented set of glaciers over nine years. Dust and soot lower it most where bare ice is exposed early, and little where snow lasts."],
             ["key": "ARTICLE2", "title": "A daily snow cover product from MODIS", "creators": "Nakamura", "year": "2019", "publication": "Annales d’exemple", "hasPdf": true, "pdfKey": "PDF00002", "pdfFile": "modis.pdf",
-             "collections": [2], "annots": 2, "at": read(5, 12, 2)],
-            ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00003", "pdfFile": "suie.pdf", "collections": [1], "annots": 1],
-            ["key": "ARTICLE4", "title": "Grain growth and the reflectance of old snow", "creators": "Lindqvist, Moreau", "year": "2016", "publication": "Cahiers d’exemple", "hasPdf": true, "pdfKey": "PDF00004", "pdfFile": "grains.pdf", "collections": [2]],
-            ["key": "ARTICLE5", "title": "Partial pooling for short climate series", "creators": "Okafor", "year": "2020", "publication": "Annales d’exemple", "hasPdf": false, "collections": [3]],
-            ["key": "ARTICLE6", "title": "Seasonal runoff from small mountain basins", "creators": "Moreau, Haddad, Nakamura", "year": "2018", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00006", "pdfFile": "debit.pdf"]
+             "collections": [21, 42], "annots": 2, "at": read(5, 12, 2), "tags": ["albedo", "MODIS"]],
+            ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00003", "pdfFile": "suie.pdf", "collections": [12, 41], "annots": 1, "fav": true, "tags": ["black carbon", "snow grain"]],
+            ["key": "ARTICLE4", "title": "Grain growth and the reflectance of old snow", "creators": "Lindqvist, Moreau", "year": "2016", "publication": "Cahiers d’exemple", "hasPdf": true, "pdfKey": "PDF00004", "pdfFile": "grains.pdf", "collections": [2, 12, 41], "read": true, "tags": ["snow grain", "albedo"]],
+            ["key": "ARTICLE5", "title": "Partial pooling for short climate series", "creators": "Okafor", "year": "2020", "publication": "Annales d’exemple", "hasPdf": false, "collections": [3, 42], "sought": true, "tags": ["Bayesian"]],
+            ["key": "ARTICLE6", "title": "Seasonal runoff from small mountain basins", "creators": "Moreau, Haddad, Nakamura", "year": "2018", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00006", "pdfFile": "debit.pdf", "collections": [22]]
+        ] + moreArticles(read)) ?? []
+        for (index, key) in library.articles.map(\.key).enumerated() {
+            library.articles[index].library = key.hasPrefix("GROUP") ? 2 : 1
+            library.articles[index].dateAdded = String(format: "2026-%02d-01 09:00:00", max(1, 12 - index))
+        }
+        library.libraries = [LibraryRoot(id: 1, name: "Ma bibliothèque", group: false), LibraryRoot(id: 2, name: "Laboratoire d’exemple", group: true)]
+        library.collections = decode([LibraryCollection].self, [
+            ["id": 1, "key": "COLL0001", "library": 1, "name": "Feux et suie"], ["id": 11, "key": "COLL0011", "library": 1, "parent": 1, "name": "Panaches et transport"],
+            ["id": 12, "key": "COLL0012", "library": 1, "parent": 1, "name": "Poussière et carbone noir"], ["id": 2, "key": "COLL0002", "library": 1, "name": "Neige"],
+            ["id": 21, "key": "COLL0021", "library": 1, "parent": 2, "name": "MODIS"], ["id": 22, "key": "COLL0022", "library": 1, "parent": 2, "name": "Mesures de terrain"],
+            ["id": 3, "key": "COLL0003", "library": 1, "name": "Méthodes"], ["id": 4, "key": "COLL0004", "library": 1, "name": "Plan de lecture", "followed": true],
+            ["id": 42, "key": "COLL0042", "library": 1, "parent": 4, "name": "2. Les méthodes"], ["id": 41, "key": "COLL0041", "library": 1, "parent": 4, "name": "1. Les bases"],
+            ["id": 5, "key": "COLL0005", "library": 2, "name": "Séminaire d’hiver"]
         ]) ?? []
-        library.collections = decode([LibraryCollection].self, [["id": 1, "name": "Feux et suie"], ["id": 2, "name": "Neige"], ["id": 3, "name": "Méthodes"]]) ?? []
         library.marked = decode([MarkedArticle].self, [
             ["key": "ARTICLE1", "annotations": [
                 ["id": "m1", "page": 1, "text": "Dust layers exposed late in the season lower the albedo of bare ice.", "color": "yellow"],
@@ -42,6 +54,24 @@ extension ExampleWorkspace {
             ["key": "ARTICLE3", "annotations": [["id": "m6", "page": 2, "text": "Rain can wash the surface within a day.", "color": "yellow"]]]
         ]) ?? []
         library.markedTotal = 6
+    }
+
+    /// What fills the collections, so that a list has something to sort.
+    private static func moreArticles(_ read: (Int, Int, Double) -> [String: Any]) -> [[String: Any]] {
+        func made(_ key: String, _ title: String, _ who: String, _ year: Int, _ journal: String, in collections: [Int], _ more: [String: Any] = [:]) -> [String: Any] {
+            let base: [String: Any] = ["key": key, "title": title, "creators": who, "year": "\(year)", "publication": journal, "hasPdf": true, "collections": collections]
+            return base.merging(more) { _, new in new }
+        }
+        return [
+            made("ARTICLE7", "Airborne dust and the darkening of mountain ice", "Bélanger, Okafor, Tran", 2019, "Journal d’exemple", in: [12, 1], ["fav": true, "annots": 8, "at": read(9, 30, 4), "tags": ["dust", "albedo"]]),
+            made("ARTICLE8", "A two-layer model of snow with dark particles", "Tran, Lindqvist, Roy", 2022, "Annales d’exemple", in: [12, 3], ["read": true, "annots": 3, "tags": ["black carbon", "snow grain"]]),
+            made("ARTICLE9", "Neige, poussière et fonte : trois étés de mesures sur un glacier alpin", "Gagné, Moreau", 1978, "Cahiers d’exemple", in: [12, 22], ["hasPdf": false, "tags": ["dust", "mass balance"]]),
+            made("ARTICLE10", "Impurities at the surface of a temperate glacier through one season", "Okafor, Bélanger", 2017, "Journal d’exemple", in: [12], ["annots": 1, "tags": ["dust"]]),
+            made("ARTICLE11", "Smoke, soot and summer melt: a decade seen from space", "Roy, Tran, Gagné", 2024, "Revue d’exemple", in: [11, 21], ["fav": true, "read": true, "annots": 4, "tags": ["wildfire", "MODIS", "albedo"]]),
+            made("ARTICLE12", "Transport of a large smoke plume over the ranges", "Nakamura, Haddad", 2020, "Annales d’exemple", in: [11], ["tags": ["wildfire"]]),
+            made("GROUP001", "On the measurement of old snow", "Lindqvist", 2015, "Cahiers d’exemple", in: [5], ["tags": ["snow grain"]]),
+            made("GROUP002", "Winter balance from repeated surveys", "Tran, Moreau", 2021, "Journal d’exemple", in: [5], ["tags": ["mass balance"]])
+        ]
     }
 
     // MARK: Opening one
@@ -278,67 +308,25 @@ extension ExampleWorkspace {
         workspace.pdfPassage = nil
     }
     private static func mark(_ words: String, ink: AnnotationInk, note: String = "", in workspace: WorkspaceModel) {
-        guard let document = workspace.pdfDocument, let pattern = PDFFinder.pattern(words) else { return }
+        guard let found = find(words, in: workspace.pdfDocument), let passage = workspace.passage(of: found.words) else { return }
+        try? workspace.savePDFMark(passage: passage, style: .highlight, note: note, ink: ink)
+    }
+    private static func find(_ words: String, in document: PDFDocument?) -> (page: Int, words: PDFSelection)? {
+        guard let document, let pattern = PDFFinder.pattern(words) else { return nil }
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index), let text = page.string,
                   let found = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]),
-                  let passage = workspace.passage(of: page.selection(for: NSRange(found, in: text))) else { continue }
-            try? workspace.savePDFMark(passage: passage, style: .highlight, note: note, ink: ink)
-            return
+                  let selection = page.selection(for: NSRange(found, in: text)) else { continue }
+            return (index, selection)
         }
+        return nil
     }
-    /// Four pages of an invented article, with a figure and an outline.
-    static func article() -> Data {
-        let size = CGSize(width: 420, height: 595)
-        func face(_ points: CGFloat, _ traits: UIFontDescriptor.SymbolicTraits = []) -> UIFont {
-            let plain = UIFont(name: "TimesNewRomanPSMT", size: points) ?? .systemFont(ofSize: points)
-            return plain.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: points) } ?? plain
-        }
-        let pages: [(heading: String, paragraphs: [String])] = [
-            ("1  Introduction", ["Dust layers exposed late in the season lower the albedo of bare ice. The effect is small while snow covers the glacier and grows as soon as the ice is exposed. We ask how much of the change seen in an invented record follows the deposition of the previous weeks.",
-                                 "Discharge peaked in the afternoon of the warmest days, two to three hours after the lowest albedo. This delay is short enough for daily data to keep the two signals together."]),
-            ("2  Data and methods", ["Nine summers are used. Each value is the mean of the clear days of July and August. The albedo of snow and that of ice are kept apart, because a mixture of both would follow the snow line and not the surface.",
-                                     "The decline is strongest where snow leaves first. We therefore fit one slope for each region and let the regions share what they have in common. A region with few glaciers is drawn toward the mean, and its interval stays wide."]),
-            ("3  Results", ["Two summers carry most of the trend. Without them the slope keeps its sign and loses a third of its size. The figure shows the albedo of both surfaces for the nine summers."]),
-            ("4  Discussion", ["The model does not separate the effect of deposition from that of temperature. Both are high in the same summers. We treat this as an uncertainty of the result and not as a correction.",
-                               "Rain can wash the surface within a day, and fresh snow hides it for a week. A record of the days after such events would help more than a longer series."])
-        ]
-        let drawn = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
-            for (index, page) in pages.enumerated() {
-                context.beginPage()
-                var top: CGFloat = 44
-                func write(_ text: String, _ font: UIFont, gap: CGFloat, color: UIColor = .black) {
-                    let style = NSMutableParagraphStyle(); style.lineSpacing = 2.5
-                    let line = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
-                    let height = ceil(line.boundingRect(with: CGSize(width: size.width - 88, height: 500), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
-                    line.draw(with: CGRect(x: 44, y: top, width: size.width - 88, height: height + 2), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                    top += height + gap
-                }
-                if index == 0 {
-                    write("Glacier albedo and wildfire smoke in western Canada", face(17, .traitBold), gap: 10)
-                    write("A. Exemple, B. Solberg and C. Roy", face(10.5), gap: 18)
-                    write("Abstract. We follow the summer albedo of an invented set of glaciers over nine years. Dust and soot lower it most where bare ice is exposed early, and little where snow lasts.", face(10, .traitItalic), gap: 18)
-                }
-                write(page.heading, face(12.5, .traitBold), gap: 7)
-                for paragraph in page.paragraphs { write(paragraph, face(11), gap: 9) }
-                if index == 2, let chart = figure(seed: 3).flatMap(UIImage.init(data:)) {
-                    chart.draw(in: CGRect(x: 44, y: top + 6, width: 332, height: 221)); top += 238
-                    write("Figure 1. Albedo of snow (top) and of ice (bottom), invented data.", face(9.5), gap: 9)
-                }
-                let number = NSAttributedString(string: "\(index + 1)", attributes: [.font: face(9.5), .foregroundColor: UIColor.darkGray])
-                number.draw(at: CGPoint(x: size.width / 2 - 2, y: size.height - 34))
-            }
-        }
-        guard let document = PDFDocument(data: drawn) else { return drawn }
-        let root = PDFOutline()
-        for (index, page) in pages.enumerated() {
-            guard let sheet = document.page(at: index) else { continue }
-            let entry = PDFOutline()
-            entry.label = page.heading.replacingOccurrences(of: "  ", with: ". ")
-            entry.destination = PDFDestination(page: sheet, at: CGPoint(x: 0, y: size.height))
-            root.insertChild(entry, at: index)
-        }
-        document.outlineRoot = root
-        return document.dataRepresentation() ?? drawn
+    /// Where words of the article stand.
+    static func place(of words: String, in workspace: WorkspaceModel) -> PDFSpot? {
+        guard let found = find(words, in: workspace.pdfDocument), let page = workspace.pdfDocument?.page(at: found.page) else { return nil }
+        let line = found.words.selectionsByLine().first ?? found.words, box = line.bounds(for: page)
+        return PDFSpot(page: found.page, point: CGPoint(x: box.midX, y: box.midY))
     }
+    /// An invented article in two columns, with a figure, a table, an equation and an outline.
+    static func article() -> Data { ExampleArticle.data(figure: figure(seed: 3)) }
 }

@@ -7,9 +7,11 @@ struct ConversationProjectGroup: Identifiable {
 
     static let unavailableID = "__unavailable_projects__"
     @MainActor static func groups(threads: [RemoteChatModel.Thread], projects: [GalleryModel.Project], query: String) -> [Self] {
+        // A chat without a project works in a folder of its own: it stays a free chat.
+        let folders = Set(projects.filter(\.isWorkFolder).map(\.id)), projects = projects.filter { !$0.isWorkFolder }
         let names = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let grouped = Dictionary(grouping: threads) { thread in
-            guard let id = thread.projectId, !id.isEmpty else { return "" }
+            guard let id = thread.projectId, !id.isEmpty, !folders.contains(id) else { return "" }
             return names[id] == nil ? unavailableID : id
         }
         var result = grouped.compactMap { id, threads -> Self? in
@@ -87,9 +89,9 @@ struct WorkspaceSidebar: View {
     @ViewBuilder private func places(waiting: Int) -> some View {
         let running = workspace.home.calculations.runs.filter(\.live).count
         place("À traiter", "tray", count: waiting, selected: workspace.pad?.talk == .home) { workspace.select(.home) }
-        place("Fichiers", "folder") { workspace.select(.files) }
-        place("Articles", "books.vertical") { workspace.library.shelf = .library; workspace.select(.articles) }
-        place("Surlignés", "highlighter") { workspace.library.shelf = .marks; workspace.select(.articles) }
+        place("Galerie", "square.grid.2x2") { workspace.select(.files) }
+        place("Bibliothèque", "books.vertical") { workspace.select(.articles) }
+        place("Surlignés", "highlighter") { workspace.select(.articles); workspace.open(.marks) }
         place("Calculs", "gauge.with.needle", count: running) { workspace.open(.calculations) }
     }
     private func place(_ title: String, _ symbol: String, count: Int = 0, selected: Bool = false, action: @escaping () -> Void) -> some View {

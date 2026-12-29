@@ -32,16 +32,40 @@ async fn assert_unavailable(response: reqwest::Response, code: &str) {
 }
 
 #[tokio::test]
-async fn thumbnails_exist_only_for_images_and_pdfs() {
+async fn a_file_without_a_picture_shows_its_first_lines() {
     let tmp = tempfile::tempdir().unwrap();
     let gw = boot(tmp.path()).await;
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("notes.md"), "# notes").unwrap();
-    std::fs::write(root.path().join("drawing.svg"), "<svg/>").unwrap();
-    std::fs::write(root.path().join("table.csv"), "a,b").unwrap();
-    for id in register(&gw, root.path(), &["notes.md", "drawing.svg", "table.csv"]).await {
+    std::fs::write(root.path().join("notes.md"), "# Notes\nMasquer la glace nue.").unwrap();
+    std::fs::write(root.path().join("table.csv"), "a,b\n1,2").unwrap();
+    std::fs::write(root.path().join("map.html"), "<title>Carte</title>").unwrap();
+    std::fs::write(root.path().join("broken.svg"), "<svg").unwrap();
+    std::fs::write(root.path().join("fig.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 10"><path d="M0 0h30v10z"/></svg>"##).unwrap();
+    let ids = register(&gw, root.path(), &["notes.md", "table.csv", "map.html", "broken.svg", "fig.svg"]).await;
+    for id in &ids[..4] {
         assert_unavailable(gw.get(&format!("/remote/v1/thumb/{id}"), &[]).await, "thumbnail_unavailable").await;
     }
+    let mut glimpses = Vec::new();
+    for id in &ids[..3] { glimpses.push(gw.get(&format!("/remote/v1/glimpse/{id}"), &[]).await.json::<Value>().await.unwrap()); }
+    assert_eq!(glimpses, [
+        serde_json::json!({"kind": "note", "title": "Notes", "lines": ["Masquer la glace nue."]}),
+        serde_json::json!({"kind": "table", "rows": [["a", "b"], ["1", "2"]]}),
+        serde_json::json!({"kind": "page", "title": "Carte", "lines": []}),
+    ]);
+    assert_unavailable(gw.get(&format!("/remote/v1/glimpse/{}", ids[4]), &[]).await, "glimpse_unavailable").await;
+    // A figure is drawn by the gateway itself, on any system.
+    let drawn = gw.get(&format!("/remote/v1/thumb/{}", ids[4]), &[]).await;
+    assert_eq!((drawn.status().as_u16(), drawn.headers()["content-type"].to_str().unwrap()), (200, "image/png"));
+    // Opened, it is large enough to look at closely. Nothing else is drawn so.
+    let large = gw.get(&format!("/remote/v1/picture/{}", ids[4]), &[]).await;
+    assert_eq!((large.status().as_u16(), large.headers()["content-type"].to_str().unwrap()), (200, "image/png"));
+    let large = large.bytes().await.unwrap();
+    assert_eq!((&large[16..20], &large[20..24]), (&2400u32.to_be_bytes()[..], &800u32.to_be_bytes()[..]));
+    for id in [&ids[2], &ids[3]] {
+        assert_unavailable(gw.get(&format!("/remote/v1/picture/{id}"), &[]).await, "picture_unavailable").await;
+    }
+    let anonymous = client().get(format!("{}/remote/v1/glimpse/{}", gw.base, ids[0])).header("host", &gw.host).send().await.unwrap();
+    assert_eq!(anonymous.status(), 401);
     assert_unavailable(gw.get("/remote/v1/thumb/f_unknown", &[]).await, "not_found").await;
     let anonymous = client().get(format!("{}/remote/v1/thumb/f_unknown", gw.base)).header("host", &gw.host).send().await.unwrap();
     assert_eq!(anonymous.status(), 401);
@@ -54,9 +78,9 @@ async fn without_sips_an_uncached_image_has_no_thumbnail() {
     let tmp = tempfile::tempdir().unwrap();
     let gw = boot(tmp.path()).await;
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("plot.png"), thumbnail("full size")).unwrap();
+    std::fs::write(root.path().join("photo.jpg"), b"\xff\xd8\xff").unwrap();
     std::fs::write(root.path().join("paper.pdf"), b"%PDF-1.4").unwrap();
-    for id in register(&gw, root.path(), &["plot.png", "paper.pdf"]).await {
+    for id in register(&gw, root.path(), &["photo.jpg", "paper.pdf"]).await {
         assert_unavailable(gw.get(&format!("/remote/v1/thumb/{id}"), &[]).await, "thumbnail_unavailable").await;
     }
     // Nothing was rendered, so nothing is cached, not even a failure.

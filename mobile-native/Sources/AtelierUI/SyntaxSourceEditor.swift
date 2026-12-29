@@ -29,12 +29,14 @@ import UIKit
                 Rule(pattern: #"[{}\[\]]"#, color: bracket)
             ]
         }
-        let hashComments = ["py", "r", "sh", "bash", "yaml", "yml", "toml"].contains(ext)
+        let hashComments = ["py", "r", "jl", "sh", "bash", "yaml", "yml", "toml"].contains(ext)
         let comments = hashComments ? #"#[^\n]*"# : #"//[^\n]*|/\*[\s\S]*?\*/"#
         let keywords: String
         switch ext {
         case "py": keywords = "False|None|True|and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield|match|case"
         case "r": keywords = "function|if|else|for|while|repeat|in|next|break|TRUE|FALSE|NULL|NA|NaN|Inf"
+        case "jl": keywords = "function|end|if|else|elseif|for|while|return|using|import|export|module|struct|mutable|const|let|begin|do|in|true|false|nothing|try|catch|macro"
+        case "sh", "bash": keywords = "if|then|else|elif|fi|for|while|do|done|case|esac|in|function|return|export|local|set|cd|echo|exit|source"
         case "swift": keywords = "import|struct|class|enum|func|let|var|if|else|guard|return|switch|case|async|await|throw|throws|try|public|private|true|false|nil"
         case "js", "jsx", "ts", "tsx", "rs": keywords = "import|export|from|const|let|var|function|class|interface|type|if|else|for|while|return|async|await|try|catch|throw|new|true|false|null|undefined|fn|pub|impl|use|match|mut|self"
         case "json", "yaml", "yml": keywords = "true|false|null"

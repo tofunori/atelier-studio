@@ -12,20 +12,21 @@ enum SettingsPage: Hashable, Identifiable {
 struct CardGroup<Content: View>: View {
     var title: String? = nil
     var note: String? = nil
+    /// Where the rules start: under the words of the rows.
+    var rule: CGFloat = 14
+    /// The room above, less where another heading comes first.
+    var top: CGFloat = 16
     @ViewBuilder var content: Content
-    init(_ title: String? = nil, note: String? = nil, @ViewBuilder content: () -> Content) {
-        self.title = title; self.note = note; self.content = content()
+    init(_ title: String? = nil, note: String? = nil, rule: CGFloat = 14, top: CGFloat = 16, @ViewBuilder content: () -> Content) {
+        self.title = title; self.note = note; self.rule = rule; self.top = top; self.content = content()
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let title {
-                Text(title).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText)
-                    .padding(.horizontal, 14).accessibilityAddTraits(.isHeader)
-            }
+            if let title { CardTitle(title) }
             VStack(spacing: 0) {
                 Group(subviews: content) { rows in
                     ForEach(rows) { row in
-                        if row.id != rows.first?.id { Rectangle().fill(AtelierTheme.separator).frame(height: 1).padding(.leading, 14) }
+                        if row.id != rows.first?.id { Rectangle().fill(AtelierTheme.separator).frame(height: 1).padding(.leading, rule) }
                         row
                     }
                 }
@@ -36,26 +37,50 @@ struct CardGroup<Content: View>: View {
                     .padding(.horizontal, 14).padding(.top, 2)
             }
         }
-        .padding(.horizontal, 12).padding(.top, 16)
+        .padding(.horizontal, 12).padding(.top, top)
+    }
+}
+
+/// The heading of a card, on the line of its words.
+struct CardTitle: View {
+    let title: String
+    var value: String? = nil
+    init(_ title: String, value: String? = nil) { self.title = title; self.value = value }
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).foregroundStyle(AtelierTheme.secondaryText).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if let value { Text(value).foregroundStyle(AtelierTheme.text).accessibilityHidden(true) }
+        }
+        .font(.subheadline).padding(.horizontal, 14)
     }
 }
 
 /// One line of a card: what it is, its value, and where it leads.
 struct CardRow: View {
     let title: String
+    /// A second line, under the title.
+    var detail: String? = nil
     var symbol: String? = nil
+    /// How far one is, in place of the symbol.
+    var progress: Double? = nil
     var value: String? = nil
     var leads = false
     var destructive = false
     var body: some View {
         HStack(spacing: 12) {
-            if let symbol { Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(AtelierTheme.text2).frame(width: 26) }
-            Text(title).foregroundStyle(destructive ? AtelierTheme.red : AtelierTheme.text)
+            if let progress { ProgressRing(fraction: progress).frame(width: 26) }
+            else if let symbol { Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(AtelierTheme.text2).frame(width: 26) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundStyle(destructive ? AtelierTheme.red : AtelierTheme.text).lineLimit(detail == nil ? nil : 1)
+                if let detail { Text(detail).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1) }
+            }
+            .multilineTextAlignment(.leading)
             Spacer(minLength: 8)
             if let value { Text(value).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1).monospacedDigit() }
             if leads { Image(systemName: "chevron.right").font(.footnote.weight(.medium)).foregroundStyle(AtelierTheme.tertiaryText) }
         }
-        .padding(.horizontal, 14).frame(minHeight: 48)
+        .padding(.horizontal, 14).padding(.vertical, detail == nil ? 0 : 9).frame(minHeight: 48)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -82,7 +107,7 @@ struct SettingsPageView: View {
                 switch page {
                 case .main: MainSettings(workspace: workspace, open: open)
                 case .mac: MacSettings(workspace: workspace, open: open)
-                case .model: StartModelSettings(chat: workspace.chat)
+                case .model: StartModelSettings(workspace: workspace)
                 case .permissions: PermissionSettings(chat: workspace.chat)
                 case .notifications: NotificationSettings(gallery: workspace.gallery)
                 case .appearance: AppearanceSettings()
@@ -136,7 +161,7 @@ private struct MainSettings: View {
         }
         CardGroup("Chat") {
             row(.model, "Modèle de départ", "sparkles", StartModel.label(provider: startProvider, model: startModel, in: chat.providers))
-            row(.permissions, "Autorisations", "checkmark.shield", chat.permissionMode.short)
+            row(.permissions, "Autorisations", "checkmark.shield", chat.permissionMode.title)
         }
         CardGroup(AtelierText.device) {
             row(.notifications, "Notifications", "bell", nil)
@@ -145,7 +170,7 @@ private struct MainSettings: View {
         }
     }
     private var projects: String? {
-        let all = workspace.gallery.projects, hidden = workspace.sidebarPreferences.settings.hidden
+        let all = workspace.gallery.namedProjects, hidden = workspace.sidebarPreferences.settings.hidden
         guard !all.isEmpty else { return nil }
         return "\(all.filter { !hidden.contains($0.id) }.count) sur \(all.count)"
     }
@@ -187,28 +212,33 @@ enum StartModel {
     }
     @MainActor static func label(provider id: String, model: String, in providers: [RemoteChatModel.Provider]) -> String? {
         guard let provider = provider(in: providers, id: id) else { return nil }
-        let model = provider.id == id && provider.models.contains(model) ? model : provider.defaultModel
-        return provider.modelLabels?[model] ?? (model.isEmpty ? provider.label : model)
+        let model = provider.id == id && provider.offers(model) ? model : provider.defaultModel
+        return model.isEmpty ? provider.shortLabel : provider.name(of: model)
     }
 }
 
 private struct StartModelSettings: View {
-    let chat: RemoteChatModel
+    let workspace: WorkspaceModel
     @AppStorage(StartModel.providerKey) private var startProvider = ""
     @AppStorage(StartModel.modelKey) private var startModel = ""
+    private var chat: RemoteChatModel { workspace.chat }
     var body: some View {
+        MacListNotice(workspace: workspace)
         let current = StartModel.provider(in: chat.creationProviders, id: startProvider)
         ForEach(chat.creationProviders) { provider in
-            CardGroup(provider.label) {
-                ForEach(provider.models.isEmpty ? [provider.defaultModel] : provider.models, id: \.self) { model in
-                    let selected = current?.id == provider.id && (startModel == model || (startProvider != provider.id || !provider.models.contains(startModel)) && model == provider.defaultModel)
-                    Button { startProvider = provider.id; startModel = model } label: {
-                        CheckRow(title: provider.modelLabels?[model] ?? (model.isEmpty ? "Modèle du Mac" : model), selected: selected)
-                    }.buttonStyle(.plain)
+            let start = startProvider == provider.id && provider.offers(startModel) ? startModel : provider.defaultModel
+            CardGroup(provider.shortLabel) {
+                if provider.choices.isEmpty { choice("Modèle du Mac", provider, "", selected: current?.id == provider.id) }
+                ForEach(provider.choices, id: \.self) { model in
+                    choice(provider.name(of: model), provider, model, selected: current?.id == provider.id && provider.isSame(model, start))
                 }
             }
         }
         if chat.creationProviders.isEmpty { EmptyNote(title: "Les modèles viennent du Mac", detail: "Ils paraîtront dès qu’il répondra.").padding(.top, 60) }
+        Color.clear.frame(height: 0).task { try? await chat.refreshProviders(using: workspace.gallery, olderThan: 60) }
+    }
+    private func choice(_ name: String, _ provider: RemoteChatModel.Provider, _ model: String, selected: Bool) -> some View {
+        Button { startProvider = provider.id; startModel = model } label: { CheckRow(title: name, selected: selected) }.buttonStyle(.plain)
     }
 }
 
@@ -233,9 +263,9 @@ struct CheckRow: View {
 private struct PermissionSettings: View {
     @Bindable var chat: RemoteChatModel
     var body: some View {
-        CardGroup(note: "Ce choix vaut pour tous les chats de cet \(AtelierText.device).") {
-            ForEach(ChatPermissionMode.allCases) { mode in
-                Button { chat.permissionMode = mode } label: { CheckRow(title: mode.title, detail: mode.detail, selected: chat.permissionMode == mode) }
+        CardGroup(note: "Ce choix vaut pour tous les chats de cet \(AtelierText.device). Le Mode plan se choisit dans un chat. Un assistant sans mode Auto prend Éditions auto.", rule: 54) {
+            ForEach(ChatPermissionMode.lasting) { mode in
+                Button { chat.permissionMode = mode } label: { PermissionRow(mode: mode, selected: chat.permissionMode == mode) }
                     .buttonStyle(.plain)
             }
         }
@@ -247,7 +277,7 @@ private struct ProjectSettings: View {
     var body: some View {
         let preferences = workspace.sidebarPreferences
         CardGroup(note: "Un projet retiré garde ses chats et ses fichiers. La recherche les trouve toujours.") {
-            ForEach(workspace.gallery.projects) { project in
+            ForEach(workspace.gallery.namedProjects) { project in
                 CardToggle(project.name, isOn: Binding(get: { !preferences.settings.hidden.contains(project.id) }, set: { preferences.setHidden(project.id, !$0) }))
             }
         }

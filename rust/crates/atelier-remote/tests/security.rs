@@ -1135,7 +1135,9 @@ async fn send_forwards_explicit_permission_mode_and_keeps_default_for_old_client
     let base = format!("http://{host}");
     let (_, token) = pair_device(&base, &admin, &host, "permissions-test").await;
     let c = client();
-    for (index, mode) in [None, Some("default"), Some("acceptEdits"), Some("bypassPermissions"), None].into_iter().enumerate() {
+    for (index, mode) in [None, Some("default"), Some("acceptEdits"), Some("bypassPermissions"), None, Some("plan"), Some("auto")].into_iter().enumerate() {
+        // « Auto » n'existe que chez Claude.
+        let provider = if mode == Some("auto") { "claude" } else { "codex" };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1157,27 +1159,65 @@ async fn send_forwards_explicit_permission_mode_and_keeps_default_for_old_client
         {
             let mut g = h.state.inner.lock().await;
             g.config.sidecar_base = Some(format!("http://{address}"));
-            g.threads.upsert(json!({"id":"permission-chat","provider":"codex","title":"Test","status":"idle","lastTurn":{"permissionMode":"bypassPermissions"}}),false).unwrap();
+            g.threads.upsert(json!({"id":"permission-chat","provider":provider,"title":"Test","status":"idle","lastTurn":{"permissionMode":"bypassPermissions"}}),false).unwrap();
         }
         let mut body = json!({"threadId":"permission-chat","prompt":"Read a test file",
             "clientRequestId":format!("permissions-{index}"),"clientMessageId":format!("message-{index}")});
         if let Some(mode) = mode { body["permissionMode"] = json!(mode); }
         if index == 4 { body["mode"] = json!("steer"); }
+        // Le mode d'avant un plan ne part qu'avec un plan.
+        body["permissionModeBeforePlan"] = json!("acceptEdits");
+        if mode == Some("auto") { body["effort"] = json!("ultracode"); }
         let response = c.post(format!("{base}/remote/v1/send")).header("host", &host)
             .header("x-atelier-device-token", &token).json(&body).send().await.unwrap();
         assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
         let payload = tokio::time::timeout(Duration::from_secs(3), rx).await.unwrap().unwrap();
         assert_eq!(payload["permissionMode"], mode.unwrap_or("default"));
+        assert_eq!(payload["permissionModeBeforePlan"], if mode == Some("plan") { json!("acceptEdits") } else { Value::Null });
+        assert_eq!(payload["effort"], if mode == Some("auto") { json!("ultracode") } else { Value::Null });
         body["permissionMode"] = json!(if mode == Some("bypassPermissions") {"default"} else {"bypassPermissions"});
         let replay: Value = c.post(format!("{base}/remote/v1/send")).header("host", &host)
             .header("x-atelier-device-token", &token).json(&body).send().await.unwrap().json().await.unwrap();
         assert_eq!(replay["code"], if index == 4 {"invalid_permission_mode"} else {"replay_conflict"}, "{replay}");
     }
-    for mode in ["plan", "auto", "unknown"] {
+    h.state.inner.lock().await.threads.upsert(json!({"id":"permission-chat","provider":"codex"}),false).unwrap();
+    for (mode, before) in [("auto", None), ("unknown", None), ("plan", Some("auto")), ("plan", Some("unknown"))] {
         let response = c.post(format!("{base}/remote/v1/send")).header("host", &host)
             .header("x-atelier-device-token", &token)
-            .json(&json!({"threadId":"permission-chat","prompt":"Test","clientRequestId":"invalid-mode","permissionMode":mode})).send().await.unwrap();
+            .json(&json!({"threadId":"permission-chat","prompt":"Test","clientRequestId":"invalid-mode","permissionMode":mode,"permissionModeBeforePlan":before})).send().await.unwrap();
         assert_eq!(response.status(), 400);
+    }
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_list_of_assistants_says_what_a_message_may_ask() {
+    use futures_util::{SinkExt, StreamExt};
+    let (h, admin, host) = boot().await;
+    let base = h.base_url();
+    let (_, token) = pair_device(&base, &admin, &host, "assistants").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    h.state.inner.lock().await.config.sidecar_base = Some(format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(message)) = ws.next().await {
+            if message.to_text().is_ok_and(|text| text.contains("providerStatus")) {
+                let list = json!({"type":"providerStatus","providers":atelier_protocol::builtin_providers()});
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(list.to_string().into())).await.unwrap();
+            }
+        }
+    });
+    let reply: Value = client().get(format!("{base}/remote/v1/providers")).header("host", &host)
+        .header("x-atelier-device-token", &token).send().await.unwrap().json().await.unwrap();
+    // Rien de ce qu'annonce un assistant n'est refusé à l'envoi : l'iPhone le propose tel quel.
+    for provider in reply["providers"].as_array().unwrap() {
+        for mode in provider["capabilities"]["permissionModes"].as_array().unwrap() {
+            assert!(reply["accepts"]["permissionModes"].as_array().unwrap().contains(mode), "{mode}");
+        }
+        for effort in provider["efforts"].as_array().unwrap() {
+            assert!(reply["accepts"]["efforts"].as_array().unwrap().contains(effort), "{effort}");
+        }
     }
     h.shutdown().await;
 }
@@ -1449,6 +1489,43 @@ async fn generated_image_save_uses_thread_project_and_requires_write_scope() {
     std::fs::write(&auth_path, serde_json::to_vec(&auth).unwrap()).unwrap();
     h.state.inner.lock().await.auth.reload().unwrap();
     assert_eq!(client().post(&url).header("host",&host).header("x-atelier-device-token",&token).send().await.unwrap().status(),403);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_status_and_the_saved_views_are_those_of_the_desktop_gallery() {
+    let (h, admin, host) = boot().await;
+    let base = h.base_url();
+    let (_, token) = pair_device(&base, &admin, &host, "status").await;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("fig3.svg"), b"<svg/>").unwrap();
+    std::fs::write(root.path().join("survol.mp4"), b"film").unwrap();
+    let state_path = root.path().join(".fig_state.json");
+    std::fs::write(&state_path, json!({"favs": ["fig3.svg"], "workflow": {"fig3.svg": "draft", "autre.png": "final"}, "filePresets": [
+        {"id": "a", "label": "Brouillons", "extensions": ["png", "svg"], "view": {"status": "draft", "folder": "figs"}},
+        {"id": "b", "label": "Collection", "extensions": ["png"], "view": {"collection": "Figures"}},
+        {"id": "c", "label": "Cahiers", "extensions": ["ipynb"]},
+    ]}).to_string()).unwrap();
+    let pid = h.state.inner.lock().await.projects.register_project(root.path(), None).project_id;
+    let url = format!("{base}/remote/v1/gallery/{pid}");
+    let get = || async { client().get(&url).header("host", &host).header("x-atelier-device-token", &token).send().await.unwrap().json::<Value>().await.unwrap() };
+    let index = get().await;
+    assert_eq!(index["views"], json!([
+        {"id": "a", "label": "Brouillons", "extensions": ["png", "svg"], "favorites": false, "status": "draft", "folder": "figs"},
+        {"id": "c", "label": "Cahiers", "extensions": ["ipynb"], "favorites": false, "status": "", "folder": ""},
+    ]), "une vue que l'iPhone ne sait pas suivre n'est pas montrée");
+    let item = |index: &Value, name: &str| index["items"].as_array().unwrap().iter().find(|item| item["name"] == name).unwrap().clone();
+    assert_eq!((&item(&index, "fig3.svg")["status"], &item(&index, "survol.mp4")["kind"]), (&json!("draft"), &json!("video")));
+    let status_url = format!("{base}/remote/v1/file/{}/status", item(&index, "fig3.svg")["fileId"].as_str().unwrap());
+    let set = |status: Value| client().post(&status_url).header("host", &host).header("x-atelier-device-token", &token).json(&json!({"status": status})).send();
+    assert_eq!(set(json!("final")).await.unwrap().status(), 200);
+    assert_eq!(item(&get().await, "fig3.svg")["status"], "final");
+    assert_eq!(set(json!("parfait")).await.unwrap().status(), 400);
+    assert_eq!(set(Value::Null).await.unwrap().status(), 200);
+    assert_eq!(item(&get().await, "fig3.svg")["status"], Value::Null);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!((&stored["workflow"], &stored["favs"]), (&json!({"autre.png": "final"}), &json!(["fig3.svg"])));
+    assert_eq!(client().post(&status_url).header("host", &host).json(&json!({"status": "final"})).send().await.unwrap().status(), 401);
     h.shutdown().await;
 }
 

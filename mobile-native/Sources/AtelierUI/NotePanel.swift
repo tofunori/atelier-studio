@@ -203,7 +203,7 @@ struct NotesSheet: View {
                     .contextMenu { actions(entry) }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if entry.remove != nil { Button("Supprimer", systemImage: "trash", role: .destructive) { remove(entry) } }
-                        if let cite = entry.cite { Button("Citer", systemImage: "plus.bubble") { dismiss(); cite() }.tint(AtelierTheme.controlStrong) }
+                        if let cite = entry.cite { Button("Citer", systemImage: "plus.bubble") { dismiss(); cite() }.tint(AtelierTheme.slid) }
                     }
             }
         }

@@ -55,12 +55,29 @@ struct ProgressRing: View {
     var body: some View {
         ZStack {
             Circle().stroke(AtelierTheme.controlStrong, lineWidth: 2.5)
-            Circle().trim(from: 0, to: max(0.02, min(1, fraction)))
-                .stroke(AtelierTheme.text2, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+            // Nothing done yet draws nothing: a dot would say that it has begun.
+            if fraction > 0 {
+                Circle().trim(from: 0, to: max(0.02, min(1, fraction)))
+                    .stroke(AtelierTheme.text2, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
         }
         .frame(width: side, height: side)
         .accessibilityLabel("\(Int((fraction * 100).rounded())) %")
+    }
+}
+
+extension View {
+    /// What floats at the foot of a page: the words fade into the page before they reach it, and nothing passes behind.
+    func atelierFoot(on ground: Color = AtelierTheme.background) -> some View {
+        background {
+            VStack(spacing: 0) {
+                LinearGradient(stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground.opacity(0.94), location: 0.7), .init(color: ground, location: 1)],
+                               startPoint: .top, endPoint: .bottom).frame(height: 56)
+                ground
+            }
+            .padding(.top, -20).ignoresSafeArea(edges: .bottom).allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 
@@ -170,6 +187,11 @@ struct SegmentBar<Value: Hashable>: View {
     @Binding var selection: Value
     /// Laid over a document instead of a page of the app.
     var floats = false
+    /// Beside the chosen one: what touching it again changes.
+    var symbol: String?
+    var again: (() -> Void)?
+    /// What stands for the words, that stay the name of the button.
+    var glyph: ((Value) -> AnyView)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Namespace private var thumb
@@ -181,15 +203,18 @@ struct SegmentBar<Value: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(items, id: \.value) { item in
                 let selected = item.value == selection
-                Button { selection = item.value } label: {
-                    Text(item.title)
-                        .font(.subheadline.weight(selected ? .medium : .regular))
+                Button { if selected, let again { again() } else { selection = item.value } } label: {
+                    HStack(spacing: 4) {
+                        if let glyph { glyph(item.value) } else { Text(item.title) }
+                        if selected, let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
+                    }
+                        .font(.subheadline.weight(selected ? .medium : .regular)).lineLimit(1)
                         .foregroundStyle(selected ? AtelierTheme.text : AtelierTheme.secondaryText)
                         .frame(maxWidth: .infinity, minHeight: floats ? 44 : 32)
                         .background { if selected { Capsule().fill(chosen).matchedGeometryEffect(id: "thumb", in: thumb) } }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).accessibilityLabel(item.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -271,7 +296,7 @@ enum AtelierText {
     static let locale = Locale(identifier: "fr_CA")
     /// What the person holds: « iPhone » or « iPad ».
     @MainActor static var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
-    /// « 8:12 » today, « hier », « lun. » this week, « 12 nov. » before.
+    /// « 8 h 12 » today, « hier », « lun. » this week, « 12 nov. » before.
     static func moment(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return clock(date, calendar: calendar) }
         let start = calendar.startOfDay(for: now)
@@ -283,9 +308,17 @@ enum AtelierText {
         else { style = style.day().month(.abbreviated).year() }
         return date.formatted(style)
     }
+    /// « 8 h 07 », never cut at the end of a line.
     static func clock(_ date: Date, calendar: Calendar = .current) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
-        return "\(parts.hour ?? 0):" + String(format: "%02d", parts.minute ?? 0)
+        return "\(parts.hour ?? 0)\u{a0}h\u{a0}" + String(format: "%02d", parts.minute ?? 0)
+    }
+    /// In a sentence: « à 21 h 24 », « hier à 21 h 24 », « le 12 déc. à 21 h 24 ».
+    static func at(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        let hour = "à " + clock(date, calendar: calendar)
+        if calendar.isDate(date, inSameDayAs: now) { return hour }
+        let day = moment(date, now: now, calendar: calendar)
+        return (day == "hier" || day.hasSuffix(".") && day.count <= 4 ? day : "le " + day) + " " + hour
     }
     /// « 5 s », « 2 min », « 1 h 05 ».
     static func duration(_ seconds: TimeInterval) -> String {

@@ -47,13 +47,19 @@ import UIKit
         ]) ?? []
         workspace.chatPreferences.markRead("t5", at: now)
         workspace.chat.providers = decode([RemoteChatModel.Provider].self, [
-            ["id": "claude", "label": "Claude", "models": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"], "defaultModel": "claude-opus-5-6",
-             "efforts": ["low", "medium", "high", "xhigh", "max"], "ok": true, "modelLabels": ["claude-opus-5-6": "Opus 5.6", "claude-sonnet-5-6": "Sonnet 5.6", "claude-haiku-5-5": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2"],
-             "capabilities": ["permissionModes": ["default", "acceptEdits", "bypassPermissions"], "steering": true]],
-            ["id": "codex", "label": "Codex", "models": [String](), "defaultModel": "", "efforts": ["low", "medium", "high"], "ok": true, "capabilities": ["permissionModes": ["default", "bypassPermissions"]]],
-            ["id": "opencode", "label": "OpenCode", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true],
-            ["id": "antigravity", "label": "Antigravity", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true]
+            // As the gateway gives them: no names, only identifiers.
+            ["id": "claude", "label": "Claude Code", "models": ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], "defaultModel": "claude-opus-5-6[1m]",
+             "efforts": ["low", "medium", "high", "xhigh", "max", "ultracode"], "ok": true, "modelLabels": [String: String](),
+             "capabilities": ["permissionModes": ["default", "acceptEdits", "plan", "bypassPermissions", "auto"], "steering": true]],
+            ["id": "codex", "label": "Codex", "models": ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"], "defaultModel": "gpt-5.6-sol",
+             "efforts": ["low", "medium", "high", "xhigh", "max"], "ok": true, "capabilities": ["permissionModes": ["default", "acceptEdits", "plan", "bypassPermissions"], "steering": true]],
+            ["id": "opencode", "label": "OpenCode", "models": ["opencode-go/kimi-k3", "kimi-for-coding/k3", "opencode-go/kimi-k2.7-code", "opencode-go/glm-5.2", "opencode-go/minimax-m3", "openrouter/qwen/qwen3-coder", "openrouter/tencent/hy3:free", "openrouter/cohere/north-mini-code:free"],
+             "defaultModel": "opencode-go/kimi-k3", "efforts": ["minimal", "low", "medium", "high", "max"], "ok": true],
+            ["id": "antigravity", "label": "Antigravity", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true, "capabilities": ["permissionModes": ["default", "acceptEdits", "plan", "bypassPermissions"]]]
         ]) ?? []
+        workspace.chat.accepts = .init(permissionModes: ["default", "acceptEdits", "plan", "bypassPermissions", "auto"], efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"])
+        workspace.chat.providersAt = now
+        workspace.chatPreferences.settings.favoriteModels = ["claude": ["claude-fable-5-2", "claude-opus-5-6"], "opencode": ["opencode-go/kimi-k3", "opencode-go/glm-5.2"]]
         fillLibrary(workspace.library, now: now)
         workspace.home.reviews = [DocumentReviewNotice(fileId: "f-chapitre1.docx", projectId: "p1", name: "chapitre1.docx", count: 4, agent: "Claude", at: minutes(9))]
         workspace.home.calculations.snapshot = decode(CalculationSnapshot.self, [
@@ -70,6 +76,24 @@ import UIKit
             ]
         ])
         workspace.gallery.remoteItems = files(now: now)
+        fillGallery(workspace.gallery, now: now)
+    }
+    /// What only a Mac can say of its files.
+    private static func fillGallery(_ gallery: GalleryModel, now: Date) {
+        gallery.pretend(views: [], seen: [
+            "p1": (count: gallery.files.total, latest: now.addingTimeInterval(-540)),
+            "p2": (count: 38, latest: now.addingTimeInterval(-3600 * 75)), "p3": (count: 12, latest: now.addingTimeInterval(-86_400 * 9))
+        ])
+        func say(_ name: String, _ glimpse: FileGlimpse) {
+            if let item = gallery.remoteItems.first(where: { $0.name == name }) { gallery.keep(glimpse, for: item) }
+        }
+        say("chapitre1.docx", FileGlimpse(kind: .paper, title: "Albédo estival des glaciers de l’Ouest canadien", lines: [
+            "L’albédo de surface règle la part du rayonnement solaire que la glace absorbe, et donc la fonte de l’été.",
+            "Nous suivons ici 11 régions, de 2016 à 2024, à partir des images quotidiennes de MODIS.",
+            "La pente médiane est de −0,0036 par an, et elle reste négative sans l’été 2021."
+        ]))
+        say("carte_interactive.html", FileGlimpse(kind: .page, title: "Carte interactive", lines: ["Albédo moyen de juillet, par glacier", "Choisis une région pour voir sa série."]))
+        say("regions.xlsx", FileGlimpse(kind: .table, rows: [["région", "glaciers", "aire", "albédo"], ["Rocheuses", "1 204", "1 351", "0,46"], ["Côte", "3 871", "9 820", "0,51"], ["Yukon", "2 310", "10 214", "0,55"], ["Selkirk", "802", "612", "0,47"]]))
     }
     /// A line of a log, with the hour it was written, so many seconds ago.
     private static func said(_ ago: Double, _ text: String, _ now: Date) -> String {
@@ -102,23 +126,36 @@ import UIKit
         case "home-tailscale":
             workspace.home.reach = .asleep; workspace.home.tailscaleOff = true
             workspace.path = WorkspacePath(tab: .home, routes: [])
-        case "files": workspace.select(.files)
-        case "gallery": workspace.select(.files); workspace.open(.figures(folder: nil))
-        case "folder": workspace.select(.files); workspace.open(.folder("figures"))
-        case "documents": workspace.select(.files); workspace.open(.documents)
+        case "files", "files-filtered", "files-list", "files-filters", "files-folders": workspace.select(.files)
+        case "files-projects":
+            // The folders Atelier makes for chats without a project.
+            for (index, id) in ["t6", "t5"].enumerated() {
+                let folder = "w\(index)"
+                workspace.gallery.projects.append(.init(projectId: folder, name: UUID().uuidString))
+                if let place = workspace.chat.threads.firstIndex(where: { $0.id == id }) { workspace.chat.threads[place].projectId = folder }
+            }
+            workspace.select(.files)
+        case "web-page":
+            workspace.select(.files)
+            if let item = workspace.gallery.remoteItems.first(where: { $0.ext == "html" }), let data = item.data { try? workspace.openArtifact(item, data: data) }
         case "search": workspace.select(.files); workspace.open(.search)
         case "attach-to-chat":
             workspace.select(.files); workspace.offered = workspace.gallery.remoteItems.first { $0.isFigure }
         case "figure", "figure-zone", "figure-remarks", "figure-actions", "compare": openFigure(scene, in: workspace)
-        case "articles", "articles-marks", "article": workspace.select(.articles)
-        case "articles-search": workspace.select(.articles); workspace.open(.articles)
+        case "articles": workspace.select(.articles)
+        case "articles-marks": workspace.select(.articles); workspace.open(.marks)
+        case "articles-collection", "article", "articles-file": workspace.select(.articles); workspace.open(.shelf(.collection(12)))
+        case "articles-plan": workspace.select(.articles); workspace.open(.shelf(.collection(4)))
+        case "articles-favorites": workspace.select(.articles); workspace.open(.shelf(.favorites))
+        case "articles-sort": workspace.select(.articles); workspace.open(.shelf(.all))
+        case "articles-search": workspace.select(.articles); workspace.open(.articleSearch(.all))
         case "calculations": workspace.open(.calculations)
         case "calculation": workspace.open(.calculations); workspace.open(.calculation("c1"))
         case "calculation-stopped": workspace.open(.calculations); workspace.open(.calculation("c4"))
         case "settings": workspace.open(.settings(.main))
         case "appearance": workspace.open(.settings(.appearance))
-        case "new-chat", "new-chat-place":
-            workspace.newChat = NewChatDraft(text: "Refais la carte de la figure 1, mais seulement avec les glaciers de plus de cinq kilomètres carrés.", files: Array(workspace.gallery.remoteItems.filter(\.isImage).prefix(1)), project: "p1", provider: "claude", model: "claude-opus-5-6", effort: "high")
+        case "new-chat", "new-chat-place", "new-chat-settings":
+            workspace.newChat = NewChatDraft(text: "Refais la carte de la figure 1, mais seulement avec les glaciers de plus de cinq kilomètres carrés.", files: Array(workspace.gallery.remoteItems.filter(\.isImage).prefix(1)), project: "p1", provider: scene == "new-chat-settings" ? "codex" : "claude", effort: scene == "new-chat-settings" ? "xhigh" : "high")
             workspace.path = WorkspacePath(tab: .home, routes: []); workspace.newChatRequested = true
         case _ where scene.hasPrefix("chat"): openChat(scene, in: workspace)
         case _ where scene.hasPrefix("pad"): fillPad(scene, in: workspace)
@@ -194,6 +231,12 @@ import UIKit
             workspace.draft = "Refais la figure avec cette pente et mets l’étiquette 2018 au-dessus"
             workspace.chat.attachments = Array(workspace.gallery.remoteItems.filter { $0.isImage || $0.ext == "csv" }.prefix(2))
             workspace.chat.quotePassage("L’été 2021 accentue la pente, il ne la crée pas.", from: "e8")
+        case "chat-settings-old":
+            workspace.home.reach = .asleep
+            workspace.chat.providersAt = Calendar.current.date(bySettingHour: 21, minute: 24, second: 0, of: .now)
+        case "chat-models":
+            workspace.chat.threads[0].provider = "opencode"; workspace.chat.selected?.provider = "opencode"
+            workspace.chat.model = "opencode-go/kimi-k3"
         case "chat-asleep":
             workspace.home.reach = .asleep; workspace.chat.connection = .reconnecting; workspace.chat.live = false
             workspace.draft = "Refais la figure avec l’intervalle à 95 %."
@@ -241,8 +284,8 @@ import UIKit
     // MARK: Files
 
     private static func files(now: Date) -> [GalleryArtifact] {
-        func file(_ name: String, folder: String, data: Data? = nil, favorite: Bool = false, hours: Double, versions: Int? = nil) -> GalleryArtifact {
-            GalleryArtifact(name: name, data: data, fileID: "f-" + name, projectID: "p1", size: data?.count ?? 40_000, favorite: favorite, version: "3", folder: folder,
+        func file(_ name: String, folder: String, data: Data? = nil, favorite: Bool = false, hours: Double, versions: Int? = nil, status: FileStatus? = nil, archive: Bool = false) -> GalleryArtifact {
+            GalleryArtifact(name: name, data: data, fileID: "f-" + name, projectID: "p1", size: data?.count ?? 40_000, favorite: favorite, status: status, version: "3", folder: folder, archive: archive,
                             modifiedAt: now.addingTimeInterval(-hours * 3600), versions: versions)
         }
         return [
@@ -253,13 +296,26 @@ import UIKit
             file("notes.pdf", folder: "manuscrit", data: WorkspaceModel.initialPDFData, hours: 27),
             file("pentes.csv", folder: "resultats", data: Data(table.utf8), hours: 5),
             file("ecart_2018.ipynb", folder: "resultats", data: notebook(picture: figure(seed: 7)), hours: 28),
-            file("fig3_pentes.png", folder: "figures", data: figure(seed: 3), favorite: true, hours: 0.4, versions: 3),
-            file("fig2_carte.png", folder: "figures", data: figure(seed: 2), hours: 26, versions: 2),
+            file("fig3_pentes.png", folder: "figures", data: figure(seed: 3), favorite: true, hours: 0.4, versions: 3, status: .chosen),
+            file("fig2_carte.png", folder: "figures", data: figure(seed: 2), hours: 26, versions: 2, status: .candidate),
             file("fig1_series.png", folder: "figures", data: figure(seed: 1), hours: 75, versions: 1),
-            file("essai_sans2021.png", folder: "figures/explorations", data: figure(seed: 4), hours: 2, versions: 1),
-            file("trace_albedo.py", folder: "figures", data: Data(script.utf8), hours: 0.5)
+            file("essai_sans2021.png", folder: "figures/explorations", data: figure(seed: 4), hours: 2, versions: 1, status: .draft),
+            file("trace_albedo.py", folder: "figures", data: Data(script.utf8), hours: 0.5),
+            // The bytes are those of the picture the Mac makes of a drawing.
+            file("fig4_regions.svg", folder: "figures", data: figure(seed: 8), favorite: true, hours: 1.2, versions: 2),
+            file("carte_interactive.html", folder: "resultats", data: Data(webPage.utf8), hours: 50),
+            file("regions.xlsx", folder: "resultats", hours: 24 * 19),
+            file("modele.jl", folder: "scripts", data: Data("using CSV, DataFrames, Turing\n\n# Une pente par région, partagée entre glaciers.\n@model function pentes(y, x, r)\n    σ ~ truncated(Normal(0, 0.1); lower=0)\n    β ~ filldist(Normal(0, 0.01), 11)\nend\n".utf8), hours: 24 * 34),
+            file("fig3_pentes_v1.png", folder: "_archives/2026-10", data: figure(seed: 9), hours: 24 * 60, archive: true)
         ]
     }
+    private static let webPage = """
+    <!doctype html><html lang="fr"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Carte interactive</title>
+    <style>body{font:17px -apple-system;margin:24px;color:#222;background:#fff}svg{width:100%}button{font:inherit;padding:10px 16px;border:0;border-radius:18px;background:#e9e7e2}</style>
+    <h1>Carte interactive</h1><p>Albédo moyen de juillet, par glacier.</p>
+    <svg viewBox="0 0 300 200"><rect width="300" height="200" rx="10" fill="#eef1f4"/><g id="g"></g></svg><p><button id="b">Changer de région</button></p>
+    <script>let k=1;const draw=()=>{g.innerHTML='';for(let i=0;i<40;i++){const x=20+(i*37*k)%260,y=20+(i*53*k)%160;g.innerHTML+=`<circle cx="${x}" cy="${y}" r="${3+i%6}" fill="hsl(${205+i%20} 45% ${40+i%35}%)"/>`}};draw();b.onclick=()=>{k++;draw()}</script></html>
+    """
     /// A plain chart, drawn here so that no real figure ships with the app.
     static func figure(seed: Int) -> Data? {
         let size = CGSize(width: 900, height: 600)

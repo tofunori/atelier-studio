@@ -1,17 +1,21 @@
 //! Gallery thumbnails for the phone: `GET /remote/v1/thumb/{fileId}`.
 //!
-//! Images (png, jpg, jpeg, gif, webp) and PDFs only, at most 480 px. The
+//! Pictures, figures (svg), PDFs, the first figure of a notebook, and the
+//! web pages the desktop gallery already photographed, at most 480 px. The
 //! desktop gallery's `.fig_thumbs/` cache is read first; otherwise the
-//! gateway renders into its own capped cache, `{data_dir}/thumbs/`, with
-//! `sips` (images) or `atelier-pdf thumb` (PDF, PDFium; `qlmanage` only
-//! when that tool is missing) on macOS. Anything else, or any
-//! failure, answers 404 `thumbnail_unavailable`: the phone then shows its
-//! placeholder.
+//! gateway renders into its own capped cache, `{data_dir}/thumbs/`: SVG and
+//! PNG by itself (`picture`), the rest on macOS with `sips` (images) or
+//! `atelier-pdf thumb` (PDF, PDFium; `qlmanage` only when that tool is
+//! missing). Anything else, or any failure, answers 404
+//! `thumbnail_unavailable`: the phone then shows the file's first lines
+//! (`GET /remote/v1/glimpse/{fileId}`), or its symbol.
 use super::*;
 use std::path::{Path as FsPath, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const THUMB_SIZE: u32 = 480;
+/// The long side of a figure one opens: sharp when a phone zooms in.
+const PICTURE_SIZE: u32 = 2400;
 /// A thumbnail larger than this is not a thumbnail: never served.
 const MAX_THUMB_BYTES: u64 = 8 * 1024 * 1024;
 const CACHE_CAP_BYTES: u64 = 200 * 1024 * 1024;
@@ -27,13 +31,16 @@ static LAST_PRUNE: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Instant>
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind { Image, Pdf }
+enum Kind { Image, Pdf, Figure, Notebook, Page }
 
 fn kind_of(path: &FsPath) -> Option<Kind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" => Some(Kind::Image),
         "pdf" => Some(Kind::Pdf),
+        "svg" => Some(Kind::Figure),
+        "ipynb" => Some(Kind::Notebook),
+        "html" => Some(Kind::Page),
         _ => None,
     }
 }
@@ -76,10 +83,11 @@ impl Source {
     /// File in the desktop gallery's cache, keyed exactly as `gallery_builder`
     /// and the gallery's `/thumb` route write it.
     fn gallery_thumb(&self) -> PathBuf {
-        use atelier_core::gallery_builder::{image_thumb_key, stable_thumb_key};
+        use atelier_core::gallery_builder::{image_thumb_key, image_thumb_key_svg, stable_thumb_key};
         let secs = self.mtime.as_secs();
         let name = match self.kind {
-            Kind::Image => format!("imgthumb_{}.png", image_thumb_key(&self.path, secs)),
+            Kind::Image | Kind::Page | Kind::Notebook => format!("imgthumb_{}.png", image_thumb_key(&self.path, secs)),
+            Kind::Figure => format!("imgthumb_{}.png", image_thumb_key_svg(&self.path, secs)),
             Kind::Pdf => format!("{}.png", stable_thumb_key(&self.rel, secs)),
         };
         self.root.join(".fig_thumbs").join(name)
@@ -129,6 +137,39 @@ fn lookup(src: &Source, cache: &FsPath, key: &str) -> Cached {
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age < FAILURE_TTL);
     if failed { Cached::RecentFailure } else { Cached::Miss }
+}
+
+/// Whether the gateway draws this file by itself, on any system.
+fn drawn_here(src: &Source) -> bool {
+    match src.kind {
+        Kind::Figure | Kind::Notebook => true,
+        Kind::Image => src.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")),
+        Kind::Pdf | Kind::Page => false,
+    }
+}
+
+/// Draws `src` without any outside program.
+fn draw(src: &Source) -> Option<Vec<u8>> {
+    match src.kind {
+        Kind::Figure => crate::picture::svg(std::fs::read(&src.path).ok()?, THUMB_SIZE),
+        Kind::Notebook => crate::picture::png(crate::glimpse::notebook_figure(&src.path)?, THUMB_SIZE),
+        Kind::Image => crate::picture::png(std::fs::read(&src.path).ok()?, THUMB_SIZE),
+        Kind::Pdf | Kind::Page => None,
+    }
+}
+
+/// Keeps a drawing in the gateway's cache, or marks the failure.
+fn keep(cache: &FsPath, key: &str, drawn: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    std::fs::create_dir_all(cache).ok()?;
+    let Some(bytes) = drawn.filter(|bytes| bytes.len() as u64 <= MAX_THUMB_BYTES) else {
+        let _ = std::fs::write(cache.join(format!("{key}.fail")), b"");
+        return None;
+    };
+    // A file cut by a stop would be served for ever: rename it into place.
+    let part = cache.join(format!(".part-{}", uuid::Uuid::new_v4()));
+    let kept = std::fs::write(&part, &bytes).and_then(|_| std::fs::rename(&part, cache.join(format!("{key}.png"))));
+    if kept.is_err() { let _ = std::fs::remove_file(&part); }
+    Some(bytes)
 }
 
 /// What renders a thumbnail. PDFs no longer go through `qlmanage`, which
@@ -277,7 +318,8 @@ pub(super) async fn thumb(State(state): State<GatewayState>, headers: HeaderMap,
     match found {
         Cached::Hit(bytes) => return Ok(thumb_response(StatusCode::OK, &etag, Some(bytes))),
         Cached::RecentFailure => return Err(unavailable()),
-        Cached::Miss if !cfg!(target_os = "macos") => return Err(unavailable()),
+        // A page is photographed by the desktop gallery only.
+        Cached::Miss if src.kind == Kind::Page => return Err(unavailable()),
         Cached::Miss => {}
     }
     let permit = tokio::time::timeout(RENDER_WAIT, state.thumb_jobs.clone().acquire_owned()).await
@@ -290,14 +332,61 @@ pub(super) async fn thumb(State(state): State<GatewayState>, headers: HeaderMap,
         // Another request may have rendered it while this one waited.
         if let Some(bytes) = read_png(&cache.join(format!("{key}.png"))) { return Some(bytes); }
         let renderer = match src.kind {
-            Kind::Image => Some(Renderer::Sips("sips".into())),
-            Kind::Pdf => atelier_pdf::tool::Thumbnailer::locate().map(Renderer::Pdf),
-        }?;
-        let png = render(&src, &cache, &key, &renderer);
+            Kind::Image if cfg!(target_os = "macos") => Some(Renderer::Sips("sips".into())),
+            Kind::Pdf if cfg!(target_os = "macos") => atelier_pdf::tool::Thumbnailer::locate().map(Renderer::Pdf),
+            _ => None,
+        };
+        let png = match renderer {
+            Some(renderer) => render(&src, &cache, &key, &renderer),
+            None if drawn_here(&src) => keep(&cache, &key, draw(&src)),
+            None => None,
+        };
         if png.is_some() { prune_at_most_every_minute(&cache); }
         png
     }).await.map_err(|_| unavailable())?;
     png.map(|bytes| thumb_response(StatusCode::OK, &etag, Some(bytes))).ok_or_else(unavailable)
+}
+
+/// `GET /remote/v1/picture/{fileId}`: a figure (svg) as a picture large
+/// enough to look at closely. The phone opens the other formats by itself.
+pub(super) async fn picture(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>) -> ApiResult<Response> {
+    guard_headers(&state, &headers).await?;
+    require_thumb_reader(&state, &headers).await?;
+    let (project, relative) = state.inner.lock().await.projects.file_identity(&file_id)?;
+    let nothing = || ApiError::new(StatusCode::NOT_FOUND, "picture_unavailable", "Cette figure ne peut pas être dessinée");
+    let permit = tokio::time::timeout(RENDER_WAIT, state.thumb_jobs.clone().acquire_owned()).await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "thumbnail_busy", "Aperçus en cours de préparation, réessayez"))?
+        .map_err(|_| nothing())?;
+    let drawn = tokio::task::spawn_blocking(move || -> ApiResult<Vec<u8>> {
+        let _permit = permit;
+        let src = Source::resolve(&project.root, &relative)?;
+        if src.kind != Kind::Figure { return Err(nothing()); }
+        std::fs::read(&src.path).ok().and_then(|data| crate::picture::svg(data, PICTURE_SIZE)).ok_or_else(nothing)
+    }).await.map_err(|_| nothing())??;
+    Response::builder().header(header::CONTENT_TYPE, "image/png").header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff").body(axum::body::Body::from(drawn)).map_err(|_| nothing())
+}
+
+/// `GET /remote/v1/glimpse/{fileId}`: the first lines, or the first cells, of
+/// a file that has no picture (see `glimpse`).
+pub(super) async fn glimpse(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>) -> ApiResult<Response> {
+    guard_headers(&state, &headers).await?;
+    require_thumb_reader(&state, &headers).await?;
+    let (project, relative) = state.inner.lock().await.projects.file_identity(&file_id)?;
+    let nothing = || ApiError::new(StatusCode::NOT_FOUND, "glimpse_unavailable", "Aperçu indisponible");
+    let permit = tokio::time::timeout(RENDER_WAIT, state.thumb_jobs.clone().acquire_owned()).await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "thumbnail_busy", "Aperçus en cours de préparation, réessayez"))?
+        .map_err(|_| nothing())?;
+    let seen = tokio::task::spawn_blocking(move || -> ApiResult<Value> {
+        let _permit = permit;
+        let path = crate::path_policy::resolve_under_root(&project.root, &relative)?;
+        check_file_readable(&path)?;
+        // The target of a symlink decides, not the requested name.
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if !crate::glimpse::reads(&ext) { return Err(nothing()); }
+        crate::glimpse::of(&path, &ext).ok_or_else(nothing)
+    }).await.map_err(|_| nothing())??;
+    Ok(axum::response::IntoResponse::into_response(([(header::CACHE_CONTROL, "private, max-age=3600")], Json(seen))))
 }
 
 #[cfg(test)]
@@ -312,9 +401,10 @@ mod tests {
     }
 
     #[test]
-    fn only_images_and_pdfs_have_thumbnails() {
+    fn what_can_be_pictured_has_a_thumbnail() {
         for (name, kind) in [("a.PNG", Some(Kind::Image)), ("b.jpeg", Some(Kind::Image)), ("c.webp", Some(Kind::Image)),
-            ("d.gif", Some(Kind::Image)), ("e.pdf", Some(Kind::Pdf)), ("f.svg", None), ("g.txt", None), ("h", None)] {
+            ("d.gif", Some(Kind::Image)), ("e.pdf", Some(Kind::Pdf)), ("f.svg", Some(Kind::Figure)),
+            ("i.ipynb", Some(Kind::Notebook)), ("j.html", Some(Kind::Page)), ("g.txt", None), ("k.mp4", None), ("h", None)] {
             assert_eq!(kind_of(FsPath::new(name)), kind, "{name}");
         }
     }
@@ -387,6 +477,26 @@ mod tests {
         let leftovers = std::fs::read_dir(&cache).unwrap().flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-")).count();
         assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn a_figure_is_drawn_here_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("thumbs");
+        let mut figure = source(dir.path(), "fig3.svg");
+        std::fs::write(&figure.path, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#a40"/></svg>"##).unwrap();
+        let key = figure.cache_key();
+        let drawn = keep(&cache, &key, draw(&figure)).unwrap();
+        assert!(drawn.starts_with(PNG_MAGIC));
+        assert!(matches!(lookup(&figure, &cache, &key), Cached::Hit(bytes) if bytes == drawn));
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "aucun reste");
+        // The desktop gallery's own drawing comes first.
+        std::fs::create_dir(figure.root.join(".fig_thumbs")).unwrap();
+        std::fs::write(figure.gallery_thumb(), PNG).unwrap();
+        assert!(matches!(lookup(&figure, &cache, &key), Cached::Hit(bytes) if bytes == PNG));
+        figure.path = dir.path().join("absent.svg");
+        assert!(keep(&cache, "absent", draw(&figure)).is_none());
+        assert!(matches!(lookup(&figure, &cache, "absent"), Cached::RecentFailure));
     }
 
     #[test]

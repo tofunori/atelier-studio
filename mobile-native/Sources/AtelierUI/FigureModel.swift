@@ -217,7 +217,8 @@ extension WorkspaceModel {
         guard viewedArtifact?.id == item.id, force || (before != nil && figure.version(nil)?.hash != before) else { return }
         gallery.invalidate(item)
         do {
-            let data = try await gallery.contents(item)
+            let drawn = try await gallery.drawing(item)
+            let data = if let drawn { drawn } else { try await gallery.contents(item) }
             guard viewedArtifact?.id == item.id, let picture = UIImage(data: data) else { return }
             image = picture; documentBytes = data
         } catch { figure.problem = error.localizedDescription }

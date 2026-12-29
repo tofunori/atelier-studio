@@ -177,6 +177,12 @@ pub fn lecture(biblio: &Biblio, n: &Notice, marques: &Marques) -> Option<Reprise
     presence(biblio, n).0.and_then(|p| reprise(p, marques))
 }
 
+/// Un PDF que Zotero connaît et que ce Mac n'a pas : « stored » (resté sur
+/// zotero.org) ou « linked » (fichier lié introuvable).
+pub fn absent(biblio: &Biblio, n: &Notice) -> Option<&'static str> {
+    presence(biblio, n).2
+}
+
 fn item<'a>(biblio: &Biblio, n: &'a Notice, marques: &Marques) -> Item<'a> {
     let (pdf, pdfs, missing) = presence(biblio, n);
     Item {

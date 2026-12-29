@@ -23,15 +23,64 @@ final class PDFControls {
     func leave(_ destination: PDFDestination?) { left = destination }
     func goBack() {
         guard let left else { return }
-        view?.go(to: left); self.left = nil
+        arrive(at: left); self.left = nil
     }
-    func go(to destination: PDFDestination) { leave(view?.currentDestination); view?.go(to: destination) }
+    func go(to destination: PDFDestination) { leave(view?.currentDestination); arrive(at: destination) }
+    private func arrive(at destination: PDFDestination) {
+        view?.go(to: destination); (view as? PageRestoringPDFView)?.hold(destination)
+    }
+    private func letGo() { (view as? PageRestoringPDFView)?.letGo() }
+    /// What one reads first on the screen: the top of the page, or the column one has zoomed on.
+    var spot: PDFSpot? {
+        guard let view, let document = view.document else { return nil }
+        let corner = CGPoint(x: view.bounds.minX + 12, y: view.bounds.minY + view.safeAreaInsets.top + 12)
+        guard let page = view.page(for: corner, nearest: true) else { return nil }
+        let index = document.index(for: page)
+        return index == NSNotFound ? nil : PDFSpot(page: index, point: view.convert(corner, to: page))
+    }
     /// Every place of the words one looks for, the one in hand more visible.
     func show(_ matches: [PDFSelection], at index: Int?) {
         for (place, match) in matches.enumerated() { match.color = AnnotationInk.amber.uiColor.withAlphaComponent(place == index ? 0.75 : 0.3) }
         found = matches
         view?.highlightedSelections = matches.isEmpty ? nil : matches
-        if let index, matches.indices.contains(index) { view?.go(to: matches[index]) }
+        if let index, matches.indices.contains(index) { letGo(); view?.go(to: matches[index]) }
+    }
+}
+
+/// A place in a PDF, the same for its pages and for its text.
+struct PDFSpot: Equatable, Sendable {
+    var page: Int
+    /// In the space of the page. `nil`: its top.
+    var point: CGPoint? = nil
+    /// The name of the section one goes to.
+    var words: String? = nil
+
+    static let opensKey = "atelier.opensReading"
+    /// Articles open on their text, unless one said otherwise.
+    static var opensText: Bool { UserDefaults.standard.object(forKey: opensKey) as? Bool ?? true }
+}
+
+extension WorkspaceModel {
+    /// Goes to a place, on the page or in the text, whichever one reads.
+    func show(_ spot: PDFSpot) {
+        var spot = spot
+        spot.page = max(0, pdfDocument.map { min(spot.page, $0.pageCount - 1) } ?? spot.page)
+        pdfSpot = spot; pdfPage = spot.page; pdfNavigationRequest = UUID()
+        if documentMode != .reading { documentMode = .pdf }
+    }
+    func showPDFMark(_ mark: SharedPDFMark) {
+        let page = pdfDocument?.page(at: mark.page - 1)
+        let place = page.flatMap { page in mark.rects.first.flatMap { SharedPDFMark.bounds($0, on: page) } }
+        show(PDFSpot(page: mark.page - 1, point: place.map { CGPoint(x: $0.midX, y: $0.midY) }))
+    }
+    /// Whether the PDF has words of its own. A scan and a chart stay a page.
+    var pdfReadable: Bool {
+        guard let document = pdfDocument else { return false }
+        if let known = pdfWords, !pdfFingerprint.isEmpty, known.fingerprint == pdfFingerprint { return known.enough }
+        var count = 0
+        for index in 0..<min(3, document.pageCount) where count < 600 { count += document.page(at: index)?.numberOfCharacters ?? 0 }
+        pdfWords = (pdfFingerprint, count >= 600)
+        return count >= 600
     }
 }
 
@@ -54,7 +103,7 @@ struct NativePDFView: UIViewRepresentable {
         view.pageShadowsEnabled = shadows
         view.bottomRoom = bottom
         view.document = workspace.pdfDocument
-        view.restorePageWhenReady(workspace.pdfPage)
+        view.restorePageWhenReady(workspace.pdfPage, at: spot)
         view.accessibilityIdentifier = "pdfPages"
         controls?.view = view
         context.coordinator.observe(view)
@@ -72,9 +121,10 @@ struct NativePDFView: UIViewRepresentable {
         }
         if context.coordinator.navigationRequest != workspace.pdfNavigationRequest {
             context.coordinator.navigationRequest = workspace.pdfNavigationRequest
-            pages?.restorePageWhenReady(workspace.pdfPage)
+            pages?.restorePageWhenReady(workspace.pdfPage, at: spot)
         }
     }
+    private var spot: CGPoint? { workspace.pdfSpot.flatMap { $0.page == workspace.pdfPage ? $0.point : nil } }
 
     static func dismantleUIView(_ view: PDFView, coordinator: Coordinator) {
         coordinator.stop()
@@ -105,7 +155,8 @@ struct NativePDFView: UIViewRepresentable {
                     guard let self, let view, let document = view.document, document === self.workspace.pdfDocument,
                           let current = view.currentPage else { return }
                     let index = document.index(for: current)
-                    if index != NSNotFound, index != self.workspace.pdfPage { self.workspace.pdfPage = index }
+                    // One moved on by hand: the place one had asked for is behind.
+                    if index != NSNotFound, index != self.workspace.pdfPage { self.workspace.pdfPage = index; self.workspace.pdfSpot = nil }
                 }
             })
             observers.append(NotificationCenter.default.addObserver(forName: .PDFViewSelectionChanged, object: view, queue: .main) { [weak self, weak view] _ in
@@ -172,7 +223,11 @@ struct NativePDFView: UIViewRepresentable {
             let here = at.page.annotations.filter { $0.bounds.insetBy(dx: -3, dy: -3).contains(at.point) }
             if let mark = here.last(where: { $0.userName?.hasPrefix("Atelier ") == true })?.userName { controls.touched(mark); return }
             if here.contains(where: { $0.type == "Link" }) {
-                if here.contains(where: { $0.destination != nil || $0.action is PDFActionGoTo }) { controls.leave(before) }
+                if let place = here.lazy.compactMap({ $0.destination ?? ($0.action as? PDFActionGoTo)?.destination }).first {
+                    controls.leave(before)
+                    // The way back appears in the bar: the place one goes to stays under the eyes.
+                    (view as? PageRestoringPDFView)?.hold(place)
+                }
                 return
             }
             controls.tapped()
@@ -205,20 +260,88 @@ enum PDFStroke {
 }
 
 /// PDFKit can ignore go(to:) before it has a usable layout during a reader-mode transition.
+/// It also moves the page under one's eyes when a bar grows over its foot: the place at the top is held until that is done.
 class PageRestoringPDFView: PDFView {
     private var pendingPage: Int?
+    private var pendingPoint: CGPoint?
+    /// What stands at the top of the view, and until when it is held there. No point: the top of the page, with its margin.
+    private struct Held { let page: PDFPage; let point: CGPoint?; let end: Date }
+    private var held: Held?
+    private var holding: Task<Void, Never>?
+    private weak var watched: UIScrollView?
+    private var pages: UIScrollView? { subviews.lazy.compactMap { $0 as? UIScrollView }.first }
+
     /// Room under the last page, for what floats over the pages.
-    var bottomRoom: CGFloat = 0 { didSet { if bottomRoom != oldValue { setNeedsLayout() } } }
-    func restorePageWhenReady(_ index: Int) { pendingPage = index; setNeedsLayout() }
+    var bottomRoom: CGFloat = 0 {
+        didSet {
+            guard bottomRoom != oldValue else { return }
+            if let held, held.end > Date.now { keep(held.page, at: held.point, for: 0.6) }
+            else if pendingPage == nil, let top { keep(top.page, at: top.point, for: 0.6) }
+            setNeedsLayout()
+        }
+    }
+    func restorePageWhenReady(_ index: Int, at point: CGPoint? = nil) { letGo(); pendingPage = index; pendingPoint = point; setNeedsLayout() }
+    /// One goes somewhere else, or moves the page with a finger.
+    @objc func letGo() { held = nil; holding?.cancel(); holding = nil }
+    /// One goes to a place of the document: it stays there while the bars change.
+    func hold(_ destination: PDFDestination) {
+        guard let page = destination.page else { return letGo() }
+        let height = destination.point.y
+        keep(page, at: height == kPDFDestinationUnspecifiedValue ? nil : CGPoint(x: page.bounds(for: displayBox).minX, y: height), for: 0.8)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        if bottomRoom > 0, let pages = subviews.compactMap({ $0 as? UIScrollView }).first, pages.contentInset.bottom < bottomRoom {
-            pages.contentInset.bottom = bottomRoom
-            pages.verticalScrollIndicatorInsets.bottom = bottomRoom
+        if let pages {
+            if bottomRoom > 0, pages.contentInset.bottom < bottomRoom {
+                pages.contentInset.bottom = bottomRoom
+                pages.verticalScrollIndicatorInsets.bottom = bottomRoom
+            }
+            if watched !== pages {
+                watched = pages
+                pages.panGestureRecognizer.addTarget(self, action: #selector(letGo)); pages.pinchGestureRecognizer?.addTarget(self, action: #selector(letGo))
+            }
         }
+        settle()
         guard bounds.width > 0, bounds.height > 0, let index = pendingPage, let target = document?.page(at: index) else { return }
-        pendingPage = nil
+        let point = pendingPoint, whole = target.bounds(for: displayBox)
+        pendingPage = nil; pendingPoint = nil
         go(to: target)
+        // A line above the place, so its words do not touch the bar; the first words of a page come with its margin.
+        var place = point.map { CGPoint(x: whole.minX, y: $0.y + 22) }
+        if let above = place, above.y > whole.maxY - 72 { place = nil }
+        if let place { go(to: PDFDestination(page: target, at: place)) }
+        keep(target, at: place, for: 1)
+    }
+
+    /// The place at the top of the view.
+    private var top: (page: PDFPage, point: CGPoint)? {
+        let corner = CGPoint(x: bounds.midX, y: bounds.minY + safeAreaInsets.top)
+        guard bounds.height > 0, let page = self.page(for: corner, nearest: true) else { return nil }
+        return (page, convert(corner, to: page))
+    }
+    private func keep(_ page: PDFPage, at point: CGPoint?, for time: TimeInterval) {
+        held = Held(page: page, point: point, end: Date.now + time)
+        holding?.cancel()
+        // The bars take their size in several steps, some of them after this one.
+        holding = Task { [weak self] in
+            for pause in [16, 60, 160, 300, 460] {
+                do { try await Task.sleep(for: .milliseconds(pause)) } catch { return }
+                self?.settle()
+            }
+        }
+    }
+    /// Brings back what is held, when something else has moved it.
+    private func settle() {
+        guard let held, let pages, bounds.height > 0 else { return }
+        guard held.end > Date.now, held.page.document === document, !pages.isTracking, !pages.isDecelerating else { letGo(); return }
+        let head = held.point.map { convert($0, from: held.page).y }
+            ?? convert(held.page.bounds(for: displayBox), from: held.page).minY - pageBreakMargins.top * scaleFactor
+        let place = head - bounds.minY - safeAreaInsets.top
+        let least = -pages.adjustedContentInset.top
+        let most = max(least, pages.contentSize.height + pages.adjustedContentInset.bottom - pages.bounds.height)
+        let offset = min(most, max(least, pages.contentOffset.y + place))
+        if abs(offset - pages.contentOffset.y) > 0.5 { pages.contentOffset.y = offset }
     }
 }
 

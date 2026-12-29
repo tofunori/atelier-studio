@@ -257,14 +257,14 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(components.count, 2)
         XCTAssertTrue(components.allSatisfy { !$0.isEmpty })
     }
-    func testFigureFiltersCombineTypeAndSearch() {
-        let items = ["figure_5.pdf", "figure_6.png", "manuscrit.pdf", "méthodes.tex"].map { GalleryArtifact(name: $0) }
-        var filter = GalleryFilterState(type: "Figures")
-        XCTAssertEqual(items.filter(filter.matches).map(\.name), ["figure_5.pdf", "figure_6.png"])
-        filter.query = "6"
-        XCTAssertEqual(items.filter(filter.matches).map(\.name), ["figure_6.png"])
-        filter.type = "PDF"
-        XCTAssertTrue(items.filter(filter.matches).isEmpty)
+    @MainActor func testEachProjectKeepsItsFilters() {
+        let workspace = WorkspaceModel()
+        workspace.gallery.selectedProject = "a"; workspace.galleryFilter.toggle("png")
+        workspace.gallery.selectedProject = "b"
+        XCTAssertEqual(workspace.galleryFilter, GalleryFilterState())
+        workspace.galleryFilter.folder = "figures"
+        workspace.gallery.selectedProject = "a"
+        XCTAssertEqual(workspace.galleryFilter, GalleryFilterState(formats: ["png"]))
     }
     @MainActor func testSelectingChatPreservesGalleryProjectAndDraft() {
         let model = WorkspaceModel()

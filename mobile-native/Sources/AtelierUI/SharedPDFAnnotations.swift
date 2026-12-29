@@ -274,7 +274,7 @@ extension WorkspaceModel {
     func refreshSharedPDFAnnotations() async {
         let request = UUID(); sharedPDFAnnotationsRequest = request
         sharedPDFAnnotationsError = nil
-        weak var reader = pdfDocument
+        weak let reader = pdfDocument
         if let document = reader {
             if let key = sharedPDFAnnotationKey { sharedPDFAnnotations.prepareReader(for: key) }
             SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document)

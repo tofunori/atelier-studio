@@ -1,22 +1,26 @@
 import SwiftUI
+import WebKit
 
 /// What a text file is on a phone: a page to read before a source to write.
 enum TextKind: Equatable {
-    case latex, markdown, table, notebook, code
+    case latex, markdown, table, notebook, page, code
     init(_ name: String) {
         switch (name as NSString).pathExtension.lowercased() {
         case "tex": self = .latex
         case "md", "markdown": self = .markdown
         case "csv", "tsv": self = .table
         case "ipynb": self = .notebook
+        case "html", "htm": self = .page
         default: self = .code
         }
     }
     var format: DocumentPage.Format {
-        switch self { case .latex: .latex; case .markdown: .markdown; case .table: .table; case .notebook: .notebook; case .code: .code }
+        switch self { case .latex: .latex; case .markdown: .markdown; case .table: .table; case .notebook: .notebook; case .page, .code: .code }
     }
     /// A table or a notebook changes as a whole: no line of it is worth an answer.
     var reviews: Bool { self != .table && self != .notebook }
+    /// What brings its drawn form back, for the kinds without a switch at the bottom.
+    var drawn: String? { switch self { case .table: "Voir le tableau"; case .notebook: "Voir le cahier"; case .page: "Voir la page"; default: nil } }
     /// The signs a phone keyboard hides, above it.
     var signs: [(sign: String, closing: String)] {
         switch self {
@@ -24,12 +28,45 @@ enum TextKind: Equatable {
         case .markdown: [("#", ""), ("*", "*"), ("`", "`"), ("[", "]"), ("- ", ""), ("$", "$")]
         case .table: [(",", ""), (";", ""), ("\"", "\"")]
         case .notebook: []
+        case .page: [("<", ">"), ("/", ""), ("\"", "\""), ("=", ""), ("{", "}"), (";", "")]
         case .code: [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("=", ""), (":", ""), ("_", "")]
         }
     }
 }
 
-/// LaTeX, Markdown, a table, a notebook, a script: read, written, reviewed.
+/// A web page of the project, as a browser shows it. It keeps nothing, and its
+/// links open outside.
+struct WebFilePage: UIViewRepresentable {
+    let html: String
+    let open: (URL) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.allowsInlineMediaPlayback = true
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = context.coordinator
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.open = open
+        guard context.coordinator.shown != html else { return }
+        context.coordinator.shown = html
+        view.loadHTMLString(html, baseURL: nil)
+    }
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+        var open: (URL) -> Void = { _ in }
+        var shown: String?
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let url = action.request.url, action.targetFrame?.isMainFrame != false, url.scheme?.lowercased() != "about" else { return .allow }
+            if action.navigationType == .linkActivated, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { open(url) }
+            return .cancel
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if let shown { webView.loadHTMLString(shown, baseURL: nil) } }
+    }
+}
+
+/// LaTeX, Markdown, a table, a notebook, a web page, a script: read, written, reviewed.
 struct TextDocumentView: View {
     @Bindable var workspace: WorkspaceModel
     @State private var page = DocumentPage()
@@ -73,7 +110,9 @@ struct TextDocumentView: View {
     private var writing: Bool { workspace.editingSource }
     private var showsPDF: Bool { workspace.documentMode == .pdf && kind == .latex }
     /// A script is read as a page only while its changes are reviewed.
-    private var reads: Bool { workspace.documentMode == .reading || (reviewing && !showsPDF) }
+    private var reads: Bool { !showsPage && (workspace.documentMode == .reading || (reviewing && !showsPDF)) }
+    /// A web page shows itself. Its changes are reviewed in its source.
+    private var showsPage: Bool { kind == .page && workspace.documentMode == .reading && !reviewing }
     private var drawn: Drawn {
         Drawn(source: workspace.source, reads: reads, reviews: reviewing, review: workspace.documentReview,
               writing: writing, changed: workspace.remoteDocumentChanged, bibliography: bibliography)
@@ -117,12 +156,13 @@ struct TextDocumentView: View {
     }
     @ViewBuilder private var stage: some View {
         if showsPDF { LatexPages(workspace: workspace) { bottom } }
+        else if showsPage { WebFilePage(html: workspace.source) { openURL($0) }.ignoresSafeArea(edges: .bottom).safeAreaInset(edge: .bottom, spacing: 0) { bottom } }
         else if reads { DocumentStage(page: page) { bottom } }
         else {
             GeometryReader { room in
                 SyntaxSourceEditor(workspace: workspace, controller: source, bottom: room.safeAreaInsets.bottom).ignoresSafeArea(edges: .bottom)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottom.atelierFoot() }
             .background(AtelierTheme.background)
         }
     }
@@ -163,12 +203,13 @@ struct TextDocumentView: View {
     }
     @ViewBuilder private var choices: some View {
         if reads, page.outline.count > 1 { Button("Plan", systemImage: "list.bullet.indent") { panel = .outline } }
-        if !showsPDF && !(kind == .table && reads) { Button("Chercher", systemImage: "magnifyingglass") { if reads { dock = .find } else { source.find() } } }
+        if !showsPDF && !showsPage && !(kind == .table && reads) { Button("Chercher", systemImage: "magnifyingglass") { if reads { dock = .find } else { source.find() } } }
         if reads { Button("Taille du texte", systemImage: "textformat.size") { dock = .look } }
         if !workspace.documentReadingNotes.isEmpty { Button("Notes", systemImage: "text.bubble") { panel = .notes } }
-        if kind == .table || kind == .notebook {
-            Button(reads ? "Voir le texte" : kind == .table ? "Voir le tableau" : "Voir le cahier", systemImage: reads ? "chevron.left.forwardslash.chevron.right" : "doc.plaintext") {
-                source.end(); workspace.documentMode = reads ? .source : .reading
+        if let drawn = kind.drawn {
+            let shown = workspace.documentMode == .reading
+            Button(shown ? "Voir le texte" : drawn, systemImage: shown ? "chevron.left.forwardslash.chevron.right" : "doc.plaintext") {
+                source.end(); workspace.documentMode = shown ? .source : .reading
             }
         }
         if workspace.documentReview?.canUndo == true, workspace.canReviewDocument {
@@ -214,7 +255,7 @@ struct TextDocumentView: View {
             case .latex, .markdown: if modes.count > 1 { SegmentBar(items: modes, selection: mode, floats: true).padding(.horizontal, 28).frame(maxWidth: 480) }
             case .table: if reads { PageFindBar(page: page, prompt: "Chercher dans le tableau", close: nil) }
             case .notebook: if reads { ask }
-            case .code: EmptyView()
+            case .page, .code: EmptyView()
             }
         }
     }
@@ -542,7 +583,7 @@ private struct LatexPages<Dock: View>: View {
                 } else { WorkRing(side: 24).frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { dock }
+        .safeAreaInset(edge: .bottom, spacing: 0) { dock.atelierFoot(on: AtelierTheme.sidebar) }
         .background(Color(uiColor: AtelierTheme.recessedUIColor).ignoresSafeArea())
         .task(id: latex.state?.pdf) { await latex.load(project: workspace.viewedArtifact?.projectID, using: workspace.gallery) }
     }

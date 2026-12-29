@@ -12,23 +12,55 @@ struct PDFReadingAnchor: Sendable {
 }
 
 struct PDFReadingVisual: Sendable {
+    enum Kind: Sendable { case figure, table, equation, page }
+    /// The part of the page it stands for: the words inside are not written again.
     let bounds: CGRect
     let image: Data
     let label: String
-    /// The figure number read from its caption ("Figure 9." → "9"), so a mention in the text can open it.
+    /// The number read from its caption ("Figure 9." → "9", "Table 2." → "t2"), so a mention in the text can open it.
     var figure: String? = nil
+    var kind = Kind.figure
+    /// The size of the picture on the page, in points, without the white around it.
+    var size = CGSize.zero
+    /// The size of its words on the page, in points.
+    var type: CGFloat = 10
+    /// Black on nothing instead of black on white: it takes the colours of the paper one reads on.
+    var inked = false
+    /// The number of an equation, "(3)".
+    var number: String? = nil
 }
 
 struct PDFReadingBlock: Identifiable, Sendable {
-    let id: Int
-    let text: String
-    let heading: Bool
+    var id: Int
+    var text: String
+    var heading: Bool
     var anchors: [PDFReadingAnchor?] = []
     var visual: PDFReadingVisual? = nil
     /// UTF-16 offsets of the spaces that join two PDF lines, until hyphenation is resolved.
     var joins: [Int] = []
     /// Per UTF-16 unit: 1 for a superscript, -1 for a subscript, 0 otherwise. Empty when the block has none.
     var levels: [Int8] = []
+    /// The length of « Figure 2. » at the head of a caption, 0 for any other text.
+    var label = 0
+    /// The name of the article itself, set larger than its sections.
+    var title = false
+
+    /// Text one reads on from one block to the next.
+    var flows: Bool { visual == nil && !heading && label == 0 }
+    /// What a journal sets where there is room: a figure, a table, their captions.
+    var floats: Bool { label > 0 || visual?.kind == .figure || visual?.kind == .table }
+    /// Where one begins to read it on a page: a paragraph may go on at the top of the next column.
+    func start(on page: Int) -> CGPoint? {
+        if let visual { return CGPoint(x: visual.bounds.minX, y: visual.bounds.maxY - 1) }
+        for case let anchor? in anchors where anchor.page == page && !anchor.bounds.isEmpty { return CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY) }
+        return nil
+    }
+
+    /// Whether something of it stands at a point of a page.
+    func holds(_ point: CGPoint, page: Int) -> Bool {
+        if let visual { return visual.bounds.contains(point) }
+        return anchors.contains { $0.map { $0.page == page && $0.bounds.insetBy(dx: -1, dy: -1).contains(point) } ?? false }
+    }
 
     /// Rejoins words the PDF split across two lines ("sha-" / "dow" → "shadow"). The hyphen stays
     /// when the joined form is not a word ("stand-replacing"), or before "and"/"or" ("pre- and post-fire").
@@ -64,8 +96,9 @@ struct PDFReadingBlock: Identifiable, Sendable {
                 if !scripts.isEmpty { scripts.remove(at: join) }
             }
         }
-        return PDFReadingBlock(id: id, text: String(decoding: units, as: UTF16.self), heading: heading, anchors: located, visual: visual,
-                               levels: scripts)
+        var copy = self
+        copy.text = String(decoding: units, as: UTF16.self); copy.anchors = located; copy.levels = scripts; copy.joins = []
+        return copy
     }
 
     private static let conjunctions: Set<String> = ["and", "or", "nor", "to", "et", "ou"]
@@ -133,7 +166,7 @@ struct PDFReadingBlock: Identifiable, Sendable {
 
     /// A paragraph cut by a column or page break: no closing punctuation, then a lowercase word or a split word.
     func continues(into next: PDFReadingBlock) -> Bool {
-        guard visual == nil, next.visual == nil, !heading, !next.heading,
+        guard flows, next.flows,
               let last = text.trimmingCharacters(in: .whitespaces).last, let first = next.text.first else { return false }
         if last == "-" || last == "\u{2010}" { return first.isLetter }
         return !PDFReadingExtractor.endsSentence(text) && first.isLowercase
@@ -166,17 +199,47 @@ struct PDFReadingPage: Sendable {
                        margins: margins.map { $0.joiningHyphenatedLines(isWord: isWord) }, continued: continued)
     }
 
-    /// A paragraph cut by the page break moves whole onto the page where it begins. Only a page with
-    /// another paragraph after it gives its first one away, so a page never becomes empty.
+    /// The first paragraph, past the figures set over it.
+    private static func head(_ blocks: [PDFReadingBlock]) -> Int? { blocks.firstIndex { !$0.floats }.flatMap { blocks[$0].flows ? $0 : nil } }
+    /// The last paragraph, before the figures set under it.
+    private static func tail(_ blocks: [PDFReadingBlock]) -> Int? { blocks.lastIndex { !$0.floats }.flatMap { blocks[$0].flows ? $0 : nil } }
+    /// The paragraph a page may give away: never the only one it has, so a page never becomes empty.
+    private static func given(_ blocks: [PDFReadingBlock]) -> Int? {
+        guard let head = head(blocks), blocks[(head + 1)...].contains(where: { !$0.floats }) else { return nil }
+        return head
+    }
+
+    /// A paragraph cut by the page break moves whole onto the page where it begins, whatever figure stands between.
     static func joining(previous: PDFReadingPage?, current: PDFReadingPage, next: PDFReadingPage?) -> PDFReadingPage {
         var blocks = current.blocks, continued = false
-        if let previous, let last = previous.blocks.last, current.blocks.count > 1, last.continues(into: current.blocks[0]) {
-            blocks.removeFirst(); continued = true
+        if let previous, let last = tail(previous.blocks), let first = given(blocks), previous.blocks[last].continues(into: blocks[first]) {
+            blocks.remove(at: first); continued = first == 0
         }
-        if let next, next.blocks.count > 1, let last = blocks.last, last.continues(into: next.blocks[0]) {
-            blocks[blocks.count - 1] = last.appending(next.blocks[0])
+        if let next, let first = given(next.blocks), let last = tail(blocks), blocks[last].continues(into: next.blocks[first]) {
+            blocks[last] = blocks[last].appending(next.blocks[first])
         }
         return PDFReadingPage(index: current.index, blocks: blocks, margins: current.margins, continued: continued)
+    }
+
+    /// A paragraph that a figure cuts in two is read whole, and the figure after it.
+    static func gathering(_ blocks: [PDFReadingBlock]) -> [PDFReadingBlock] {
+        var result: [PDFReadingBlock] = []
+        for block in blocks {
+            if block.flows, let last = tail(result), last < result.count - 1, result[last].continues(into: block) {
+                result[last] = result[last].appending(block)
+            } else { result.append(block) }
+        }
+        return result
+    }
+
+    /// The block that stands at a point of the page, or the first one after it: what lies higher or
+    /// further left is already read.
+    func block(at point: CGPoint) -> Int? {
+        func ahead(_ box: CGRect) -> Bool { box.minY < point.y - 6 && box.maxX > point.x + 12 }
+        return blocks.first { block in
+            if let visual = block.visual { return ahead(visual.bounds) }
+            return block.anchors.contains { $0.map { $0.page == index && ahead($0.bounds) } ?? false }
+        }?.id
     }
 }
 
@@ -308,8 +371,8 @@ actor PDFReadingExtractor {
             let source = (page.string ?? "") as NSString
             var lines = selections.enumerated().compactMap { lineIndex, selection -> Line? in
                 var text = "", anchors: [PDFReadingAnchor?] = [], styles: [Style?] = []
-                for index in 0..<selection.numberOfTextRanges(on: page) {
-                    let range = selection.range(at: index, on: page)
+                for part in 0..<selection.numberOfTextRanges(on: page) {
+                    let range = selection.range(at: part, on: page)
                     guard range.location != NSNotFound, range.location >= 0, range.length > 0,
                           range.location <= source.length, range.length <= source.length - range.location else { continue }
                     if !text.isEmpty { text += " "; anchors.append(nil); styles.append(nil) }
@@ -633,13 +696,15 @@ actor PDFReadingExtractor {
         let heights = lines.map(\.bounds.height).filter { $0 > 0 && $0.isFinite }.sorted()
         let bodyHeight = heights.isEmpty ? 10 : heights[heights.count / 2]
         var result: [PDFReadingBlock] = [], text = "", heading = false
-        var anchors: [PDFReadingAnchor?] = [], joins: [Int] = [], levels: [Int8] = []
+        var anchors: [PDFReadingAnchor?] = [], joins: [Int] = [], levels: [Int8] = [], tallest: CGFloat = 0
         var previous: Line?
         func flush() {
             guard !text.isEmpty else { return }
             let scripts = levels.contains { $0 != 0 } ? levels : []
-            result.append(PDFReadingBlock(id: result.count, text: text, heading: heading, anchors: anchors, joins: joins, levels: scripts))
-            text = ""; anchors = []; joins = []; levels = []
+            var block = PDFReadingBlock(id: result.count, text: text, heading: heading, anchors: anchors, joins: joins, levels: scripts)
+            block.title = firstPage && heading && tallest > bodyHeight * 1.5
+            result.append(block)
+            text = ""; anchors = []; joins = []; levels = []; tallest = 0
         }
         let named = Self.boldHeadings(lines)
         for (index, line) in lines.enumerated() {
@@ -660,7 +725,7 @@ actor PDFReadingExtractor {
             text += line.text
             anchors += line.anchors.count == line.text.utf16.count ? line.anchors : Array(repeating: nil, count: line.text.utf16.count)
             levels += line.levels.count == line.text.utf16.count ? line.levels : Array(repeating: 0, count: line.text.utf16.count)
-            heading = isHeading; previous = line
+            heading = isHeading; previous = line; tallest = max(tallest, line.bounds.height)
         }
         flush()
         return result

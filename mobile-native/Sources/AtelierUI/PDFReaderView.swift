@@ -7,6 +7,8 @@ struct PDFReaderView: View {
     @Bindable var workspace: WorkspaceModel
     @State private var controls = PDFControls()
     @State private var finder = PDFFinder()
+    /// The words one holds in the text, and the bars that step aside.
+    @State private var hand = ReadingHand()
     @State private var dock = Dock.tools
     /// The words one opened the PDF for.
     @State private var sought = ""
@@ -19,6 +21,9 @@ struct PDFReaderView: View {
     @AppStorage("atelier.inkStyle") private var style = PDFMark.Style.highlight
     @AppStorage("atelier.paper") private var paper = ReadingPaper.auto
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityVoiceOverEnabled) private var speaks
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Dock: Equatable { case tools, ink, find, look }
     private enum Panel: Identifiable {
@@ -27,6 +32,11 @@ struct PDFReaderView: View {
     }
 
     private var reads: Bool { workspace.documentMode == .reading }
+    /// On a phone, nothing stays over the text while one reads on.
+    private var calm: Bool {
+        reads && hand.calm && !hand.holds && dock == .tools && !speaks && sizeClass == .compact
+            && made == nil && seen == nil && workspace.annotationDraft == nil && workspace.documentError == nil
+    }
     private var article: LibraryArticle? { workspace.currentArticle }
     private var title: String { article.map { $0.short.isEmpty ? $0.title : $0.short } ?? workspace.pdfName }
     private var subtitle: String { "Page \(workspace.pdfPage + 1) sur \(workspace.pdfDocument?.pageCount ?? 0)" }
@@ -51,7 +61,11 @@ struct PDFReaderView: View {
             .onChange(of: workspace.chat.completedResponse) { _, _ in Task { await workspace.refreshDocumentIfNeeded() } }
             .onChange(of: active) { _, active in if active { Task { await workspace.refreshDocumentIfNeeded() } } else { workspace.scheduleDocumentResume() } }
             .onChange(of: workspace.pdfPage) { _, _ in workspace.scheduleDocumentResume() }
-            .onChange(of: workspace.documentMode) { _, _ in made = nil; seen = nil; workspace.pdfPassage = nil; workspace.scheduleDocumentResume() }
+            .onChange(of: workspace.documentMode) { _, _ in
+                made = nil; seen = nil; workspace.pdfPassage = nil; hand.clear(); hand.wake()
+                if dock != .find { dock = .tools }
+                workspace.scheduleDocumentResume()
+            }
             .onChange(of: ink, initial: true) { _, ink in controls.ink = ink }
             .onChange(of: workspace.pdfSought, initial: true) { _, words in
                 guard let words, !words.isEmpty else { return }
@@ -61,18 +75,22 @@ struct PDFReaderView: View {
     }
     private var shown: some View {
         stage
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottom.atelierFoot(on: ground).opacity(calm ? 0 : 1).offset(y: calm ? 90 : 0).allowsHitTesting(!calm).accessibilityHidden(calm)
+            }
             .background(ground)
             .modifier(PaperScheme(paper: paper))
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline).navigationSubtitle(subtitle)
             .toolbar { bar }
+            .toolbarVisibility(calm ? .hidden : .visible, for: .navigationBar)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: calm)
     }
     private var ground: Color { reads || paper != .auto ? paper.background : AtelierTheme.sidebar }
     @ViewBuilder private var stage: some View {
         if let document = workspace.pdfDocument {
             if reads {
-                PDFReadingView(workspace: workspace, model: workspace.pdfReading, matches: finder.matches, match: finder.current,
-                               highlight: { mark($0, ink: ink) }, mac: { seen = $0 }, tapped: rest)
+                PDFReadingView(workspace: workspace, model: workspace.pdfReading, hand: hand, matches: finder.matches, match: finder.current,
+                               paper: paper, highlight: { mark($0, ink: $1) }, mac: { seen = $0 }, tapped: touched)
                     .id(ObjectIdentifier(document))
             } else {
                 GeometryReader { room in
@@ -87,18 +105,29 @@ struct PDFReaderView: View {
     // MARK: The bar
 
     @ToolbarContentBuilder private var bar: some ToolbarContent {
-        if let article {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Fiche de l’article", systemImage: "info.circle") { panel = .article(article) }.accessibilityIdentifier("article.info")
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            // A chart or a scan has no text to set again: the page is all there is.
+            if article != nil || workspace.pdfReadable {
+                Button(action: turn) {
+                    Image(systemName: "book").frame(width: 38, height: 36).background { if reads { Capsule().fill(AtelierTheme.fill) } }
+                }
+                .disabled(!workspace.pdfReadable)
+                .accessibilityLabel("Mode lecture").accessibilityAddTraits(reads ? .isSelected : []).accessibilityIdentifier("pdf.reading")
             }
-        }
-        if article == nil, let item = workspace.viewedArtifact {
-            ToolbarItem(placement: .topBarTrailing) {
+            if let article {
+                Button("Fiche de l’article", systemImage: "info.circle") { panel = .article(article) }.accessibilityIdentifier("article.info")
+            } else if let item = workspace.viewedArtifact {
                 DocumentMenu(workspace: workspace, item: item) {
-                    if !outline.isEmpty { Button("Plan", systemImage: "list.bullet.indent") { panel = .outline } }
+                    if !reads, !outline.isEmpty { Button("Plan", systemImage: "list.bullet.indent") { panel = .outline } }
                 }
             }
         }
+    }
+    /// From the page to the text and back, at the line one reads.
+    private func turn() {
+        if reads { workspace.documentMode = .pdf; return }
+        if let spot = controls.spot { workspace.pdfSpot = spot; workspace.pdfPage = spot.page }
+        workspace.documentMode = .reading
     }
     private var outline: [PDFHeading] { workspace.pdfDocument.map(PDFHeading.all(in:)) ?? [] }
 
@@ -112,13 +141,14 @@ struct PDFReaderView: View {
                 MacMarkPanel(mark: seen, cite: { self.seen = nil; workspace.citePDF(workspace.passage(for: seen), note: seen.displayNote) }) { self.seen = nil }
             } else {
                 if let problem = workspace.documentError { DockNotice(text: problem) { workspace.documentError = nil } }
-                hand
+                current
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: .infinity)
     }
-    @ViewBuilder private var hand: some View {
+    /// What the finger needs now: the palette of a passage, a tool, or the tools.
+    @ViewBuilder private var current: some View {
         if !reads, let passage = workspace.pdfPassage {
             PassagePalette(mark: { mark(passage, ink: $0) }, note: { workspace.annotationDraft = AnnotationDraft(passage: passage) },
                            cite: { controls.clear(); workspace.citePDF(passage, note: "") })
@@ -132,7 +162,11 @@ struct PDFReaderView: View {
             case .find:
                 DocumentFindBar(prompt: "Chercher dans le PDF", sought: sought, found: finder.found, find: find, step: { finder.step($0); showMatch() }) { sought = ""; dock = .tools }
             case .look:
-                PaperPanel(sized: reads, close: rest) { SegmentBar(items: [(.pdf, "Page du PDF"), (.reading, "Texte")], selection: $workspace.documentMode) }
+                if reads { ReadingPanel(close: rest) } else {
+                    PaperPanel(sized: false, close: rest) {
+                        Text("Papier").font(.body.weight(.semibold)).foregroundStyle(AtelierTheme.text).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 4)
+                    }
+                }
             }
         }
     }
@@ -141,7 +175,7 @@ struct PDFReaderView: View {
         if let made, workspace.documentPDFMarks.contains(where: { $0.id == made.id }) {
             NoteLine(ink: made.color, text: "Ajouter une note", faint: true, symbol: "arrow.uturn.backward", label: "Annuler le surlignage",
                      open: { edit(made) }) { undo(made) }
-        } else if let first = noted.first {
+        } else if !reads, let first = noted.first {
             NoteLine(ink: first.ink, text: first.note, symbol: "pencil", label: "Modifier la note",
                      open: { if noted.count > 1 { panel = .notes } else { first.change() } }, act: first.change)
         }
@@ -154,7 +188,9 @@ struct PDFReaderView: View {
     }
     private var tools: some View {
         HStack(spacing: 0) {
-            if !reads {
+            if reads {
+                DockButton(label: "Plan", symbol: "list.bullet.indent", width: nil) { panel = .outline }.accessibilityIdentifier("pdf.outline")
+            } else {
                 Button { controls.pen.toggle() } label: {
                     Image(systemName: "highlighter").font(.system(size: 18)).foregroundStyle(AtelierTheme.text)
                         .frame(width: 40, height: 40).background { if controls.pen { Circle().fill(AtelierTheme.fill) } }
@@ -167,9 +203,9 @@ struct PDFReaderView: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel("Couleur").accessibilityValue(ink.title)
             }
-            DockButton(label: "Notes", symbol: "note.text", width: nil) { panel = .notes }.accessibilityIdentifier("pdfAnnotations")
+            DockButton(label: "Surlignés et notes", symbol: "note.text", width: nil) { panel = .notes }.accessibilityIdentifier("pdfAnnotations")
             DockButton(label: "Chercher", symbol: "magnifyingglass", width: nil) { dock = .find }
-            DockButton(label: "Page ou texte, taille et papier", symbol: "textformat.size", width: nil) { dock = .look }.accessibilityIdentifier("pdf.look")
+            DockButton(label: reads ? "Police, taille et papier" : "Papier", symbol: "textformat.size", width: nil) { dock = .look }.accessibilityIdentifier("pdf.look")
             DockButton(label: "Joindre à un chat", symbol: "plus.bubble", width: nil) { workspace.offered = article?.attachment ?? workspace.viewedArtifact }
         }
         .padding(.horizontal, 6).frame(height: 52).frame(maxWidth: 480)
@@ -181,14 +217,17 @@ struct PDFReaderView: View {
     @ViewBuilder private func sheet(_ panel: Panel) -> some View {
         switch panel {
         case .notes: PDFAnnotationsList(workspace: workspace)
-        case .outline: PDFOutlineSheet(headings: outline, page: workspace.pdfPage, go: go)
+        case .outline: PDFPlan(workspace: workspace, go: go)
         case .article(let article):
             ArticleSheet(workspace: workspace, article: article, headings: outline, go: go) { self.panel = .notes }
         }
     }
     private func go(to heading: PDFHeading) {
         guard let destination = heading.destination else { return }
-        if reads || controls.view == nil { workspace.showPDFPage(heading.page) } else { controls.go(to: destination) }
+        guard reads || controls.view == nil else { controls.go(to: destination); return }
+        // A plan often says the page and no more: the name of the section finds the rest.
+        let far = kPDFDestinationUnspecifiedValue
+        workspace.show(PDFSpot(page: heading.page, point: destination.point.y == far ? nil : CGPoint(x: destination.point.x == far ? 0 : destination.point.x, y: destination.point.y), words: heading.title))
     }
 
     // MARK: Marking
@@ -200,6 +239,12 @@ struct PDFReaderView: View {
     }
     /// The panel in hand leaves when one goes back to the page.
     private func rest() { if dock == .look || dock == .ink { dock = .tools }; made = nil }
+    /// A touch on the text lets go of what one holds; with free hands, it calls the bars or sends them away.
+    private func touched() {
+        if hand.holds { hand.clear(); return }
+        if dock != .tools || made != nil { rest(); return }
+        if hand.calm { hand.wake() } else { hand.stepAside() }
+    }
     private func mark(_ passage: DocumentPassage, ink: AnnotationInk, style: PDFMark.Style = .highlight) {
         let id = UUID()
         do {
@@ -229,11 +274,12 @@ struct PDFReaderView: View {
     private func play(_ scene: String?) {
         #if targetEnvironment(simulator)
         guard let scene, scene.hasPrefix("pdf") else { return }
+        paper = scene == "pdf-text-look" ? .cream : .auto
+        if scene.hasPrefix("pdf-text") { return playText(scene) }
         switch scene {
         case "pdf-pen": controls.pen = true
         case "pdf-ink": dock = .ink
         case "pdf-look": dock = .look
-        case "pdf-text": workspace.documentMode = .reading; dock = .look
         case "pdf-find": dock = .find; find("albedo")
         case "pdf-notes": panel = .notes
         case "pdf-article": if let article { panel = .article(article) }
@@ -248,6 +294,26 @@ struct PDFReaderView: View {
         }
         #endif
     }
+    #if targetEnvironment(simulator)
+    private func playText(_ scene: String) {
+        workspace.documentMode = .reading
+        let words = switch scene {
+        case "pdf-text-figure": "Two summers carry most of the trend"
+        case "pdf-text-table": "Table 1 gives the summer means"
+        case "pdf-text-note", "pdf-text-look": "The energy available for melt"
+        case "pdf-text-select": "Earlier work described this process"
+        default: ""
+        }
+        if !words.isEmpty, let place = ExampleWorkspace.place(of: words, in: workspace) { workspace.show(place) }
+        if scene == "pdf-text-plan" { panel = .outline }
+        Task {
+            // The text comes first: a panel opened while the page turns would close at once.
+            try? await Task.sleep(for: .milliseconds(1200))
+            if scene == "pdf-text-look" { dock = .look }
+            if scene == "pdf-text-select" { await ReadingHand.choose("A station says how the surface changes at one point") }
+        }
+    }
+    #endif
 }
 
 // MARK: The paper
@@ -255,9 +321,18 @@ struct PDFReaderView: View {
 /// The same three papers as on the Mac. The night one keeps the colours of a mark.
 private struct PaperTint: ViewModifier {
     let paper: ReadingPaper
+    @Environment(\.colorScheme) private var scheme
+    private var light: Color {
+        switch paper {
+        case .cream: Color(red: 0xf7 / 255, green: 0xf1 / 255, blue: 0xe3 / 255)
+        // White is too strong beside the dark bars.
+        case .auto where scheme == .dark: Color(red: 0xef / 255, green: 0xed / 255, blue: 0xe6 / 255)
+        case .auto, .night: .white
+        }
+    }
     func body(content: Content) -> some View {
         content
-            .colorMultiply(paper == .cream ? Color(red: 0xf7 / 255, green: 0xf1 / 255, blue: 0xe3 / 255) : .white)
+            .colorMultiply(light)
             .modifier(Night(on: paper == .night))
     }
     private struct Night: ViewModifier {
@@ -270,26 +345,6 @@ private struct PaperTint: ViewModifier {
 
 // MARK: The pieces of the dock
 
-/// A passage is chosen: its colour, its note, or the chat.
-private struct PassagePalette: View {
-    let mark: (AnnotationInk) -> Void
-    let note: () -> Void
-    let cite: () -> Void
-    private let inks: [AnnotationInk] = [.amber, .blue, .red, .green]
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(inks, id: \.self) { ink in
-                Button { mark(ink) } label: { Circle().fill(ink.color).frame(width: 26, height: 26).frame(width: 44, height: 44).contentShape(Rectangle()) }
-                    .accessibilityLabel("Surligner en \(ink.title.lowercased())")
-            }
-            Rectangle().fill(AtelierTheme.separator).frame(width: 1, height: 24).padding(.horizontal, 6)
-            Button(action: note) { Text("Note").padding(.horizontal, 12).frame(height: 44).contentShape(Rectangle()) }.accessibilityIdentifier("annotateSelection")
-            Button(action: cite) { Text("Citer").padding(.horizontal, 12).frame(height: 44).contentShape(Rectangle()) }.accessibilityLabel("Citer dans un chat")
-        }
-        .buttonStyle(.plain).font(.callout).foregroundStyle(AtelierTheme.text)
-        .padding(.horizontal, 8).frame(height: 52).atelierGlass(in: Capsule())
-    }
-}
 private struct InkDot: View {
     let ink: AnnotationInk
     let style: PDFMark.Style
@@ -406,6 +461,39 @@ struct PDFOutlineSheet: View {
         OutlineSheet(headings: headings.map { .init(id: "\($0.id)", title: $0.title, level: $0.level) },
                      here: headings.last { $0.page <= page }.map { .init(id: "\($0.id)", title: $0.title, level: $0.level) }) { chosen in
             if let heading = headings.first(where: { "\($0.id)" == chosen.id }) { go(heading) }
+        }
+    }
+}
+
+/// The plan of an article: the one its PDF carries, or the sections its pages name.
+struct PDFPlan: View {
+    let workspace: WorkspaceModel
+    let go: (PDFHeading) -> Void
+    @State private var carried: [PDFHeading] = []
+    @State private var read = false
+    private var model: PDFReadingModel { workspace.pdfReading }
+    var body: some View {
+        let headings = carried.isEmpty ? model.headings(in: workspace.pdfDocument) : carried
+        Group {
+            if headings.isEmpty {
+                VStack(spacing: 0) {
+                    SheetBar("Plan") { EmptyView() }
+                    if read { EmptyNote(title: "Aucune section trouvée").padding(.top, 24); Spacer(minLength: 0) } else { WorkRing(side: 22).frame(maxWidth: .infinity, maxHeight: .infinity) }
+                }
+                .background(AtelierTheme.background)
+                .presentationDetents([.medium, .large]).presentationCornerRadius(36).presentationBackground(AtelierTheme.background)
+            } else { PDFOutlineSheet(headings: headings, page: workspace.pdfPage, go: go) }
+        }
+        .task {
+            guard let document = workspace.pdfDocument else { return }
+            carried = PDFHeading.all(in: document)
+            if carried.isEmpty {
+                for index in 0..<document.pageCount {
+                    await model.load(page: index, documentID: workspace.documentID, bytes: workspace.documentBytes, fingerprint: workspace.pdfFingerprint)
+                    if Task.isCancelled { return }
+                }
+            }
+            read = true
         }
     }
 }

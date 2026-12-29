@@ -313,7 +313,7 @@ struct DocumentStage<Dock: View>: View {
         .overlay(alignment: .top) {
             LinearGradient(colors: [paper.background, paper.background.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 14).allowsHitTesting(false)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { dock }
+        .safeAreaInset(edge: .bottom, spacing: 0) { dock.atelierFoot(on: paper.background) }
         .background(paper.background)
         .modifier(PaperScheme(paper: paper))
         .onChange(of: look, initial: true) {

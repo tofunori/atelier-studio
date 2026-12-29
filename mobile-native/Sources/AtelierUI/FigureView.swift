@@ -226,7 +226,9 @@ private struct FigureActions: View {
     private func write(_ item: GalleryArtifact?) -> URL? {
         guard let item, let picture else { return nil }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("atelier-partage", isDirectory: true)
-        let url = folder.appendingPathComponent(figure.attachment?.name ?? item.name)
+        // What is on screen is a picture, even of a drawing.
+        let name = figure.attachment?.name ?? item.name
+        let url = folder.appendingPathComponent(item.ext == "svg" ? (name as NSString).deletingPathExtension + ".png" : name)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try picture.write(to: url, options: .atomic)
@@ -367,9 +369,9 @@ struct FigureCompareView: View {
         .accessibilityValue("\(Int(split * 100)) %")
         .accessibilityAdjustableAction { split = min(1, max(0, split + ($0 == .increment ? 0.1 : -0.1))) }
     }
-    private func choice(_ version: FigureModel.Version?, _ choose: @escaping (Int) -> Void) -> some View {
+    private func choice(_ version: FigureModel.Version?, _ choose: @escaping @MainActor (Int) -> Void) -> some View {
         Menu {
-            Picker("Version", selection: Binding(get: { version?.version ?? 0 }, set: choose)) {
+            Picker("Version", selection: Binding(get: { version?.version ?? 0 }, set: { choose($0) })) {
                 ForEach(figure.versions) { Text("Version \($0.version), \(AtelierText.moment($0.date))").tag($0.version) }
             }
         } label: {

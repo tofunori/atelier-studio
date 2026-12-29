@@ -3,8 +3,8 @@ import SwiftUI
 /// The three places of the app. Everything else opens over one of them.
 enum WorkspaceTab: String, CaseIterable, Hashable, Codable {
     case home, files, articles
-    var title: String { switch self { case .home: "Accueil"; case .files: "Fichiers"; case .articles: "Articles" } }
-    var symbol: String { switch self { case .home: "tray"; case .files: "folder"; case .articles: "books.vertical" } }
+    var title: String { switch self { case .home: "Accueil"; case .files: "Galerie"; case .articles: "Bibliothèque" } }
+    var symbol: String { switch self { case .home: "tray"; case .files: "square.grid.2x2"; case .articles: "books.vertical" } }
 }
 
 /// What opens over a tab. A route names a screen, its content lives in the workspace.
@@ -13,18 +13,18 @@ enum WorkspaceRoute: Hashable {
     case calculation(String)
     /// Two versions of the figure on show.
     case compare
-    /// All the figures of the selected project, or those of one folder.
-    case figures(folder: String?)
-    case documents
-    case folder(String)
     case search
-    /// Titles, texts and notes of the library.
-    case articles
+    /// The articles of a view, of a collection or of a group.
+    case shelf(LibraryPlace)
+    /// Every passage marked in them.
+    case marks
+    /// Titles, texts and notes of the library, or of one of its places.
+    case articleSearch(LibraryPlace)
     case settings(SettingsPage)
 
     /// Screens that belong to a list and stay under a document opened from it.
     var browses: Bool {
-        switch self { case .figures, .documents, .folder, .search, .articles: true; default: false }
+        switch self { case .search, .shelf, .marks, .articleSearch: true; default: false }
     }
 }
 
@@ -50,7 +50,7 @@ struct WorkspacePath: Equatable {
         case .articles: list(.articles)
         }
     }
-    /// Back to a list, at the folder where the document was opened.
+    /// Back to a list, at the search where the document was opened.
     private func list(_ target: WorkspaceTab) -> WorkspacePath {
         WorkspacePath(tab: target, routes: tab == target ? Array(routes.prefix { $0.browses }) : [])
     }
@@ -60,8 +60,7 @@ struct WorkspacePath: Equatable {
         case .chat: .chat
         case .document, .compare: .document
         case .calculations, .calculation: .calculations
-        case .figures, .documents, .folder: .gallery
-        case .articles: .articles
+        case .shelf, .marks, .articleSearch: .articles
         case .search, .settings, nil:
             switch tab { case .home: .home; case .files: .gallery; case .articles: .articles }
         }
@@ -81,17 +80,17 @@ extension WorkspaceModel {
 
     func project(named id: String?) -> String? {
         guard let id, !id.isEmpty else { return nil }
-        return gallery.projects.first { $0.id == id }?.name
+        return gallery.namedProjects.first { $0.id == id }?.name
     }
     /// The two letters of a chat's project, `nil` without one.
     func symbol(for id: String?) -> String? {
         project(named: id).flatMap { projectSymbols[$0] }
     }
-    var projectSymbols: [String: String] { ProjectSymbols.make(gallery.projects.map(\.name)) }
+    var projectSymbols: [String: String] { ProjectSymbols.make(gallery.namedProjects.map(\.name)) }
     /// How the assistant of a chat is called: « Claude ».
     func assistant(_ provider: String) -> String {
-        let label = chat.providers.first { $0.id == provider }?.label ?? provider.capitalized
-        return provider == "claude" ? "Claude" : label
+        chat.providers.first { $0.id == provider }?.shortLabel
+            ?? ["codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"][provider] ?? provider.capitalized
     }
     /// The answer on screen is read.
     func markChatRead() {
@@ -108,7 +107,7 @@ extension WorkspaceModel {
     func feed(project: String? = nil, limit: Int = 12) -> HomeFeed {
         HomeFeed.make(threads: chat.threads, conversations: chat.conversationThreads, reviews: home.reviews,
                       answered: chat.answeredRequests, preferences: chatPreferences, project: project,
-                      hidden: sidebarPreferences.settings.hidden, limit: limit)
+                      hidden: sidebarPreferences.settings.hidden, folders: Set(gallery.workFolders.map(\.id)), limit: limit)
     }
 
     /// A Mac is known, or the app shows its own example.
@@ -127,7 +126,7 @@ extension WorkspaceModel {
     func forgetMac() {
         gallery.forget()
         chat.showConversations(workspace: self)
-        chat.threads = []; chat.providers = []; openFiles = []
+        chat.threads = []; chat.forgetProviders(); openFiles = []
         home.connected()
         home.seenAt = nil
         HomeModel.discardCopy()
@@ -201,9 +200,9 @@ extension WorkspaceModel {
         let known = savedDocuments[LibraryModel.documentID(article.key)] != nil
         try await library.open(article, workspace: self)
         pdfSought = words
-        if let page { showPDFPage(page - 1) }
+        if let page { show(PDFSpot(page: page - 1)) }
         // Read further on the Mac, and never here.
-        else if !known, let place = article.at { showPDFPage(place.page - 1) }
+        else if !known, let place = article.at { show(PDFSpot(page: place.page - 1)) }
     }
     func openArticle(_ article: LibraryArticle, page: Int? = nil, finding words: String? = nil) async {
         do { try await read(article, page: page, finding: words) }
@@ -212,6 +211,8 @@ extension WorkspaceModel {
     }
     /// What a screen needs of a file: its bytes, or what the Mac reads in a Word.
     private func reading(_ item: GalleryArtifact) async throws -> Data {
+        // A drawing opens as the picture the Mac makes of it.
+        if item.ext == "svg", let drawn = try await gallery.drawing(item) { return drawn }
         guard item.ext == "docx", item.data == nil else { return try await gallery.contents(item) }
         return try await gallery.chatRequest(["word", try await gallery.attachmentID(item)], timeout: 60)
     }
@@ -220,6 +221,12 @@ extension WorkspaceModel {
         opening = item.id
         defer { if opening == item.id { opening = nil } }
         do {
+            // A sheet, a film: the system knows how to show them.
+            guard item.supported else {
+                let copy = try await sharedCopy(of: item)
+                if opening == item.id { glanced = copy.url }
+                return
+            }
             let data = try await reading(item)
             guard opening == item.id else { return }
             try openArtifact(item, data: data)
@@ -234,14 +241,16 @@ extension WorkspaceModel {
 extension GalleryArtifact {
     /// The icon of a file in a list, thin and without colour.
     var symbol: String {
-        if isImage { return "photo" }
+        if isPicture { return "photo" }
         return switch ext {
         case "pdf": "doc.richtext"
         case "docx": "doc.text"
         case "tex", "bib", "sty", "cls": "function"
-        case "csv", "tsv": "tablecells"
+        case "csv", "tsv", "xlsx", "xls": "tablecells"
+        case "mp4", "mov", "m4v": "film"
+        case "html", "htm": "globe"
         case "ipynb": "book.closed"
-        case "py", "r", "sh", "js", "ts", "rs", "swift", "json", "yaml", "yml", "toml": "chevron.left.forwardslash.chevron.right"
+        case "py", "r", "jl", "sh", "js", "ts", "rs", "swift", "json", "yaml", "yml", "toml": "chevron.left.forwardslash.chevron.right"
         default: "doc"
         }
     }

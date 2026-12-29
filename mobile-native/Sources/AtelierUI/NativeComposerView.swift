@@ -49,7 +49,7 @@ struct NativeComposerView: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .attach: AttachSheet(workspace: workspace, room: 6 - chat.attachments.count) { item in keep(item) }
-            case .settings: ChatSettingsSheet(chat: chat)
+            case .settings: ChatSettingsSheet(workspace: workspace)
             }
         }
         .sheet(isPresented: $readsQuote) {
@@ -59,7 +59,7 @@ struct NativeComposerView: View {
         .task {
             switch ExampleWorkspace.scene {
             case "chat-attach": sheet = .attach
-            case "chat-settings": sheet = .settings
+            case "chat-settings", "chat-settings-old", "chat-models": sheet = .settings
             case "chat-dictation": dictating = true
             default: break
             }
@@ -137,9 +137,9 @@ struct NativeComposerView: View {
     }
     private var model: some View {
         let chat = workspace.chat
-        return Button { sheet = .settings } label: { ModelChip(name: chat.modelName, effort: chat.effort) }
+        return Button { sheet = .settings } label: { ModelChip(name: chat.modelName, effort: chat.effectiveEffort) }
             .buttonStyle(.plain).disabled(chat.sending)
-            .accessibilityLabel("Réglages du chat").accessibilityValue(chat.modelName + ", effort " + ThinkingEffortLevel(chat.effort).label)
+            .accessibilityLabel("Réglages du chat").accessibilityValue(chat.modelName + ", effort " + ThinkingEffortLevel(chat.effectiveEffort).label)
             .accessibilityIdentifier("chat.settings")
     }
     /// Send, or stop when there is nothing to send.
@@ -204,13 +204,6 @@ struct NativeComposerView: View {
         if let range = Range(NSRange(location: result.caret, length: 0), in: result.text) { workspace.composerSelection = TextSelection(insertionPoint: range.lowerBound) }
         composing.wrappedValue = true
     }
-}
-
-extension RemoteChatModel {
-    func name(of model: String, by provider: Provider?) -> String {
-        provider?.modelLabels?[model] ?? (model.isEmpty ? "Modèle du Mac" : model)
-    }
-    var modelName: String { name(of: model, by: provider) }
 }
 
 /// « Opus 5.6 Élevé »

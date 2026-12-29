@@ -315,8 +315,6 @@ struct PaperPanel<Top: View>: View {
     var sized = true
     let close: () -> Void
     @ViewBuilder let top: Top
-    @AppStorage("atelier.documentSize") private var size = 19.0
-    @AppStorage("atelier.paper") private var paper = ReadingPaper.auto
     private var alone: Bool { Top.self == EmptyView.self }
     private var done: some View { DockButton(label: "Fermer", symbol: "checkmark", action: close) }
     var body: some View {
@@ -324,24 +322,41 @@ struct PaperPanel<Top: View>: View {
             if !alone { HStack(spacing: 10) { top; done } }
             if sized {
                 HStack(spacing: 14) {
-                    Text("A").font(.system(size: 15, design: .serif)).foregroundStyle(AtelierTheme.text2)
-                    Slider(value: $size, in: 15...29, step: 1).tint(AtelierTheme.text2).accessibilityLabel("Taille du texte")
-                    Text("A").font(.system(size: 25, design: .serif)).foregroundStyle(AtelierTheme.text2)
+                    TextSizeSlider()
                     if alone { done }
                 }
             }
-            HStack(spacing: 8) {
-                ForEach(ReadingPaper.allCases, id: \.self) { value in
-                    Button { paper = value } label: {
-                        HStack(spacing: 8) {
-                            swatch(value).frame(width: 20, height: 20).clipShape(Circle()).overlay { Circle().strokeBorder(AtelierTheme.separator) }
-                            Text(value.title).font(.subheadline.weight(paper == value ? .medium : .regular)).foregroundStyle(AtelierTheme.text)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(paper == value ? AtelierTheme.fill : .clear, in: Capsule()).contentShape(Capsule())
+            PaperChoice()
+        }
+    }
+}
+/// From a small « A » to a large one.
+struct TextSizeSlider: View {
+    @AppStorage("atelier.documentSize") private var size = 19.0
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("A").font(.system(size: 15, design: .serif))
+            Slider(value: $size, in: 15...29, step: 1).tint(AtelierTheme.text2).accessibilityLabel("Taille du texte")
+            Text("A").font(.system(size: 25, design: .serif))
+        }
+        .foregroundStyle(AtelierTheme.text2)
+    }
+}
+/// The three papers: that of the phone, cream, night.
+struct PaperChoice: View {
+    @AppStorage("atelier.paper") private var paper = ReadingPaper.auto
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(ReadingPaper.allCases, id: \.self) { value in
+                Button { paper = value } label: {
+                    HStack(spacing: 8) {
+                        swatch(value).frame(width: 20, height: 20).clipShape(Circle()).overlay { Circle().strokeBorder(AtelierTheme.separator) }
+                        Text(value.title).font(.subheadline.weight(paper == value ? .medium : .regular)).foregroundStyle(AtelierTheme.text)
                     }
-                    .buttonStyle(.plain).accessibilityAddTraits(paper == value ? .isSelected : [])
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(paper == value ? AtelierTheme.fill : .clear, in: Capsule()).contentShape(Capsule())
                 }
+                .buttonStyle(.plain).accessibilityAddTraits(paper == value ? .isSelected : [])
             }
         }
     }
@@ -456,7 +471,7 @@ extension WorkspaceModel {
         let start = UserDefaults.standard.string(forKey: StartModel.providerKey) ?? "", preferred = UserDefaults.standard.string(forKey: StartModel.modelKey) ?? ""
         let able = chat.creationProviders.filter { ["claude", "codex"].contains($0.id) }
         guard let provider = able.first(where: { $0.id == start }) ?? able.first else { return ("claude", "") }
-        return (provider.id, provider.id == start && provider.models.contains(preferred) ? preferred : provider.defaultModel)
+        return (provider.id, provider.id == start && provider.offers(preferred) ? preferred : provider.defaultModel)
     }
 }
 
@@ -531,14 +546,8 @@ struct DocumentMenu<Extra: View>: View {
             .sheet(item: $shared) { ShareSheet(file: $0).presentationDetents([.medium, .large]) }
     }
     private func share(_ item: GalleryArtifact) async {
-        do {
-            let data = try await workspace.gallery.contents(item)
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("atelier-partage", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent(item.name)
-            try data.write(to: url, options: .atomic)
-            shared = SharedFile(url: url)
-        } catch { workspace.documentError = error.localizedDescription }
+        do { shared = try await workspace.sharedCopy(of: item) }
+        catch { workspace.documentError = error.localizedDescription }
     }
 }
 
@@ -593,6 +602,6 @@ extension WorkspaceModel {
     func pagePicture(_ path: String, of item: GalleryArtifact?) async -> Data? {
         guard let file = neighbour(path, of: item), let data = try? await gallery.contents(file) else { return nil }
         guard file.ext == "pdf" else { return data }
-        return (try? await ArtifactPreviewRenderer.shared.render(data, pdf: true, maxPixelSize: 1_400))?.pngData()
+        return await ArtifactPreviewRenderer.shared.render(data, pdf: true, maxPixelSize: 1_400)?.pngData()
     }
 }

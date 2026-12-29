@@ -164,5 +164,5 @@ extension WorkspaceModel {
             regions: mark.regions.map { .init(pageIndex: $0.page, bounds: $0.bounds) }, articleKey: currentArticle?.key, articleAttachmentKey: currentArticle?.pdfKey,
             annotationID: mark.id)
     }
-    func showPDFMark(_ mark: PDFMark) { pdfPage = mark.page; pdfNavigationRequest = UUID(); documentMode = .pdf }
+    func showPDFMark(_ mark: PDFMark) { show(PDFSpot(page: mark.page, point: mark.regions.first.map { CGPoint(x: $0.bounds.midX, y: $0.bounds.midY) })) }
 }

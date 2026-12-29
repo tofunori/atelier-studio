@@ -11,7 +11,7 @@ L'historique des étapes et des validations est dans [REDESIGN.md](REDESIGN.md),
 ## Ce que fait l'app
 
 La refonte du 2026-12-28 (direction « A · Accueil ») tient en trois endroits,
-et tout le reste s'ouvre par-dessus : Accueil, Fichiers, Articles.
+et tout le reste s'ouvre par-dessus : Accueil, Galerie, Bibliothèque.
 
 - **Accueil** : ce qui attend une réponse (demande d'accord, question,
   modifications à relire), ce qui travaille, puis les chats récents. Une
@@ -20,15 +20,24 @@ et tout le reste s'ouvre par-dessus : Accueil, Fichiers, Articles.
   fichiers, citer un passage, arrêter, modifier un message, répondre aux
   demandes et aux questions. Un message écrit pendant une réponse, ou pendant
   que le Mac dort, part tout seul ensuite.
-- **Fichiers** : documents, figures et dossiers des projets. Une figure se
-  compare d'une version à l'autre et s'annote par zones.
+- **Galerie** : tous les fichiers d'un projet, chacun avec son aperçu, comme dans
+  la galerie du Mac. On les filtre par format, statut, favori et dossier, on les
+  trie, on garde ses filtres sous un nom. Une figure se compare d'une version à
+  l'autre et s'annote par zones.
 - **Documents** : Word, LaTeX, Markdown, cahiers, tableaux et code. Les
   modifications d'un assistant se relisent une à une, un passage se reformule.
   Le Mac écrit dans le Word ; l'iPhone lui dit quoi changer. Quand un texte a
   changé des deux côtés, les versions se réunissent.
-- **PDF et articles** : la bibliothèque Zotero du Mac, avec ses collections et
-  tous les passages surlignés ; surligneur en main, notes, recherche, lecture
-  en texte. Les annotations sont gardées ici puis envoyées au Mac.
+- **Bibliothèque** : celle de Zotero sur le Mac, par vues (en lecture, annotés,
+  favoris), par collections et par groupes, avec ses étiquettes et ses plans de
+  lecture. Une étoile, « lu » ou un classement fait ici se retrouve sur le Mac.
+- **PDF** : surligneur en main, notes, recherche. Les annotations sont gardées
+  ici puis envoyées au Mac.
+- **Mode lecture** : le texte d'un article remis à la taille qu'on aime, sur une
+  colonne. Les figures, les tableaux et les équations restent des images du PDF,
+  à leur place ; un paragraphe coupé par une colonne ou une page se lit d'un
+  trait. On y surligne et on y note comme sur la page, et on passe de l'un à
+  l'autre au même endroit.
 - **Calculs** : ceux du Mac, du NAS et de Narval. Chacun a sa page : où il en
   est, ce que dit son journal, pourquoi il s'est arrêté.
 - **iPad** : la colonne des projets, le chat et le travail côte à côte, comme la
