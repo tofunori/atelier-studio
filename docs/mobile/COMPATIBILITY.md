@@ -39,7 +39,7 @@
 | `GET /remote/health` | public | oui |
 | `POST /remote/v1/pair` | pairing code | oui |
 | `GET /remote/v1/projects` | chat:read | oui |
-| `GET /remote/v1/threads` | chat:read | oui |
+| `GET /remote/v1/threads` | chat:read | oui (+ ETag : 304 quand rien n’a changé) |
 | `GET …/history?afterSequence=` | chat:read | oui |
 | `POST /remote/v1/send` | chat:send | oui (ack ; stream live limité) |
 | `POST /remote/v1/interrupt` | chat:send | oui |
@@ -47,6 +47,10 @@
 | `GET /remote/v1/gallery/{projectId}` | gallery:read | oui (+ ETag ; `limit` jusqu’à 5 000, 500 par défaut ; les pages avec `snapshot` ont leur propre budget) |
 | `GET /remote/v1/file/{fileId}` | files:read | oui (+ ETag/Range) |
 | Admin `/remote/admin/*` | admin token + loopback | oui |
+
+Les longues réponses JSON (chats, historique, galerie, bibliothèque et ses
+surlignés) partent en gzip pour qui l’accepte, à partir de 4 Ko. Un client ou un
+serveur plus ancien, sans `ETag` ni gzip, continue comme avant.
 
 ## Tests de mise à jour
 

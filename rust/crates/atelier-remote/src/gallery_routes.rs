@@ -121,7 +121,7 @@ pub(super) async fn gallery_index(
 
 /// Une longue liste se répète beaucoup : dix fois moins d'octets sur le réseau
 /// d'un téléphone.
-fn zipped(headers: &HeaderMap, body: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn zipped(headers: &HeaderMap, body: &[u8]) -> Option<Vec<u8>> {
     let accepted = headers.get(header::ACCEPT_ENCODING)?.to_str().ok()?;
     if body.len() < 4_096 || !accepted.split(',').any(|coding| coding.trim() == "gzip") { return None; }
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
