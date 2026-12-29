@@ -1,6 +1,6 @@
 // La phrase d'un article que cite un Word. L'article s'ouvre aussitôt ; un agent
 // lit son texte et rend la phrase (`zoteroPhrase`), ou dit qu'il n'y en a pas.
-import { loadSettings } from "../../lib/settings";
+import { loadSettings, type Settings } from "../../lib/settings";
 import { ask } from "./store";
 import type { LibraryItem, PassageTarget } from "./types";
 
@@ -13,8 +13,8 @@ type Answer = Required<Pick<PassageTarget, "sentence">> & Pick<PassageTarget, "p
 const found = new Map<string, Answer>();
 const seeking = new Map<string, Promise<Answer>>();
 
-async function seek(pdf: string, cited: PassageTarget["cited"]): Promise<Answer> {
-  const { state, page, quote, error } = await ask({ type: "zoteroPhrase", pdf, cited, provider: loadSettings().defaultProvider }, PATIENCE);
+async function seek(pdf: string, cited: PassageTarget["cited"], model: Settings["phraseAssist"]): Promise<Answer> {
+  const { state, page, quote, error } = await ask({ type: "zoteroPhrase", pdf, cited, ...model }, PATIENCE);
   if (state === "found" && quote) return { sentence: "found", page, quote };
   return state === "none" ? { sentence: "none", page } : { sentence: "failed", reason: error };
 }
@@ -24,12 +24,13 @@ export function aimSentence(item: LibraryItem, target: PassageTarget, onAnswer: 
   const { cited } = target;
   if (!cited?.cite || !cited.claim.includes(cited.cite) || !item.pdf) return target;
   const aimed = { ...target, key: item.key };
-  const id = JSON.stringify([item.pdf.key, cited]);
+  const model = loadSettings().phraseAssist;
+  const id = JSON.stringify([item.pdf.key, cited, model]);
   const known = found.get(id);
   if (known) return { ...aimed, ...known };
   let answer = seeking.get(id);
   if (!answer) {
-    answer = seek(item.pdf.key, cited);
+    answer = seek(item.pdf.key, cited, model);
     seeking.set(id, answer);
     void answer.then((got) => {
       seeking.delete(id);

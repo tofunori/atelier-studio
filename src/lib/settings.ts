@@ -84,6 +84,8 @@ export type Settings = {
   consignes: Consigne[];
   /** Modèle qui reformule les consignes (bouton de l'éditeur). */
   consignesAssist: { provider: string; model: string };
+  /** Modèle qui cherche, dans un article, la phrase que cite un Word. */
+  phraseAssist: { provider: string; model: string };
   /** Spécialistes (Réglages › Spécialistes) ; le fil porte une copie du sien.
    *  Lus aussi par le backend dans settings.json (bloc de contexte, MCP). */
   specialistes: Specialiste[];
@@ -146,6 +148,7 @@ export const DEFAULT_SETTINGS: Settings = {
   railMoreOpen: false,
   consignes: CONSIGNES_LIVREES,
   consignesAssist: { provider: "codex", model: "gpt-5.6-sol" },
+  phraseAssist: { provider: "claude", model: "claude-sonnet-5-6" },
   specialistes: [],
   memoire: { injection: false, extraction: false },
 };
@@ -298,7 +301,7 @@ function promoteDefaults(stored: Partial<Settings>): Partial<Settings> {
 /** Migre les modèles Claude retirés du catalogue (anciens Fable, Opus,
  * Sonnet et Haiku, voir RETIRED_CLAUDE_MODELS) vers leur remplaçant, partout où un choix est
  * enregistré : défaut, favoris (sans doublon), efforts par modèle, relecture
- * automatique, reformulation des consignes. Un agent retiré d'Atelier y rend la
+ * automatique, reformulation des consignes, phrase citée. Un agent retiré d'Atelier y rend la
  * place au choix d'un profil neuf. Idempotente, et rend le MÊME objet
  * quand rien ne change : elle passe au chargement ET sur chaque miroir disque
  * (qui fait foi après le boot et ramènerait sinon les anciens ids). */
@@ -340,11 +343,13 @@ export function migrateRetired<T extends Partial<Settings>>(s: T): T {
   } else if (review && swap(review.provider, review.model) !== review.model) {
     patch.autoReview = { ...review, model: swap(review.provider, review.model) as string };
   }
-  const assist = s.consignesAssist;
-  if (assist && gone(assist.provider)) {
-    patch.consignesAssist = DEFAULT_SETTINGS.consignesAssist;
-  } else if (assist && swap(assist.provider, assist.model) !== assist.model) {
-    patch.consignesAssist = { ...assist, model: swap(assist.provider, assist.model) as string };
+  for (const key of ["consignesAssist", "phraseAssist"] as const) {
+    const assist = s[key];
+    if (assist && gone(assist.provider)) {
+      patch[key] = DEFAULT_SETTINGS[key];
+    } else if (assist && swap(assist.provider, assist.model) !== assist.model) {
+      patch[key] = { ...assist, model: swap(assist.provider, assist.model) as string };
+    }
   }
   return Object.keys(patch).length ? { ...s, ...patch } : s;
 }

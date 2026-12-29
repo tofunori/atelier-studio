@@ -1,5 +1,5 @@
 // Réglages › Atelier : la galerie et ses fichiers, la vérification des
-// réponses, la capture d'une autre app (AppSnapGroup, Mac seulement) et, tout
+// réponses, la phrase citée, la capture d'une autre app (AppSnapGroup, Mac seulement) et, tout
 // au bout, le dossier d'une autre galerie.
 import { Advanced, Group, Row, Toggle } from "../primitives";
 import type { SectionProps } from "../shared";
@@ -10,6 +10,7 @@ import { onMac } from "../../../lib/shortcutLabel";
 import { Select } from "../../ui";
 import { Input } from "../../shadcn/input";
 import { AppSnapGroup } from "./AppSnapGroup";
+import { PhraseModelRow } from "./PhraseModelRow";
 
 /** Une poignée d'agents éprouvés pour relire : pas de catalogue à porter. */
 const REVIEWERS = [
@@ -77,6 +78,10 @@ export default function Atelier(p: SectionProps) {
             ]}
           />
         </Row>
+      </Group>
+
+      <Group label={t("settings.phrase")}>
+        <PhraseModelRow s={s} ws={p.ws} save={save} />
       </Group>
 
       {projects.length > 0 && (

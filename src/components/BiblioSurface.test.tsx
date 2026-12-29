@@ -360,7 +360,7 @@ describe("lire un article", () => {
       open();
       follow("KEY1", "Le névé fond");
       expect([params().get("sentence"), params().get("quote")]).toEqual(["seeking", null]);
-      expect(server.last("zoteroPhrase")).toMatchObject({ pdf: "PDFKEY01", cited: cited("Le névé fond"), provider: "claude" });
+      expect(server.last("zoteroPhrase")).toMatchObject({ pdf: "PDFKEY01", cited: cited("Le névé fond"), provider: "claude", model: "claude-sonnet-5-6" });
       const { src } = frame(), post = loaded();
       await answer({ state: "found", page: 4, quote: "Firn melts early." });
       expect(frame().src).toBe(src);
