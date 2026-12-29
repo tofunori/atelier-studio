@@ -20,6 +20,7 @@ pub mod parallele;
 pub mod reference;
 pub mod reponse;
 pub mod retrouver;
+pub mod tapees;
 
 pub use ancien::ZoteroItem;
 pub use biblio::{Biblio, Etat};

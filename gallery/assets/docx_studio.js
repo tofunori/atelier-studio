@@ -311,6 +311,9 @@
     darkGray: "color-mix(in srgb, gray 40%, transparent)", lightGray: "color-mix(in srgb, silver 40%, transparent)",
   };
   const PATHS = {
+    // Aller à la phrase citée ; sortir vers le web.
+    forward: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+    outside: '<path d="M7 17 17 7"/><path d="M8 7h9v9"/>',
     // Plan du document (sommaire en escalier) : distinct de la bascule de la
     // liste des documents d'Atelier, qui garde le rectangle à filet.
     plan: '<path d="M4 6h16"/><path d="M10 12h10"/><path d="M10 18h7"/><path d="M5.5 9v9"/><path d="M5.5 12h2"/><path d="M5.5 18h2"/>',
@@ -443,7 +446,7 @@
   const DELTA_URLS = new Set(["/docx/op", "/docx/undo"]);
   /** Ce qui s'envoie encore devant une version d'avant : le reste viserait,
    *  dans le document, des paragraphes et des commentaires qu'on ne voit pas. */
-  const PEEK_URLS = new Set(["/docx/flush", "/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
+  const PEEK_URLS = new Set(["/docx/flush", "/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs", "/docx/references"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
   const Tables = AtelierDocxTables;
   const Spacing = AtelierDocxSpacing;
@@ -4579,6 +4582,7 @@
     if (waiting && prev && !again) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
     Captions.after(prev);
+    References.hide();
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     if (waiting && !again) { if (caret === "keep") glance(); else stay(); }
     TableUi.refresh();
@@ -8274,10 +8278,11 @@
   paper.addEventListener("click", (e) => {
     if (!follows(e)) return;
     const cited = Captions.refAt(e), url = (e.target           ).closest             ("[data-link]")?.dataset.link || "";
-    if (!cited && !WEB.test(url)) return;
+    const article = cited || WEB.test(url) ? null : References.at(e);
+    if (!cited && !article && !WEB.test(url)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    if (cited) Captions.follow(cited); else openLink(url);
+    if (cited) Captions.follow(cited); else if (article) References.open(article); else openLink(url);
   }, true);
   // La main se montre sur un lien dès que la touche est tenue.
   const hand = (e                            ) => document.body.classList.toggle("d-follow", follows(e));
@@ -11166,6 +11171,20 @@
     icon: (name, size) => ic(name, size),
     follow: FOLLOW,
   });
+  // Une référence du texte montre l'article de Zotero qu'elle cite, et y mène.
+  const References = AtelierDocxReferences.mount({
+    paper, esc,
+    segments: (idx) => (model?.paragraphs[idx] ? virtualSegments(idx) : null),
+    busy: () => !!openMenu || !!citeAt || !!sketch || pop.classList.contains("show"),
+    read: async (text, live) => (await api("/docx/references", { path: PATH, text, live })).references,
+    open: (r, text) => {
+      const cited = { cite: text.slice(r.start, r.end), claim: r.claim, before: r.before || "", page: r.page || "" };
+      if (parent !== window) parent.postMessage({ type: "atelier-zotero-item", nonce: LANE_NONCE, action: "open", ref: r.item .ref, cited }, "*");
+      else status("L'article s'ouvre depuis Atelier.");
+    },
+    link: openLink,
+    icon: (name, size) => ic(name, size),
+  });
   // ---- table des matières, listes des figures et des tableaux
   /** Le document est posé jusqu'à sa dernière page, et rien n'attend sa réponse. */
   const settled = () => !!model?.page && !locked() && !pend.length && !inflight && !structBusy && !backlog.length && !composing && !sketch && !trial && !pressing
@@ -11274,6 +11293,7 @@
     const line = all.filter((q) => q.bottom > on.top && q.top < on.bottom), [left, top, bottom] = [Math.min(...line.map((q) => q.left)), Math.min(...line.map((q) => q.top)), Math.max(...line.map((q) => q.bottom))];
     hideBubble();
     Captions.hide();
+    References.hide();
     showMenu({ x: left, y: bottom, seat: (w, h) => [clamp(left, 8, innerWidth - w - 8), bottom + 4 + h <= innerHeight - 8 ? bottom + 4 : Math.max(8, top - 4 - h)] }, Captions.items(idx), false, 216);
     menuOn = () => selFrom(was, model .paragraphs, held);
     paintHeld();

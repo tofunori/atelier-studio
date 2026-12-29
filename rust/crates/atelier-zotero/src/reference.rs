@@ -2,7 +2,7 @@
 //! qu'elle est écrite, rapprochée de la bibliothèque. Une fiche fausse est
 //! pire qu'aucune : dans le doute, rien.
 
-use crate::{champs::doi_nu, mots, Catalogue, Notice};
+use crate::{champs::{doi_nu, sans_balises}, mots, Catalogue, Notice};
 
 /// Un titre plus court (« Snow », « Mass balance ») se lit n'importe où.
 const TITRE_MOTS: usize = 3;
@@ -10,8 +10,12 @@ const TITRE_LETTRES: usize = 12;
 /// Le premier auteur ouvre l'entrée, après un numéro et ses initiales.
 const TETE: usize = 8;
 
+/// Un article paraît quelques années après sa prépublication.
+const PARUTION_MAX: u16 = 3;
+
 /// La notice que cite `texte`. Le DOI suffit ; sinon il faut le titre entier,
-/// le premier auteur et l'année.
+/// le premier auteur et l'année. Une prépublication a son propre DOI, et une
+/// année d'avant : elle reste le même ouvrage.
 pub fn citee<'a>(cat: &'a Catalogue, texte: &str, doi: &str) -> Option<&'a Notice> {
     let doi = Some(doi_nu(doi)).filter(|d| !d.is_empty()).unwrap_or_else(|| {
         texte.split_whitespace().map(doi_nu).find(|d| !d.is_empty()).unwrap_or_default()
@@ -22,11 +26,15 @@ pub fn citee<'a>(cat: &'a Catalogue, texte: &str, doi: &str) -> Option<&'a Notic
         let entree = Entree::lire(texte);
         cat.notices
             .iter()
-            .filter(|n| doi.is_empty() || n.doi.is_empty())
+            .filter(|n| doi.is_empty() || n.doi.is_empty() || preparue(n))
             .filter_map(|n| Some((entree.titre(n)?, n)))
-            .max_by_key(|(longueur, n)| (*longueur, mienne(n)))
+            .max_by_key(|(longueur, n)| (*longueur, !preparue(n), mienne(n)))
             .map(|(_, n)| n)
     })
+}
+
+fn preparue(n: &Notice) -> bool {
+    n.type_ == "preprint"
 }
 
 /// Une entrée, en lettres seules : « bare-ice », « bare ice » et un mot coupé
@@ -60,11 +68,17 @@ impl<'a> Entree<'a> {
     /// Longueur du titre de `n`, si l'entrée est bien la sienne.
     fn titre(&self, n: &Notice) -> Option<usize> {
         let premier = n.signataires().next()?;
-        let annee = |mot: &str| mot.strip_prefix(n.annee.as_str()).is_some_and(|r| r.len() < 2 && !r.starts_with(|c: char| c.is_ascii_digit()));
-        if n.annee.is_empty() || !(0..self.mots.len()).any(|m| annee(self.mot(m))) {
+        let paru: u16 = n.annee.parse().ok()?;
+        let derniere = paru + if preparue(n) { PARUTION_MAX } else { 0 };
+        // « 2019 », « 2019a »
+        let annee = |mot: &str| {
+            let an = mot.strip_suffix(|c: char| c.is_ascii_lowercase()).unwrap_or(mot);
+            an.len() == 4 && an.parse().is_ok_and(|an: u16| (paru..=derniere).contains(&an))
+        };
+        if !(0..self.mots.len()).any(|m| annee(self.mot(m))) {
             return None;
         }
-        let titre = mots::plier(n.titre());
+        let titre = mots::plier(&sans_balises(n.titre()));
         let lettres = titre.replace(' ', "");
         if titre.split(' ').count() < TITRE_MOTS || lettres.len() < TITRE_LETTRES {
             return None;
@@ -84,7 +98,7 @@ impl<'a> Entree<'a> {
         let apres = self.texte[self.mots[fin].2..].trim_start();
         let suite = self.mots.get(fin + 1).map_or("", |_| self.mot(fin + 1));
         !avant.ends_with(char::is_alphabetic)
-            && (apres.is_empty() || apres.starts_with(['.', ',', ';', '?', '!', '"', '”', '’', '»']))
+            && (apres.is_empty() || apres.trim_start_matches([')', ']', ' ', '\u{a0}', '\u{202f}']).starts_with(['.', ',', ';', '?', '!', '"', '”', '’', '»']))
             && !matches!(suite, "part" | "partie")
     }
 

@@ -2,8 +2,8 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 
-/** Notice synthétique de la bibliothèque factice. */
-export type FakeItem = {id: number; key: string; title: string; year: string; journal: string; authors: [string, string][]};
+/** Notice synthétique de la bibliothèque factice ; `pdf` : la clé et le contenu de son fichier. */
+export type FakeItem = {id: number; key: string; title: string; year: string; journal: string; authors: [string, string][]; doi?: string; pages?: string; pdf?: {key: string; bytes: Buffer}};
 
 export const ITEMS: FakeItem[] = [
   {id: 10, key: 'WILL2021', title: 'The influence of forest fire aerosol and air temperature on glacier albedo, western North America', year: '2021', journal: 'Remote Sensing of Environment', authors: [['Scott N.', 'Williamson'], ['Brian', 'Menounos']]},
@@ -39,14 +39,15 @@ export function makeZotero(dir: string, items: FakeItem[] = ITEMS): string {
     CREATE TABLE collectionItems (collectionID INTEGER, itemID INTEGER);
     CREATE TABLE collections (collectionID INTEGER, collectionName TEXT, parentCollectionID INTEGER, key TEXT, libraryID INTEGER);
     INSERT INTO itemTypes VALUES (1, 'journalArticle'), (2, 'attachment');
-    INSERT INTO fields VALUES (1, 'title'), (2, 'date'), (3, 'publicationTitle');
+    INSERT INTO fields VALUES (1, 'title'), (2, 'date'), (3, 'publicationTitle'), (4, 'DOI'), (5, 'pages');
     INSERT INTO creatorTypes VALUES (1, 'author');
     INSERT INTO settings VALUES ('account', 'localUserKey', 'abcd1234');
   `);
   let value = 1, creator = 1;
   for (const it of items) {
     db.prepare('INSERT INTO items VALUES (?, 1, 1, ?, ?, ?)').run(it.id, it.key, `${it.year}-01-01 00:00:00`, `${it.year}-01-0${it.id % 9} 00:00:00`);
-    for (const [field, v] of [[1, it.title], [2, `${it.year}-00-00 ${it.year}`], [3, it.journal]] as [number, string][]) {
+    for (const [field, v] of [[1, it.title], [2, `${it.year}-00-00 ${it.year}`], [3, it.journal], [4, it.doi], [5, it.pages]] as [number, string | undefined][]) {
+      if (!v) continue;
       db.prepare('INSERT INTO itemDataValues VALUES (?, ?)').run(value, v);
       db.prepare('INSERT INTO itemData VALUES (?, ?, ?)').run(it.id, field, value++);
     }
@@ -54,6 +55,12 @@ export function makeZotero(dir: string, items: FakeItem[] = ITEMS): string {
       db.prepare('INSERT INTO creators VALUES (?, ?, ?, 0)').run(creator, given, family);
       db.prepare('INSERT INTO itemCreators VALUES (?, ?, 1, ?)').run(it.id, creator++, k);
     });
+    if (it.pdf) {
+      db.prepare('INSERT INTO items VALUES (?, 2, 1, ?, ?, ?)').run(it.id + 1000, it.pdf.key, `${it.year}-01-01 00:00:00`, `${it.year}-01-01 00:00:00`);
+      db.prepare("INSERT INTO itemAttachments VALUES (?, ?, 'application/pdf', 'storage:article.pdf')").run(it.id + 1000, it.id);
+      mkdirSync(path.join(dir, 'storage', it.pdf.key), {recursive: true});
+      writeFileSync(path.join(dir, 'storage', it.pdf.key, 'article.pdf'), it.pdf.bytes);
+    }
   }
   db.close();
   return dir;
