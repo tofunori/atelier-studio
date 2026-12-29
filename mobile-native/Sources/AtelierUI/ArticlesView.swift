@@ -401,7 +401,7 @@ struct ArticleSearchView: View {
     @ViewBuilder private func results(_ words: [String]) -> some View {
         let library = workspace.library
         let named = model.named(words, in: library), passages = model.passages(in: library), notes = model.notes(in: library)
-        if workspace.home.reach == .asleep { NoticeLine(text: "Ton Mac dort : la recherche s’arrête aux titres et aux auteurs.") }
+        if workspace.home.reach == .asleep { NoticeLine(text: "Ton Mac ne répond pas : la recherche s’arrête aux titres et aux auteurs.") }
         else if let problem = model.problem { NoticeLine(text: problem) }
         if !named.isEmpty {
             heading("Titres et auteurs", total: named.count, shown: named.count)

@@ -181,7 +181,7 @@ struct SearchView: View {
     @ViewBuilder private func results(_ words: [String]) -> some View {
         let chats = model.chats(words, in: workspace), files = model.files(words, in: workspace), articles = model.articles(words, in: workspace)
         if let problem = model.problem, workspace.home.reach != .asleep { NoticeLine(text: problem) }
-        if workspace.home.reach == .asleep { NoticeLine(text: "Ton Mac dort : la recherche s’arrête aux titres gardés ici.") }
+        if workspace.home.reach == .asleep { NoticeLine(text: "Ton Mac ne répond pas : la recherche s’arrête aux titres gardés ici.") }
         if !chats.isEmpty {
             section("Chats", max(chats.count, model.reply?.chatsTotal ?? 0), shown: chats.count)
             ForEach(cut(chats, "Chats")) { hit in

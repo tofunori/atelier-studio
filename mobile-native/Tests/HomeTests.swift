@@ -153,6 +153,20 @@ import XCTest
         XCTAssertEqual(run.homeLine(now: Date(timeIntervalSince1970: 4_240)), "Narval, reste 18 min")
         XCTAssertNil(run.remaining(now: Date(timeIntervalSince1970: 1_002)))
     }
+    /// An iPhone signed out of Tailscale said « Ton Mac dort » in front of an awake Mac.
+    func testTailscaleOffIsToldApartFromAMacThatDoesNotAnswer() {
+        func at(_ name: String, _ a: UInt32, _ b: UInt32) -> Tailnet.Interface { .init(name: name, address: a << 24 | b << 16 | 5) }
+        let wifi = at("en0", 192, 168), tunnel = at("utun4", 100, 72), carrier = at("pdp_ip0", 100, 80), otherTunnel = at("utun2", 10, 8)
+        let mac = "mac.exemple.ts.net"
+        XCTAssertTrue(Tailnet.isOff(for: mac, interfaces: [wifi, carrier, otherTunnel]))
+        XCTAssertFalse(Tailnet.isOff(for: mac, interfaces: [wifi, tunnel]))
+        XCTAssertTrue(Tailnet.isOff(for: "100.72.0.5", interfaces: [wifi]))
+        XCTAssertFalse(Tailnet.isOff(for: "192.168.0.5", interfaces: [wifi]), "Un Mac joint sans Tailscale")
+        XCTAssertFalse(Tailnet.isOff(for: "100.128.0.5", interfaces: [wifi]), "Hors de la plage de Tailscale")
+        XCTAssertFalse(Tailnet.isOff(for: nil, interfaces: [wifi]))
+        XCTAssertFalse(Tailnet.isOff(for: mac, interfaces: nil), "Dans le doute, l’app n’accuse pas Tailscale")
+        XCTAssertTrue(Tailnet.interfaces()?.contains { $0.address == 127 << 24 | 1 } == true)
+    }
     func testDiffShowsWhatChangedAndItsCounts() {
         let lines = DiffBlock.lines(before: "a\nb\nc\n", after: "a\nB\nc\nd\n")
         let counts = DiffBlock.counts(lines)
