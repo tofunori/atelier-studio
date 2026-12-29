@@ -42,10 +42,18 @@ trap cleanup EXIT
 # shellcheck source=../relance-app.sh
 source "$SCRIPT"
 
+# Fausse app : une copie de sleep. macOS tue au lancement la copie d'un binaire
+# à lui tant qu'elle n'est pas signée de nouveau.
+fake_app() {
+  cp "$(command -v sleep)" "$1" || return 1
+  [ "$(uname -s)" = Darwin ] || return 0
+  codesign --force --sign - "$1" 2>/dev/null
+}
+
 # --- Faux Atelier --------------------------------------------------------
 
 mkdir -p "$SERVERS"
-cp "$(command -v sleep)" "$WORK/$RELANCE_NOM_APP"
+fake_app "$WORK/$RELANCE_NOM_APP"
 # Serveur de chat : lance un faux CLI dans son propre groupe (comme
 # process_group(0) côté Rust), qui lance lui-même un enfant, puis un faux
 # calcul détaché, lui aussi en groupe propre et stdio sur /dev/null (comme
@@ -283,7 +291,7 @@ check "retour sans précédente : refus, courante intacte" '[ $? = 1 ] && [ "$(i
 # Comme /Applications/Atelier.app (DMG) ou le target/ d'un autre worktree.
 OTHER_BUNDLE="$WORK/Autre dossier/Atelier.app"
 mkdir -p "$OTHER_BUNDLE/Contents/MacOS"
-cp "$(command -v sleep)" "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP"
+fake_app "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP"
 "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP" 300 &
 OTHER_PID=$!
 echo "$OTHER_PID" >>"$PIDS_FILE"
