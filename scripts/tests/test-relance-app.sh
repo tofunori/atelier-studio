@@ -296,7 +296,8 @@ check "retour sans précédente : refus, courante intacte" '[ $? = 1 ] && [ "$(i
 # Comme /Applications/Atelier.app (DMG) ou le target/ d'un autre worktree.
 OTHER_BUNDLE="$WORK/Autre dossier/Atelier.app"
 mkdir -p "$OTHER_BUNDLE/Contents/MacOS"
-fake_app "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP"
+# Reprendre celle qui démarre : macOS refuse de réécrire dans une .app lancée.
+cp "$WORK/$RELANCE_NOM_APP" "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP"
 "$OTHER_BUNDLE/Contents/MacOS/$RELANCE_NOM_APP" 300 &
 OTHER_PID=$!
 echo "$OTHER_PID" >>"$PIDS_FILE"
