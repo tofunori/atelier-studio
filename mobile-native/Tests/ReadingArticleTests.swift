@@ -55,12 +55,24 @@ final class ReadingArticleTests: XCTestCase {
         for (first, second) in [("See https://example.org/", "for the data."), ("From http://example.org.", "2017 was warm."), ("From http://example.org/a.", "The snow fell."), ("the and/", "or of 2017"), ("Letters, 4. doi:10.0000/neige.", "https://example.org/a.")] {
             XCTAssertEqual(joined(first, second).text, first + " " + second)
         }
-        // The space may stand in the middle of a line, and the one before a year may be missing.
-        let block = joined("Exemple R(2006), Neige et al.(2017a). “The", "Ice.” doi:10.0000/j. neige.2009.04.008.")
-        XCTAssertEqual(block.text, "Exemple R (2006), Neige et al. (2017a). “The Ice.” doi:10.0000/j.neige.2009.04.008.")
+        // The space may stand in the middle of a line.
+        let block = joined("Exemple R (2006). “The", "Ice.” doi:10.0000/j. neige.2009.04.008.")
+        XCTAssertEqual(block.text, "Exemple R (2006). “The Ice.” doi:10.0000/j.neige.2009.04.008.")
         XCTAssertEqual(block.anchors.count, block.text.utf16.count)
-        XCTAssertNotNil(block.pageRegions(for: (block.text as NSString).range(of: "R (2006), Neige et al. (2017a). “The Ice.” doi:10.0000/j.neige")))
-        for formula in ["the albedo at T(2006)", "with seq(1990, 2016)", "a(2016)"] { XCTAssertEqual(joined(formula, "falls").text, formula + " falls") }
+        XCTAssertNotNil(block.pageRegions(for: (block.text as NSString).range(of: "“The Ice.” doi:10.0000/j.neige")))
+    }
+
+    func testWordsThePenSetApartAreNotStuck() {
+        let stuck = line("Ordered ResponseCategories by R(2006)", y: 700, index: 0)
+        func gap(before index: Int) -> CGFloat { stuck.anchors[index]!.bounds.minX + 0.4 }
+        // One of the gaps is where PDFKit put a space.
+        let read = Reader.parted(stuck, at: [gap(before: 8), gap(before: 16), gap(before: 31)])
+        XCTAssertEqual(read.text, "Ordered Response Categories by R (2006)")
+        XCTAssertEqual(read.anchors.count, read.text.utf16.count); XCTAssertNil(read.anchors[16]); XCTAssertEqual(read.anchors[17], stuck.anchors[16])
+        XCTAssertEqual(Reader.parted(stuck, at: []).text, stuck.text)
+        // The letters of a title set apart are one word.
+        let title = line("ABSTRACT", y: 700, index: 0)
+        XCTAssertEqual(Reader.parted(title, at: (1..<8).map { title.anchors[$0]!.bounds.minX }).text, "ABSTRACT")
     }
 
     func testLettersSetAsOneSignAreLetters() {
@@ -320,6 +332,12 @@ final class ReadingArticleTests: XCTestCase {
         XCTAssertGreaterThan(table.bounds.maxY, 722); XCTAssertLessThan(table.bounds.maxY, 750)
         XCTAssertTrue(texts.contains("Plummer M (2013). JAGS: Just Another Gibs Sampler. URL http://mcmc-jags.sourceforge.net/."))
         XCTAssertTrue(texts.contains("doi:10.1016/j.jmva.2009.04.008.")); XCTAssertTrue(texts.contains("Natarajan R (2006)."))
+        // The words of its tightest lines, that PDFKit sticks.
+        for words in ["Ordered Response Categories", "This class of priors is often referred to as hierarchical shrinkage family", "Plummer M (2008). “Penalized Loss Functions for Bayesian Model Comparison.”",
+                      "The purpose of the present article is to provide a general overview", "in the same way as for other population-", "The covariance matrices"] { XCTAssertTrue(texts.contains(words), words) }
+        // The plan knows which section one reads, from the first line to the last.
+        XCTAssertNil(model.section(at: PDFSpot(page: 0), in: plan))
+        for heading in plan { XCTAssertEqual(model.section(at: heading.spot, in: plan)?.title, heading.title) }
         // The letters set as one sign are letters: a word cut in the middle of them is whole again.
         XCTAssertNil(texts.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{FB00}"..."\u{FB06}")))
         XCTAssertTrue(texts.contains("efficiency increases"))
@@ -331,6 +349,8 @@ final class ReadingArticleTests: XCTestCase {
         XCTAssertTrue(PDFHeading.all(in: document).isEmpty)
         let read = model.headings(in: document).map(\.title)
         XCTAssertEqual(read.map(Reader.bare), ["introduction", "methods", "data"], read.joined(separator: "\n"))
+        let headings = model.headings(in: document)
+        for heading in headings { XCTAssertEqual(model.section(at: heading.spot, in: headings)?.title, heading.title) }
         // A row whose words stand far apart does not cut the paragraph it opens.
         let cut = pages.flatMap(\.blocks).filter { $0.text.hasPrefix("Quisque ullamcorper placerat ipsum. Cras nibh.") }
         XCTAssertEqual(cut.count, 2)

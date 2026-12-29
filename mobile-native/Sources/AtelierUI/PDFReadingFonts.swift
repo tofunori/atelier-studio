@@ -8,12 +8,19 @@ struct PDFReadingFonts {
     /// Letters written in one go, from the point where the first one stands.
     struct Run { let point: CGPoint; let size: CGFloat; let face: Face; let count: Int }
     let runs: [Run]
+    /// The middle of each gap the pen leaves between two words, on the line they stand on.
+    let gaps: [CGPoint]
 
-    init(runs: [Run] = []) { self.runs = runs }
+    init(runs: [Run] = [], gaps: [CGPoint] = []) { self.runs = runs; self.gaps = gaps }
     init(page: CGPDFPage) {
         let hand = Hand()
         hand.read(CGPDFContentStreamCreateWithPage(page), depth: 0)
-        runs = hand.runs
+        runs = hand.runs; gaps = hand.gaps
+    }
+
+    /// Where the words of a line part, from its left. TeX writes no space, it moves the pen: on a tight line PDFKit then leaves some out.
+    func gaps(in line: CGRect) -> [CGFloat] {
+        gaps.filter { $0.y > line.minY - 1 && $0.y < line.midY + 1 && $0.x > line.minX && $0.x < line.maxX }.map(\.x).sorted()
     }
 
     /// The face and the size of most of the letters of a line. Nil when nothing is known to be written there, nor before on its row.
@@ -48,11 +55,28 @@ struct PDFReadingFonts {
 
     /// Follows the pen over the page: the place, the font and the number of letters each time it writes.
     private final class Hand {
-        private struct State { var base = CGAffineTransform.identity; var size: CGFloat = 0; var leading: CGFloat = 0; var face = Face(); var wide = false }
+        private struct Font {
+            var face = Face()
+            /// Two bytes for each letter.
+            var wide = false
+            /// How far each letter moves the pen, in thousandths of its size. Nil when the PDF does not say.
+            var widths: [Int: CGFloat]?
+            var usual: CGFloat = 0
+        }
+        private struct State {
+            var base = CGAffineTransform.identity
+            var font = Font(), size: CGFloat = 0, leading: CGFloat = 0
+            /// What is added after each letter and after each space, and how much the letters are stretched.
+            var apart: CGFloat = 0, between: CGFloat = 0, stretch: CGFloat = 1
+        }
+        private enum Piece { case letters([UInt8]), back(CGFloat) }
         private(set) var runs: [Run] = []
+        private(set) var gaps: [CGPoint] = []
+        /// Where the last letter ends on the page, and its size.
+        private var pen: (x: CGFloat, y: CGFloat, size: CGFloat)?
         private var state = State(), kept: [State] = []
         private var text = CGAffineTransform.identity, line = CGAffineTransform.identity
-        private var faces: [CGPDFDictionaryRef: (face: Face, wide: Bool)] = [:]
+        private var fonts: [CGPDFDictionaryRef: Font] = [:]
         private var depth = 0
 
         func read(_ stream: CGPDFContentStreamRef, depth: Int) {
@@ -92,29 +116,41 @@ struct PDFReadingFonts {
                 if let leading = Hand.numbers(1, scanner) { Hand.of(info)?.state.leading = leading[0] }
             }
             CGPDFOperatorTableSetCallback(table, "T*") { _, info in Hand.of(info)?.next() }
+            CGPDFOperatorTableSetCallback(table, "Tc") { scanner, info in
+                if let value = Hand.numbers(1, scanner) { Hand.of(info)?.state.apart = value[0] }
+            }
+            CGPDFOperatorTableSetCallback(table, "Tw") { scanner, info in
+                if let value = Hand.numbers(1, scanner) { Hand.of(info)?.state.between = value[0] }
+            }
+            CGPDFOperatorTableSetCallback(table, "Tz") { scanner, info in
+                if let value = Hand.numbers(1, scanner) { Hand.of(info)?.state.stretch = value[0] / 100 }
+            }
             CGPDFOperatorTableSetCallback(table, "Tf") { scanner, info in
                 var size: CGPDFReal = 0, name: UnsafePointer<CChar>?
                 guard CGPDFScannerPopNumber(scanner, &size), CGPDFScannerPopName(scanner, &name), let name else { return }
                 Hand.of(info)?.take(name, size: size, from: CGPDFScannerGetContentStream(scanner))
             }
-            CGPDFOperatorTableSetCallback(table, "Tj") { scanner, info in Hand.of(info)?.write(Hand.string(scanner)) }
+            CGPDFOperatorTableSetCallback(table, "Tj") { scanner, info in Hand.of(info)?.write([.letters(Hand.string(scanner))]) }
             CGPDFOperatorTableSetCallback(table, "'") { scanner, info in
                 guard let hand = Hand.of(info) else { return }
-                hand.next(); hand.write(Hand.string(scanner))
+                hand.next(); hand.write([.letters(Hand.string(scanner))])
             }
             CGPDFOperatorTableSetCallback(table, "\"") { scanner, info in
                 guard let hand = Hand.of(info) else { return }
-                hand.next(); hand.write(Hand.string(scanner))
+                let words = Hand.string(scanner)
+                if let space = Hand.numbers(2, scanner) { hand.state.between = space[0]; hand.state.apart = space[1] }
+                hand.next(); hand.write([.letters(words)])
             }
             CGPDFOperatorTableSetCallback(table, "TJ") { scanner, info in
-                var pieces: CGPDFArrayRef?
-                guard CGPDFScannerPopArray(scanner, &pieces), let pieces else { return }
-                var count = 0
-                for index in 0..<CGPDFArrayGetCount(pieces) {
-                    var piece: CGPDFStringRef?
-                    if CGPDFArrayGetString(pieces, index, &piece), let piece { count += CGPDFStringGetLength(piece) }
+                var array: CGPDFArrayRef?
+                guard CGPDFScannerPopArray(scanner, &array), let array else { return }
+                var pieces: [Piece] = []
+                for index in 0..<CGPDFArrayGetCount(array) {
+                    var letters: CGPDFStringRef?, back: CGPDFReal = 0
+                    if CGPDFArrayGetString(array, index, &letters), let letters { pieces.append(.letters(Hand.bytes(letters))) }
+                    else if CGPDFArrayGetNumber(array, index, &back) { pieces.append(.back(back)) }
                 }
-                Hand.of(info)?.write(count)
+                Hand.of(info)?.write(pieces)
             }
             CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in
                 var name: UnsafePointer<CChar>?
@@ -134,36 +170,105 @@ struct PDFReadingFonts {
         private static func matrix(_ scanner: CGPDFScannerRef) -> CGAffineTransform? {
             numbers(6, scanner).map { CGAffineTransform(a: $0[0], b: $0[1], c: $0[2], d: $0[3], tx: $0[4], ty: $0[5]) }
         }
-        private static func string(_ scanner: CGPDFScannerRef) -> Int {
-            var piece: CGPDFStringRef?
-            guard CGPDFScannerPopString(scanner, &piece), let piece else { return 0 }
-            return CGPDFStringGetLength(piece)
+        private static func string(_ scanner: CGPDFScannerRef) -> [UInt8] {
+            var letters: CGPDFStringRef?
+            return CGPDFScannerPopString(scanner, &letters) ? letters.map(bytes) ?? [] : []
+        }
+        private static func bytes(_ letters: CGPDFStringRef) -> [UInt8] {
+            CGPDFStringGetBytePtr(letters).map { Array(UnsafeBufferPointer(start: $0, count: CGPDFStringGetLength(letters))) } ?? []
         }
 
         private func place(_ matrix: CGAffineTransform) { text = matrix; line = matrix }
         private func step(_ x: CGFloat, _ y: CGFloat) { line = CGAffineTransform(translationX: x, y: y).concatenating(line); text = line }
         private func next() { step(0, -state.leading) }
-        private func write(_ count: Int) {
-            guard count > 0, runs.count < 60_000 else { return }
+        private func here() -> (x: CGFloat, y: CGFloat, size: CGFloat) {
             let whole = text.concatenating(state.base)
-            let size = abs(state.size) * (whole.c * whole.c + whole.d * whole.d).squareRoot()
-            runs.append(Run(point: CGPoint(x: whole.tx, y: whole.ty), size: size, face: state.face, count: state.wide ? max(1, count / 2) : count))
+            return (whole.tx, whole.ty, abs(state.size) * (whole.c * whole.c + whole.d * whole.d).squareRoot())
+        }
+        private func forward(_ step: CGFloat) { text = CGAffineTransform(translationX: step * state.stretch, y: 0).concatenating(text) }
+        private func write(_ pieces: [Piece]) {
+            guard runs.count < 60_000 else { return }
+            var count = 0
+            for piece in pieces { if case .letters(let bytes) = piece { count += bytes.count } }
+            if count > 0 {
+                let start = here()
+                runs.append(Run(point: CGPoint(x: start.x, y: start.y), size: start.size, face: state.font.face, count: state.font.wide ? max(1, count / 2) : count))
+            }
+            // Without the widths of the letters, no one knows where the pen stands after them.
+            guard let widths = state.font.widths else { if count > 0 { pen = nil }; return }
+            for piece in pieces {
+                switch piece {
+                case .back(let step): forward(-step / 1000 * state.size)
+                case .letters(let bytes):
+                    let side = state.font.wide ? 2 : 1
+                    for index in stride(from: 0, through: bytes.count - side, by: side) {
+                        let code = side == 2 ? Int(bytes[index]) << 8 | Int(bytes[index + 1]) : Int(bytes[index]), blank = side == 1 && code == 32
+                        if !blank { part(at: here()) }
+                        forward((widths[code] ?? state.font.usual) / 1000 * state.size + state.apart + (blank ? state.between : 0))
+                        if !blank { pen = here() }
+                    }
+                }
+            }
+        }
+        /// A letter begins here: further from the last one than a sign of a formula is from the next, it opens a word.
+        private func part(at start: (x: CGFloat, y: CGFloat, size: CGFloat)) {
+            guard let pen else { return }
+            let size = max(pen.size, start.size), gap = start.x - pen.x
+            guard gap > size * 0.175, gap < size * 4, abs(start.y - pen.y) < size * 0.6 else { return }
+            gaps.append(CGPoint(x: pen.x + gap / 2, y: pen.size < start.size ? start.y : pen.y))
         }
         private func take(_ name: UnsafePointer<CChar>, size: CGFloat, from stream: CGPDFContentStreamRef) {
-            state.size = size; state.face = Face(); state.wide = false
+            state.size = size; state.font = Font()
             var font: CGPDFDictionaryRef?
             guard let found = CGPDFContentStreamGetResource(stream, "Font", name), CGPDFObjectGetValue(found, .dictionary, &font), let font else { return }
-            if let known = faces[font] { state.face = known.face; state.wide = known.wide; return }
+            if let known = fonts[font] { state.font = known; return }
             var base: UnsafePointer<CChar>?, kind: UnsafePointer<CChar>?, children: CGPDFArrayRef?, own: CGPDFDictionaryRef? = font, told: CGPDFDictionaryRef?
-            let wide = CGPDFDictionaryGetName(font, "Subtype", &kind) && kind.map { String(cString: $0) } == "Type0"
+            let type = CGPDFDictionaryGetName(font, "Subtype", &kind) ? kind.map { String(cString: $0) } ?? "" : "", wide = type == "Type0"
             if wide, CGPDFDictionaryGetArray(font, "DescendantFonts", &children), let children { _ = CGPDFArrayGetDictionary(children, 0, &own) }
             var flags: CGPDFInteger = 0, weight: CGPDFReal = 0
             if let own, CGPDFDictionaryGetDictionary(own, "FontDescriptor", &told), let told {
                 _ = CGPDFDictionaryGetInteger(told, "Flags", &flags); _ = CGPDFDictionaryGetNumber(told, "FontWeight", &weight)
             }
             let named = CGPDFDictionaryGetName(font, "BaseFont", &base) ? base.map { String(cString: $0) } ?? "" : ""
-            let face = PDFReadingFonts.face(named, flags: Int(flags), weight: weight)
-            faces[font] = (face, wide); state.face = face; state.wide = wide
+            var known = Font(face: PDFReadingFonts.face(named, flags: Int(flags), weight: weight), wide: wide)
+            if wide { if let own { Self.measureWide(own, of: font, into: &known) } } else if type != "Type3" { Self.measure(font, told: told, into: &known) }
+            fonts[font] = known; state.font = known
+        }
+        private static func measure(_ font: CGPDFDictionaryRef, told: CGPDFDictionaryRef?, into known: inout Font) {
+            var first: CGPDFInteger = 0, list: CGPDFArrayRef?, usual: CGPDFReal = 0
+            guard CGPDFDictionaryGetInteger(font, "FirstChar", &first), CGPDFDictionaryGetArray(font, "Widths", &list), let list, 0..<256 ~= first else { return }
+            var widths: [Int: CGFloat] = [:]
+            for index in 0..<min(256, CGPDFArrayGetCount(list)) {
+                var width: CGPDFReal = 0
+                if CGPDFArrayGetNumber(list, index, &width) { widths[Int(first) + index] = width }
+            }
+            if let told { _ = CGPDFDictionaryGetNumber(told, "MissingWidth", &usual) }
+            known.widths = widths; known.usual = usual
+        }
+        /// Only where the two bytes of a letter are its number in the font, as nearly all tools write them.
+        private static func measureWide(_ own: CGPDFDictionaryRef, of font: CGPDFDictionaryRef, into known: inout Font) {
+            var coding: UnsafePointer<CChar>?, usual: CGPDFReal = 1000, list: CGPDFArrayRef?
+            guard CGPDFDictionaryGetName(font, "Encoding", &coding), let coding, String(cString: coding) == "Identity-H" else { return }
+            if !CGPDFDictionaryGetNumber(own, "DW", &usual) { usual = 1000 }
+            var widths: [Int: CGFloat] = [:], index = 0
+            if CGPDFDictionaryGetArray(own, "W", &list), let list {
+                let count = CGPDFArrayGetCount(list)
+                while index + 1 < count {
+                    var first: CGPDFReal = 0, last: CGPDFReal = 0, width: CGPDFReal = 0, each: CGPDFArrayRef?
+                    guard CGPDFArrayGetNumber(list, index, &first), 0..<65_536 ~= first else { break }
+                    if CGPDFArrayGetArray(list, index + 1, &each), let each {
+                        for place in 0..<CGPDFArrayGetCount(each) {
+                            if CGPDFArrayGetNumber(each, place, &width) { widths[Int(first) + place] = width }
+                        }
+                        index += 2
+                    } else {
+                        guard index + 2 < count, CGPDFArrayGetNumber(list, index + 1, &last), CGPDFArrayGetNumber(list, index + 2, &width), first..<65_536 ~= last else { break }
+                        for code in Int(first)...Int(last) { widths[code] = width }
+                        index += 3
+                    }
+                }
+            }
+            known.widths = widths; known.usual = usual
         }
         /// A page may be one drawing that holds all of its text.
         private func draw(_ name: UnsafePointer<CChar>, from stream: CGPDFContentStreamRef) {

@@ -76,26 +76,11 @@ struct PDFReadingBlock: Identifiable, Sendable {
         return block.joiningWords(isWord: isWord)
     }
 
-    /// The spaces of the PDF that are not those of the author: one missing before a year, « Natarajan R(2006) », and those
-    /// that cut an address, at the end of a line or not: « doi:10.1080/ », then « 01621459.2000 ».
+    /// The spaces that cut an address, at the end of a line or not, are not those of the author: « doi:10.1080/ », then « 01621459.2000 ».
     private func tidied() -> PDFReadingBlock {
-        guard !code, anchors.count == text.utf16.count, text.contains("(") || text.contains("/") else { return self }
+        guard !code, anchors.count == text.utf16.count, text.contains("/") else { return self }
         var units = Array(text.utf16), located = anchors, breaks = joins, changed = false
         var scripts = levels.count == units.count ? levels : []
-        let source = text as NSString
-        // After a word, or after the initials that follow a name.
-        let year = #"(?<=\p{L}{2}\.?|\p{Lu}\p{L}{1,24}\s\p{Lu}{1,3})\((?:1[89]|20)\d{2}[a-z]?\)"#
-        var places: [Int] = [], from = 0
-        while from < source.length {
-            let found = source.range(of: year, options: .regularExpression, range: NSRange(location: from, length: source.length - from))
-            guard found.location != NSNotFound else { break }
-            places.append(found.location); from = NSMaxRange(found)
-        }
-        for place in places.reversed() {
-            units.insert(0x20, at: place); located.insert(nil, at: place); changed = true
-            if !scripts.isEmpty { scripts.insert(0, at: place) }
-            breaks = breaks.map { $0 >= place ? $0 + 1 : $0 }
-        }
         let signs = Set("/._=?&#-".utf16)
         var place = 1
         while place + 1 < units.count {
@@ -487,7 +472,7 @@ actor PDFReadingExtractor {
                 if let look = fonts.look(of: line.bounds) {
                     line.bold = line.bold || look.face.bold; line.slanted = look.face.slanted; line.mono = look.face.mono; line.size = look.size
                 }
-                return Self.spelled(line)
+                return Self.spelled(line.mono ? line : Self.parted(line, at: fonts.gaps(in: line.bounds)))
             }
             // Some publishers omit spaces from their text layer. Vision supplies only word boundaries,
             // on glued lines, where its words match the original PDF characters.
@@ -681,6 +666,28 @@ actor PDFReadingExtractor {
             if PDFReadingSpacing.canonical(source.substring(with: NSRange(location: start, length: length))) == key { return true }
         }
         return false
+    }
+
+    /// The words PDFKit leaves stuck part where the pen left a gap: « Ordered ResponseCategories », « Natarajan R(2006) ».
+    static func parted(_ line: Line, at gaps: [CGFloat]) -> Line {
+        var units = Array(line.text.utf16), places: [Int] = [], index = 1
+        guard line.anchors.count == units.count, !gaps.isEmpty else { return line }
+        for gap in gaps {
+            while index < units.count, line.anchors[index].map({ $0.bounds.midX <= gap }) ?? true { index += 1 }
+            guard index < units.count else { break }
+            guard let before = line.anchors[index - 1], before.bounds.midX < gap, places.last != index,
+                  !isWhitespace(units[index - 1]), !isWhitespace(units[index]) else { continue }
+            places.append(index)
+        }
+        // Letters set apart from one another, as in some titles, are still one word.
+        guard !places.isEmpty, places.count * 3 <= units.count else { return line }
+        var result = line
+        for place in places.reversed() {
+            units.insert(0x20, at: place); result.anchors.insert(nil, at: place)
+            if line.levels.count == line.anchors.count { result.levels.insert(0, at: place) }
+        }
+        result.text = String(decoding: units, as: UTF16.self)
+        return result
     }
 
     /// « ﬃ » is one sign in some PDFs, and three letters for whoever searches the word, copies it or finds it cut

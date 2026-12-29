@@ -386,6 +386,7 @@ final class PDFFinder {
         index = (index + by + matches.count) % matches.count
     }
     /// The words as a page writes them: cut by a line, with or without accents, two or three letters set as one sign.
+    /// A page set tight may also stick them: « class ofpriors » is found, the « in form » of « information » is not.
     static func pattern(_ words: String) -> String? {
         let accents: [Character: String] = ["a": "aàâäáãå", "c": "cç", "e": "eéèêë", "i": "iîïíì", "n": "nñ", "o": "oôöóòõ", "u": "uùûüú", "y": "yÿý"]
         let cut = "(?:-\\s*\\n\\s*)?"
@@ -405,7 +406,8 @@ final class PDFFinder {
             }
             return pieces.joined(separator: cut)
         }
-        return parts.isEmpty ? nil : parts.joined(separator: "\\s+")
+        guard parts.count > 1 else { return parts.first }
+        return "(?:" + parts.joined(separator: "\\s+") + "|(?<![\\p{L}\\p{N}])" + parts.joined(separator: "\\s*") + "(?![\\p{L}\\p{N}]))"
     }
     /// « coeﬃcient », « ﬁre »: the signs a page may set for the first of these letters, and how many letters they stand for.
     /// At the end of what is typed, a sign that goes on past it counts too.

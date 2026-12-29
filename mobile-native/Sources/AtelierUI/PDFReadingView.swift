@@ -92,6 +92,14 @@ import PDFKit
         }
         return Place(page: spot.page, block: page?.blocks.first?.id ?? 0)
     }
+    /// The section one is in: the last one that opens before this place. None over the first.
+    func section(at spot: PDFSpot, in headings: [PDFHeading]) -> PDFHeading? {
+        let here = place(of: spot)
+        return headings.last { heading in
+            guard heading.page == here.page else { return heading.page < here.page }
+            return place(of: heading.spot).block <= here.block
+        }
+    }
     /// Where a row stands in the PDF.
     func spot(of place: Place) -> PDFSpot {
         PDFSpot(page: place.page, point: pages[place.page]?.blocks.first { $0.id == place.block }?.start(on: place.page))
@@ -335,7 +343,7 @@ struct PDFReadingView: View {
     }
     private func after(_ block: PDFReadingBlock, notes: Bool) -> CGFloat {
         if block.title { return letters * 0.7 }
-        if block.heading { return letters * 0.35 }
+        if block.heading { return letters * 0.5 }
         if block.aside, !notes { return letters * 0.5 }
         if block.label > 0 { return letters * 1.4 }
         return notes ? letters * 0.5 : letters * 0.85

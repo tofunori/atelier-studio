@@ -156,6 +156,10 @@ final class DocumentTests: XCTestCase {
         XCTAssertNotNil(accented.range(of: pattern, options: [.regularExpression, .caseInsensitive]))
         XCTAssertNotNil("les gla-\nciers".range(of: try XCTUnwrap(PDFFinder.pattern("glaciers")), options: [.regularExpression, .caseInsensitive]))
         XCTAssertNil(PDFFinder.pattern("   "))
+        // A page set tight may stick two words; what one types is not looked for inside another word.
+        func holds(_ page: String, _ typed: String) throws -> Bool { page.range(of: try XCTUnwrap(PDFFinder.pattern(typed)), options: [.regularExpression, .caseInsensitive]) != nil }
+        XCTAssertTrue(try holds("This class ofpriors is", "class of priors")); XCTAssertTrue(try holds("the class of priors", "ass of pri"))
+        XCTAssertFalse(try holds("some information", "in form"))
         // Two or three letters set as one sign, whole or cut by the line.
         func finds(_ typed: String, _ page: String) throws -> Bool {
             page.range(of: try XCTUnwrap(PDFFinder.pattern(typed)), options: [.regularExpression, .caseInsensitive]) != nil
