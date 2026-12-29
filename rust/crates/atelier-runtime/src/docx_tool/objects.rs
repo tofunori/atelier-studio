@@ -225,7 +225,7 @@ mod tests {
         assert!(now[1].as_str().unwrap().contains("Figure ") && now[1].as_str().unwrap().contains("{numéro 1}") && now[1].as_str().unwrap().contains("Albédo de juin"), "{r}");
         assert!(r["note"].as_str().unwrap().contains("{renvoi p14 : Figure 2}"), "{r}");
         let m = model(dir.path());
-        assert_eq!(m.paragraphs[3].text, "Figure 1. Albédo de juin");
+        assert_eq!(m.paragraphs[3].text, "Figure 1\u{a0}: Albédo de juin");
         assert_eq!(m.paragraphs[2].figure.as_ref().unwrap().caption.as_deref(), Some("p3"));
 
         // Citée dans une phrase, le renvoi suit la légende ; la figure la nomme aussi.
@@ -235,8 +235,8 @@ mod tests {
         let r = act("insert_figure", json!({"after": "p0", "figure": "fig.png", "caption": "Vue d’ensemble, avant la {renvoi p3 : Figure 1}"})).unwrap();
         assert_eq!(r["result"]["caption"], "p2", "{r}");
         let texts: Vec<String> = model(dir.path()).paragraphs.iter().map(|p| p.text.clone()).collect();
-        assert_eq!(texts[2], "Figure 1. Vue d’ensemble, avant la Figure 2");
-        assert_eq!((texts[5].as_str(), texts[6].as_str()), ("Figure 2. Albédo de juin", "L’albédo baisse en été (Figure 2)."));
+        assert_eq!(texts[2], "Figure 1\u{a0}: Vue d’ensemble, avant la Figure 2");
+        assert_eq!((texts[5].as_str(), texts[6].as_str()), ("Figure 2\u{a0}: Albédo de juin", "L’albédo baisse en été (Figure 2)."));
     }
 
     #[test]
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!([at("caption"), at("paragraph"), at("last")], ["p3", "p4", "p9"], "{r}");
         let m = model(dir.path());
         let texts: Vec<&str> = m.paragraphs[2..11].iter().map(|p| p.text.as_str()).collect();
-        assert_eq!(texts, ["L’albédo baisse en été.", "Tableau 1. Aires en 2014", "Glacier", "Aire (km²)", "Peyto", "11.8", "Haig", "", "Fin."]);
+        assert_eq!(texts, ["L’albédo baisse en été.", "Tableau 1\u{a0}: Aires en 2014", "Glacier", "Aire (km²)", "Peyto", "11.8", "Haig", "", "Fin."]);
         assert_eq!(m.tables[0].rows.iter().map(|r| r.header).collect::<Vec<_>>(), [true, false, false]);
         // Le tableau et tout ce qu'il contient se décident d'un seul geste.
         let table: Vec<_> = m.changes.iter().filter(|c| c.paragraph.as_deref().and_then(refs::rank).is_some_and(|k| (4..10).contains(&k))).collect();
@@ -272,18 +272,18 @@ mod tests {
         let (own, of) = (r["result"]["paragraph"].as_str().unwrap(), r["result"]["of"].as_str().unwrap());
         let m = model(dir.path());
         let text = |id: &str| m.paragraphs.iter().find(|p| p.id == id).unwrap().text.clone();
-        assert_eq!((text(own).as_str(), text(of).as_str()), ("Figure 1. Bilan", "\u{FFFC}"));
+        assert_eq!((text(own).as_str(), text(of).as_str()), ("Figure 1\u{a0}: Bilan", "\u{FFFC}"));
         let cell = m.paragraphs.iter().rev().find(|p| p.cell.is_some()).unwrap().id.clone();
         let r = act("caption", json!({"paragraph": cell, "label": "Encadré", "above": false, "text": "Encadré 4 : à retenir"})).unwrap();
         assert!(r["now"].as_str().unwrap().contains("{numéro 1}"), "{r}");
         let m = model(dir.path());
-        assert!(m.paragraphs.iter().any(|p| p.text == "Encadré 1. à retenir"), "{:?}", m.paragraphs.iter().map(|p| &p.text).collect::<Vec<_>>());
+        assert!(m.paragraphs.iter().any(|p| p.text == "Encadré 1\u{a0}: à retenir"), "{:?}", m.paragraphs.iter().map(|p| &p.text).collect::<Vec<_>>());
 
         // Une légende se règle : son mot, et sa place.
         let r = act("caption", json!({"paragraph": own, "label": "Carte", "above": true})).unwrap();
         assert_eq!(r["result"]["paragraph"], of, "{r}");
         let m = model(dir.path());
-        assert_eq!(m.paragraphs.iter().find(|p| p.id == of).unwrap().text, "Carte 1. Bilan");
+        assert_eq!(m.paragraphs.iter().find(|p| p.id == of).unwrap().text, "Carte 1\u{a0}: Bilan");
         assert!(act("caption", json!({"paragraph": of, "text": "Bilan d’été"})).unwrap_err().contains("est déjà une légende : edit"));
 
         assert!(act("caption", json!({"paragraph": own, "text": "Encore"})).unwrap_err().contains("déjà une légende"));

@@ -182,6 +182,7 @@ pub fn between(old: &Side, new: &Side, voice: Voice) -> DocModel {
         new_table: b.new_table.clone(),
         tocs: b.tocs.clone(),
         words: b.words.clone(),
+        captions: b.captions.clone(),
         notes,
         headers,
         changes,

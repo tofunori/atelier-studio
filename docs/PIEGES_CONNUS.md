@@ -1434,6 +1434,14 @@ tables ; `docx_toc.ts` lit où tombe chaque titre et montre la ligne sous la mai
   taquets tiennent le texte par sa fin, son milieu ou sa virgule. `seat` lit donc la ligne
   affichée, écrit la fin de chacune, puis relit ; à refaire dès que le texte change de largeur.
 - Un paragraphe redessiné sans passer par `seat` montre ses tabulations à rien.
+- Une ligne justifiée se pose à gauche (`d-tl`), puis `level` la reprend étirée : le navigateur
+  élargit aussi la tabulation et les espaces d'avant elle. Ce qu'on leur ôte ferait monter un
+  mot de la ligne suivante ; les espaces de la première ligne le reprennent (`--fw`).
+- `--fw` tient dans `::first-line`, et WebKit ne remesure rien quand seule cette règle change :
+  il garde des lignes fausses. Le millième posé sur le paragraphe (`.d-fw`) l'y oblige.
+- En tête de ligne, WebKit donne d'abord à une lettre un rectangle vide, au bout de la ligne
+  d'avant : lire le dernier de `getClientRects()`, pas le premier.
+- L'alignement peut venir du style : la règle le dit aux tabulations (`tabRule`).
 - Les points de suite sont dessinés (`::after`), pas écrits : ils ne sont ni dans le texte ni
   dans la copie, et un clic sur eux ne doit rien toucher.
 
@@ -1568,6 +1576,37 @@ la bulle ou Entrée joint la figure et la note au chat.
 
 Pour vérifier : `docx_legendes.spec.ts` et `docx_images.spec.ts` (Chromium et WebKit),
 `src/App.images.test.tsx`, `src/components/chat/FigureAnnotationCard.test.tsx`.
+
+## 47. Les légendes ont une seule allure, et une liste peut les lire dans un champ caché (2026-12-29)
+
+`caption_style.rs` tient l'allure commune (`caption_style`), `hidden.rs` les entrées `TC`,
+`crossref.rs` les renvois ; `docx_studio.ts` montre « Style des légendes… » (`askCaptions`).
+
+**L'allure**
+- Une légende neuve ne copie PAS sa voisine : elle prend l'allure choisie pour le document, celle
+  de Word sans choix (« Figure 2.1 : texte », petit italique). Décision de Thierry, 2026-12-29.
+- Le choix vit dans le fichier (`w:docVars`, `AtelierLegendes`, dans `settings.xml`), avec le
+  gabarit d'avant : c'est lui qui permet d'y revenir.
+- Rien de tout cela n'est suivi, comme un style changé dans Word : ⌘Z le défait, ✕ ne le
+  refuse pas. La fenêtre et le bandeau n'écrivent qu'un geste, quel que soit le nombre de légendes.
+- La ponctuation suit la langue du document : « Figure 1 : » en français, « Figure 1: » en anglais.
+- « Tout uniformiser » n'est offert qu'après une légende posée, si d'autres ont une autre allure.
+
+**La liste des figures d'un gabarit de thèse**
+- Elle peut se bâtir sur des champs `TC` cachés (`TOC \f F`) et non sur les numéros (`TOC \c`).
+  Sans son entrée, une figure y manque même après F9. Une légende neuve prend donc une entrée
+  comme celles de ses voisines, et son titre suit le texte tant qu'il en est le début.
+- Une entrée répète le numéro : tout ce qui recompte (`recount.rs`) doit la recompter aussi.
+- Uniformiser n'ajoute pas les entrées qui manquaient déjà.
+
+**Les renvois à la page et « ci-dessus »**
+- « ci-dessus » est un `REF \p` : le moteur sait l'ordre du texte, et l'écrit seul.
+- « page 1 » est un `PAGEREF` : le moteur ignore les pages, l'écran les lui dit comme pour une
+  table des matières (`toc_pages`, §43), donc jamais à l'ouverture. Seuls les nôtres suivent
+  (signet `_Ref` et `\* MERGEFORMAT`) ; un `PAGEREF` reçu de Word attend son F9.
+
+Pour vérifier : `cargo test -p atelier-docx --test style_des_legendes --test entrees_cachees
+--test renvoyer`, `docx_captions.test.mts` et `docx_legendes.spec.ts` (Chromium).
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

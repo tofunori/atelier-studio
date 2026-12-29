@@ -3,6 +3,7 @@
 use crate::math::{View, is_m};
 use crate::objects::px;
 use crate::caption::{self, Legend};
+use crate::caption_style::{self, Captions};
 use crate::field::Code;
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
@@ -50,6 +51,9 @@ pub struct DocModel {
     pub tocs: Vec<Toc>,
     /// Comment se nomment les légendes de ce document.
     pub words: caption::Words,
+    /// L'allure et la forme de ses légendes, s'il en a.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captions: Option<Captions>,
     /// Notes de bas de page et de fin, dans l'ordre de leurs appels.
     pub notes: Vec<Note>,
     /// En-têtes et pieds de page.
@@ -224,6 +228,10 @@ pub struct Segment {
     /// Renvoi : le signet qu'il cite ([`Para::anchors`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refers: Option<String>,
+    /// Il montre la page de ce qu'il cite, et la page de l'éditeur le tient à jour
+    /// (`toc_pages`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub turns: bool,
     /// Lien : son adresse, ou `#signet` dans le document.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -441,6 +449,7 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         cite: p.cite.clone(),
         series: named(&["SEQ"]),
         refers: named(&["REF", "PAGEREF"]),
+        turns: code.as_ref().is_some_and(crate::crossref::turns),
         link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
         ptab: p.ptab.clone().filter(|_| p.kind == Kind::Tab),
         media: p.media.as_ref().map(|m| m.rel.clone()),
@@ -504,6 +513,11 @@ impl Sheet {
 
     pub(crate) fn styles(&self) -> &Styles {
         &self.styles
+    }
+
+    /// La couleur `RRGGBB` d'un nom du thème (`tx2`).
+    pub(crate) fn theme_color(&self, name: &str) -> String {
+        self.palette.colors.scheme_color(name)
     }
 
     /// Le niveau de titre du paragraphe `p` : 0 pour le titre du document, 1 à
@@ -908,6 +922,8 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         }
     }
 
+    let captions = caption_style::state(&paragraphs, &sheet, caption_style::kept(docx)?.as_ref());
+
     let Acc { changes, quotes, anchors, .. } = acc;
     let comments = read_comments(comments_xml.as_deref(), ext_xml.as_deref(), &quotes, &anchors)?;
 
@@ -935,6 +951,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         revision: docx.revision(),
         new_table: NewTable::read(&sheet.styles, page.as_ref(), flush),
         words,
+        captions,
         page,
         sections: sections::told(sects, paragraphs.len()),
         compat,

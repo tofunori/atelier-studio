@@ -93,10 +93,16 @@ function createDocxTocApi() {
     const k = m.paragraphs[a]?.toc;
     return k !== undefined && k === m.paragraphs[b]?.toc ? k : -1;
   }
-  /** Les pages qui ne sont plus celles que montrent nos tables, et la table `asked`. */
+  /** Les renvois « page 3 » que nous tenons à jour (`crossref.rs`, `turns`). */
+  const turning = (p      ) => p.segments.filter((s) => s.turns && live(s));
+  /** Les pages qui ne sont plus celles que montrent nos tables, la table `asked`, et nos renvois. */
   function stale(m       , homes                     , page                         , asked = -1)                         {
     const out                         = {};
     for (const p of m.paragraphs) {
+      for (const s of turning(p)) {
+        const at = homes.get(s.refers .toLowerCase()), n = at === undefined ? "" : page(at);
+        if (n && n !== s.text) out[s.refers ] = n;
+      }
       if (p.toc === undefined || !(m.tocs?.[p.toc]?.ours || p.toc === asked)) continue;
       const line = lineOf(p), at = line ? homes.get(line.name.toLowerCase()) : undefined;
       if (line?.page === undefined || at === undefined) continue;
@@ -259,7 +265,8 @@ function createDocxTocApi() {
     const PATIENCE = 60_000;
     /** On vient de retoucher le document : dès qu'il est posé, ses tables disent ses pages. */
     function due(table               ) {
-      if (!host.model()?.tocs?.length) return;
+      const m = host.model();
+      if (!m?.tocs?.length && !m?.paragraphs.some((p) => turning(p).length)) return;
       if (table) asked = table;
       wanted = true;
       since = performance.now();

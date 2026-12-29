@@ -1,6 +1,8 @@
 //! Les légendes : « Figure 2. Carte du glacier ». Lire leur mot et leur numéro,
 //! que Word le tienne (un champ `SEQ`) ou qu'il soit tapé.
 
+use crate::edit::Target;
+use crate::field::Code;
 use crate::model::{Para, Segment};
 use crate::xml::{self, is_w, w_attr};
 use serde::{Deserialize, Serialize};
@@ -54,13 +56,16 @@ pub struct Words {
     pub figure: &'static str,
     pub table: &'static str,
     pub equation: &'static str,
+    /// Où est ce que cite un renvoi, quand il ne dit que cela.
+    pub above: &'static str,
+    pub below: &'static str,
 }
 
 impl Words {
     pub(crate) fn of(french: bool) -> Words {
         match french {
-            true => Words { figure: "Figure", table: "Tableau", equation: "Équation" },
-            false => Words { figure: "Figure", table: "Table", equation: "Equation" },
+            true => Words { figure: "Figure", table: "Tableau", equation: "Équation", above: "ci-dessus", below: "ci-dessous" },
+            false => Words { figure: "Figure", table: "Table", equation: "Equation", above: "above", below: "below" },
         }
     }
 }
@@ -95,6 +100,15 @@ impl Legend {
         let end = c.iter().rposition(char::is_ascii_digit).map_or(0, |k| k + 1);
         let start = c[..end].iter().rposition(|x| !x.is_ascii_digit()).map_or(0, |k| k + 1);
         self.at + start..self.at + end
+    }
+
+    /// Ce que compte son champ dans la légende `t` (« II » aussi), ou ses derniers
+    /// chiffres s'ils sont tapés.
+    pub(crate) fn tally(&self, t: &Target) -> Range<usize> {
+        let end = self.at + self.number.chars().count();
+        let live = t.inline.pieces.iter().zip(&t.spans).filter_map(|(piece, span)| Some((piece, (*span)?)));
+        let own = live.filter(|(piece, (a, b))| self.at <= *a && a < b && *b <= end && piece.code.as_ref().is_some_and(|c| Code::read(c).name() == "SEQ"));
+        own.map(|(_, (a, b))| a..b).reduce(|x, y| x.start.min(y.start)..x.end.max(y.end)).unwrap_or_else(|| self.digits())
     }
 }
 
@@ -196,6 +210,16 @@ impl Head {
             return (styled || stopped || text == c.len()).then_some(Head { kind, label: start..end, number, digits, text });
         }
         None
+    }
+
+    /// L'en-tête de la légende `t`, lue dans le XML : son numéro est tenu, ou tapé.
+    pub(crate) fn of(t: &Target) -> Option<Head> {
+        let live = t.inline.pieces.iter().zip(&t.spans).filter_map(|(piece, span)| Some((piece, (*span)?)));
+        let counted = live.filter(|(_, (a, b))| a < b).find_map(|(piece, (a, b))| {
+            let code = Code::read(piece.code.as_ref()?);
+            (code.name() == "SEQ").then(|| Head::counted(&t.text, a..b, code.arg(0).unwrap_or_default())).flatten()
+        });
+        counted.or_else(|| Head::typed(&t.text, true))
     }
 
     /// L'en-tête d'un paragraphe dont le numéro est tenu par un champ, aux

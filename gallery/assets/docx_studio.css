@@ -341,6 +341,10 @@ body.fig-drag :is(#figui,#selbar){visibility:hidden}
 .d-tb{letter-spacing:0}
 .d-t0 .d-tb{tab-size:0}
 .d-p.d-tl{text-align:left}
+/* WebKit ne remesure pas ses lignes quand seule la première change : le millième posé sur
+   le paragraphe l'y oblige. */
+.d-p.d-fw{word-spacing:calc(var(--fw) / 1000)}
+.d-p.d-fw::first-line{word-spacing:var(--fw)}
 .d-tb.d-tn::before{content:"\A";white-space:pre}
 /* Points de suite : dessinés à côté du fil, ils ne déplacent rien. */
 .d-tb[data-ld]::after{content:attr(data-ld);display:inline-block;width:0;white-space:pre;line-height:0;text-indent:var(--ld-x);letter-spacing:var(--ld-g);pointer-events:none}
@@ -753,7 +757,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 
 /* ---- menus (modèle commun d'Atelier : sans bordure, ombre douce) ---- */
 /* En sombre, un fond de contrôle plein se confond avec une surface élevée : filets et fonds y sont translucides, comme sur la barre. */
-.menu,.pop,.find,#selbar{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
+.menu,.pop,.find,.toast,#selbar{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
 .menu{position:fixed;z-index:var(--z-popover,120);min-width:180px;max-height:60vh;overflow:auto;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);opacity:0;transform:translateY(-4px);transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none}
 .menu.show{opacity:1;transform:none;pointer-events:auto}
 .mi{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;font-weight:400;color:var(--text-primary);text-align:left;cursor:pointer;white-space:nowrap}
@@ -858,6 +862,7 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .p-seg{display:flex;gap:2px;height:28px;padding:2px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset))}
 .p-seg button{flex:1 1 auto;min-width:0;padding:0 4px;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);white-space:nowrap;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
 .p-seg button:hover{color:var(--text-primary)}
+.p-seg button:disabled{color:var(--text-disabled,var(--text-muted));pointer-events:none}
 .p-seg button[aria-checked="true"]{background:var(--press);color:var(--text-primary);font-weight:500}
 .p-seg button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
 .pop .p-chk{grid-column:1/-1;display:flex;align-items:center;gap:8px;color:var(--text-primary)}
@@ -871,6 +876,10 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .p-list:is(:hover,.open){background:var(--press)}
 .p-list span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .p-list svg{flex:none;color:var(--text-muted)}
+.p-list:disabled{color:var(--text-disabled,var(--text-muted));pointer-events:none}
+.p-list:disabled svg{color:inherit}
+.pop .c-foot [data-x="font"]{margin-right:auto;padding-left:0}
+.c-foot [data-x="font"]:hover{background:transparent}
 .p-gis{display:flex;align-items:center;gap:2px}
 .p-gis .p-al{width:136px;margin-left:auto}
 .p-al button{display:grid;place-items:center}
@@ -1014,6 +1023,8 @@ body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
 .toast.err{color:var(--status-error)}
 .toast.act.show{pointer-events:auto}
 .toast .ub{margin-left:8px;padding:0;border:0;background:none;font:inherit;font-weight:500;color:var(--text-primary);cursor:pointer}
+.toast.ask{padding-right:4px}
+.toast .btn{height:24px;margin-left:8px;border-radius:999px}
 .toast .ub kbd{margin-left:6px;font:inherit;font-weight:400;color:var(--text-muted)}
 
 /* ---- barre d'état ---- */

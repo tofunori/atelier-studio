@@ -21,8 +21,17 @@ export type DocxCite = {
   /** « 2 », « (3) ». */
   number: string;
 };
-/** Une de ces formes, au nom que le moteur lui donne. */
-export type DocxForm = keyof DocxCite;
+/** Une de ces formes, au nom que le moteur lui donne ; les deux autres disent où
+ *  est ce qu'on cite : « page 3 », « ci-dessus ». */
+export type DocxForm = keyof DocxCite | "page" | "above";
+/** Ce qui suit le numéro d'une légende : « : », « . », une tabulation, une espace. */
+export type DocxAfter = "colon" | "dot" | "tab" | "space";
+/** L'allure commune des légendes : celle de Word, ou celle qu'avait le document ;
+ *  `chapter` : ce qui sépare le numéro du chapitre du leur, s'ils en portent un. */
+export type DocxLook = { look: "word" | "template"; chapter?: string | null; after: DocxAfter };
+/** Où en sont celles du document. `chapters` : ses chapitres ont un numéro à leur
+ *  donner ; `template` : ce que met après le numéro le gabarit qu'il a. */
+export type DocxLooks = DocxLook & { count: number; chapters: boolean; template?: DocxAfter };
 /** Légende d'une figure, d'un tableau, d'une équation : son mot, le numéro
  *  écrit au caractère `at`, et le caractère où commence ce qu'elle dit.
  *  `auto` : Word tient le numéro ; sinon il est tapé. */
@@ -30,7 +39,7 @@ export type DocxLegend = {
   kind: "figure" | "table" | "equation" | "other"; label: string; number: string; at: number; text: number; auto?: boolean; cite: DocxCite;
 };
 /** Les mots des légendes, dans la langue du document. */
-export type DocxWords = { figure: string; table: string; equation: string };
+export type DocxWords = { figure: string; table: string; equation: string; above: string; below: string };
 /** De quel côté de ce qu'elle nomme se tient une légende. */
 export type DocxSide = "above" | "below";
 /** Ce que nomme une légende : un paragraphe d'à côté (celui d'une image, un de
@@ -48,7 +57,7 @@ type Para = {
   id: string; para_id?: string; text: string; segments: Seg[]; story?: string; cell?: [number, number, number];
   figure?: { caption?: string }; legend?: DocxLegend; anchors?: string[]; no_read?: boolean;
 };
-type Model = { paragraphs: Para[]; tables?: { caption?: DocxSide }[]; words?: DocxWords };
+type Model = { paragraphs: Para[]; tables?: { caption?: DocxSide }[]; words?: DocxWords; captions?: DocxLooks };
 type Op = Record<string, unknown>;
 /** Rangée d'un menu commun (docx_studio.ts, `Item`). */
 type Item = { label: string; on?: boolean; sep?: boolean; icon?: string; run?: () => void };
@@ -83,6 +92,8 @@ export type CaptionHost = {
   send(op: Op): Promise<boolean>;
   /** Met un renvoi au presse-papiers. */
   copy(idx: number): void;
+  /** Règle l'allure de toutes les légendes, à côté de celle-ci. */
+  look(idx: number): void;
   status(text: string, err?: boolean): void;
   /** Sans accent ni majuscule ; sans balise. */
   plain(text: string): string;
@@ -283,7 +294,20 @@ function createDocxCaptionsApi() {
   }
 
   const KINDS: [DocxLegend["kind"], string][] = [["figure", "Figures"], ["table", "Tableaux"], ["equation", "Équations"], ["other", "Autres"]];
-  const FORMS: DocxForm[] = ["full", "short", "number"];
+  const FORMS: DocxForm[] = ["full", "short", "number", "page", "above"];
+  /** Ce que Word propose entre le numéro du chapitre et celui d'une légende. */
+  const JOINTS = [".", "-", ":", "–", "—"];
+  /** Un numéro et ce qui le suit, comme on les choisit : « Figure 2.1 : ». */
+  function sample({ chapter, after }: Pick<DocxLook, "chapter" | "after">, { figure, table }: DocxWords): string {
+    const end = { colon: table === "Tableau" ? "\u00a0:" : ":", dot: ".", tab: "\u00a0→", space: "" }[after];
+    return `${figure}\u00a0${chapter ? `2${chapter}1` : "1"}${end}`;
+  }
+  /** Tout ce que peut écrire, au paragraphe `from`, un renvoi à cette légende ; `page` : la sienne, si on la connaît. */
+  function ways(m: Model, { at, legend }: DocxCaption, from: number, page: string): Partial<Record<DocxForm, string>> {
+    // Une note n'est ni plus haut ni plus bas.
+    const aside = at !== from && !m.paragraphs[from]?.story ? { above: at < from ? m.words!.above : m.words!.below } : {};
+    return { ...legend.cite, ...(page ? { page: `page\u00a0${page}` } : {}), ...aside };
+  }
   /** La forme qu'on a choisie la dernière fois. */
   const LAST = "docxRefForm";
   const LOST = "Ce que cite ce renvoi n'est plus dans le document.";
@@ -321,7 +345,7 @@ function createDocxCaptionsApi() {
       if (r?.width) el!.style.zoom = String(Math.min(1, (box.clientWidth - 8) / r.width, (box.clientHeight - 8) / r.height));
     }
     /** Remplit la petite fenêtre « Renvoi… », ouverte depuis le paragraphe `from` ; `pick` pose celui qu'on choisit. */
-    function choose(box: HTMLElement, from: number, pick: (at: number, form: DocxForm) => void) {
+    function choose(box: HTMLElement, from: number, pick: (at: number, form: DocxForm, page: string) => void) {
       const m = host.model()!, all = list(m);
       if (!all.length) {
         box.innerHTML = `<div class="rf-none">Rien à citer : légende une figure ou un tableau d'abord.</div>`;
@@ -365,7 +389,7 @@ function createDocxCaptionsApi() {
       }, { root: rows, rootMargin: "88px" });
       for (const r of order) watch.observe(r.el);
 
-      const cite = () => on.c.legend.cite;
+      const cite = () => ways(m, on.c, from, host.page(on.c.at));
       const formOf = (): DocxForm => (cite()[form] ? form : "full");
       function drawForms() {
         const held = seg.contains(document.activeElement);
@@ -392,7 +416,7 @@ function createDocxCaptionsApi() {
         try { localStorage.setItem(LAST, f); } catch { /* le temps de cette fenêtre */ }
         drawForms();
       }
-      const go = () => { if (shown.length) pick(on.c.at, formOf()); };
+      const go = () => { if (shown.length) pick(on.c.at, formOf(), host.page(on.c.at)); };
 
       field.addEventListener("input", () => {
         const words = plain(field.value).split(/\s+/).filter(Boolean);
@@ -525,6 +549,7 @@ function createDocxCaptionsApi() {
         ...(side ? [{ label: "", sep: true }, place("above", "Au-dessus", "captionUp"), place("below", "Au-dessous", "caption")] : []),
         { label: "", sep: true },
         { label: "Copier un renvoi", icon: host.icon("refer"), run: () => host.copy(at()) },
+        ...(m.captions ? [{ label: "", sep: true }, { label: "Style des légendes…", run: () => host.look(at()) }] : []),
       ];
     }
 
@@ -567,7 +592,7 @@ function createDocxCaptionsApi() {
     return { choose, refAt, follow, items, lost, after, hide };
   }
 
-  return { named, captioned, spanOf, list, near, tagAt, nextTag, homes, recounted, older, told, mount };
+  return { named, captioned, spanOf, list, near, tagAt, nextTag, homes, recounted, older, told, JOINTS, sample, ways, mount };
 }
 export type DocxCaptionsApi = ReturnType<typeof createDocxCaptionsApi>;
 export type DocxCaptions = ReturnType<DocxCaptionsApi["mount"]>;
