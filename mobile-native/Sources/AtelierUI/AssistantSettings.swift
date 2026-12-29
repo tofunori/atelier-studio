@@ -253,6 +253,7 @@ struct GlassSearchField: View {
         .padding(.leading, 18).padding(.trailing, text.isEmpty ? 18 : 6).frame(minHeight: 50)
         .atelierGlass(in: Capsule(), interactive: true)
         .padding(.horizontal, AtelierTheme.margin).padding(.vertical, 8)
+        .atelierFoot()
     }
 }
 
@@ -270,7 +271,8 @@ struct EffortGauge: View {
                 HStack(spacing: 6) {
                     pill("", symbol: nil)
                     if levels.contains("none") { pill("none", symbol: nil) }
-                    if !steps.isEmpty { gauge }
+                    // It ends under the word of its title, as a pill does.
+                    if !steps.isEmpty { gauge.padding(.trailing, levels.contains(ThinkingEffortLevel.ultracode) ? 0 : 14) }
                     if levels.contains(ThinkingEffortLevel.ultracode) { pill(ThinkingEffortLevel.ultracode, symbol: "bolt") }
                 }
             }

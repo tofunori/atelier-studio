@@ -477,5 +477,6 @@ struct FindBar: View {
         .contentShape(Capsule()).onTapGesture { focus.wrappedValue = true }
         .atelierGlass(in: Capsule())
         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
+        .atelierFoot()
     }
 }

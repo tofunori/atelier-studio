@@ -152,7 +152,7 @@ struct CalculationView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refresh(using: workspace.gallery); await readJournal() }
-        .safeAreaInset(edge: .bottom, spacing: 0) { dock(run) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { dock(run).atelierFoot() }
     }
     private func facts(_ run: CalculationRun) -> some View {
         VStack(spacing: 0) {

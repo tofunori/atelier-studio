@@ -120,8 +120,6 @@ struct PDFReadingView: View {
     /// The places of the words one looks for, and the one in hand.
     var matches: [PDFFinder.Match] = []
     var match: PDFFinder.Match? = nil
-    /// The bars are aside: only the clock stays over the text.
-    var calm = false
     var paper = ReadingPaper.auto
     let highlight: (DocumentPassage, AnnotationInk) -> Void
     let mac: (SharedPDFMark) -> Void
@@ -152,10 +150,7 @@ struct PDFReadingView: View {
     var body: some View {
         GeometryReader { room in
             text(width: min(680, room.size.width - 48), top: max(top, room.safeAreaInsets.top))
-                .overlay(alignment: .top) { edge(height: room.safeAreaInsets.top + 14, solid: 0.8, from: .top).ignoresSafeArea(edges: .top) }
-                .overlay(alignment: .bottom) {
-                    edge(height: room.safeAreaInsets.bottom + 24, solid: 0.55, from: .bottom).opacity(calm ? 0 : 1).ignoresSafeArea(edges: .bottom)
-                }
+                .overlay(alignment: .top) { edge(height: room.safeAreaInsets.top + 14).ignoresSafeArea(edges: .top) }
                 .onChange(of: room.safeAreaInsets.top, initial: true) { _, inset in top = max(top, inset) }
                 .onChange(of: room.size.width) { _, _ in top = room.safeAreaInsets.top }
         }
@@ -197,10 +192,10 @@ struct PDFReadingView: View {
         .ignoresSafeArea(edges: .top)
         .accessibilityIdentifier("pdfReadingView")
     }
-    /// The words fade before they reach the bars.
-    private func edge(height: CGFloat, solid: CGFloat, from side: UnitPoint) -> some View {
-        LinearGradient(stops: [.init(color: paper.background, location: 0), .init(color: paper.background, location: solid), .init(color: paper.background.opacity(0), location: 1)],
-                       startPoint: side, endPoint: side == .top ? .bottom : .top)
+    /// The words fade before they reach the bar.
+    private func edge(height: CGFloat) -> some View {
+        LinearGradient(stops: [.init(color: paper.background, location: 0), .init(color: paper.background, location: 0.8), .init(color: paper.background.opacity(0), location: 1)],
+                       startPoint: .top, endPoint: .bottom)
             .frame(height: height).allowsHitTesting(false).accessibilityHidden(true)
     }
 

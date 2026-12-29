@@ -79,15 +79,24 @@ final class ReadingHand {
 
     #if targetEnvironment(simulator)
     /// Chooses words of the screen as a finger would, for the captures.
-    static func choose(_ words: String) {
+    static func choose(_ words: String) async {
+        for _ in 0..<12 {
+            if take(words) { return }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+    }
+    private static func take(_ words: String) -> Bool {
         var views: [UIView] = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         while let view = views.popLast() {
             if let text = view as? PDFReadingTextView, let whole = text.text, let found = whole.range(of: words) {
                 text.becomeFirstResponder(); text.selectedRange = NSRange(found, in: whole)
-                return
+                // The view says nothing of a choice made by the app itself.
+                text.delegate?.textViewDidChangeSelection?(text)
+                return true
             }
             views += view.subviews
         }
+        return false
     }
     #endif
 }

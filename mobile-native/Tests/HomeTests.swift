@@ -141,7 +141,7 @@ import XCTest
             let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28 - days, hour: hour, minute: 7)))
             return AtelierText.moment(date, now: now, calendar: calendar)
         }
-        XCTAssertEqual(try moment(0), "8:07"); XCTAssertEqual(try moment(1), "hier")
+        XCTAssertEqual(try moment(0), "8\u{a0}h\u{a0}07"); XCTAssertEqual(try moment(1), "hier")
         XCTAssertTrue(try moment(20).hasPrefix("8"))
         XCTAssertEqual(AtelierText.duration(7), "7 s"); XCTAssertEqual(AtelierText.duration(125), "2 min 5 s")
         XCTAssertEqual(AtelierText.duration(1080), "18 min"); XCTAssertEqual(AtelierText.duration(3900), "1 h 05")

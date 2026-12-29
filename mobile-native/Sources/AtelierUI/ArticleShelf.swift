@@ -162,6 +162,7 @@ struct FindBarButton: View {
         .buttonStyle(.plain)
         .atelierGlass(in: Capsule(), interactive: true)
         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
+        .atelierFoot()
         .accessibilityIdentifier("shelf.search")
     }
 }

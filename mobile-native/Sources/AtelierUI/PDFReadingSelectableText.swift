@@ -183,38 +183,67 @@ final class PDFReadingTextView: UITextView {
     private var marks: [(range: NSRange, color: UIColor)] = []
     private var notes: [(offset: Int, color: UIColor)] = []
     private var pageBreaks: [(offset: Int, label: String)] = []
-    private var lineHeight: CGFloat = 20
+    private var letters = UIFont.systemFont(ofSize: 17)
     private var drawn: [CALayer] = []
 
     func update(marks: [(NSRange, UIColor)], notes: [(Int, UIColor)], pageBreaks: [(offset: Int, label: String)], font: UIFont) {
         self.marks = marks.map { (range: $0.0, color: $0.1) }; self.notes = notes.map { (offset: $0.0, color: $0.1) }
-        self.pageBreaks = pageBreaks; lineHeight = font.lineHeight
+        self.pageBreaks = pageBreaks; letters = font
         setNeedsLayout()
     }
 
-    private func range(_ range: NSRange) -> UITextRange? {
-        guard range.location >= 0, NSMaxRange(range) <= attributedText.length,
-              let start = position(from: beginningOfDocument, offset: range.location),
-              let end = position(from: start, offset: range.length) else { return nil }
-        return textRange(from: start, to: end)
+    /// A line as it is set: its letters, and where they stand without the room left between two lines.
+    struct Line { let range: NSRange; let box: CGRect }
+    var lines: [Line] {
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return [] }
+        let start = manager.documentRange.location, inset = textContainerInset, letters = letters
+        var lines: [Line] = []
+        manager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
+            let origin = fragment.layoutFragmentFrame.origin
+            let first = content.offset(from: start, to: fragment.rangeInElement.location)
+            for line in fragment.textLineFragments {
+                let bounds = line.typographicBounds, base = origin.y + bounds.minY + line.glyphOrigin.y
+                lines.append(Line(range: NSRange(location: first + line.characterRange.location, length: line.characterRange.length),
+                                  box: CGRect(x: inset.left + origin.x + bounds.minX, y: inset.top + base - letters.ascender, width: bounds.width, height: letters.lineHeight)))
+            }
+            return true
+        }
+        return lines
     }
-
-    /// The line box of an offset: the caret of the character before it, so a mark ending a line stays on that line.
-    private func line(at offset: Int) -> CGRect? {
-        guard let position = position(from: beginningOfDocument, offset: max(0, min(offset, attributedText.length))) else { return nil }
+    private func caret(at offset: Int) -> CGFloat? {
+        guard let position = position(from: beginningOfDocument, offset: offset) else { return nil }
         let caret = caretRect(for: position)
-        return caret.isNull || caret.isInfinite ? nil : caret
+        return caret.isNull || caret.isInfinite ? nil : caret.midX
+    }
+    /// One box for each line of a passage, from its first letter to its last: the blank that ends a line is not marked.
+    func boxes(of range: NSRange, in lines: [Line]) -> [CGRect] {
+        let text = attributedText.string as NSString
+        guard range.location >= 0, NSMaxRange(range) <= text.length else { return [] }
+        return lines.compactMap { line -> CGRect? in
+            let part = NSIntersectionRange(line.range, range)
+            guard part.length > 0 else { return nil }
+            var end = NSMaxRange(part)
+            while end > part.location, let sign = Unicode.Scalar(text.character(at: end - 1)), CharacterSet.whitespacesAndNewlines.contains(sign) { end -= 1 }
+            guard end > part.location else { return nil }
+            // The place after a word cut by the line belongs to the next line.
+            guard let to = end == NSMaxRange(line.range) ? line.box.maxX : caret(at: end) else { return nil }
+            let from = part.location == line.range.location ? line.box.minX : caret(at: part.location) ?? line.box.minX
+            guard to - from > 0.5 else { return nil }
+            return CGRect(x: from, y: line.box.minY, width: to - from, height: line.box.height)
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         drawn.forEach { $0.removeFromSuperlayer() }; drawn = []
+        guard !marks.isEmpty || !notes.isEmpty || !pageBreaks.isEmpty else { return }
+        let lines = self.lines
+        // The line of an offset: a mark that ends a line stays on that line.
+        func line(at offset: Int) -> CGRect? { (lines.last { $0.range.location <= max(0, offset) } ?? lines.first)?.box }
         for mark in marks {
-            guard let range = range(mark.range) else { continue }
             let path = UIBezierPath()
-            for rect in selectionRects(for: range).map(\.rect) where rect.width > 0.5 && !rect.isNull && !rect.isInfinite {
-                let box = CGRect(x: rect.minX - 1.5, y: rect.minY - 1, width: rect.width + 3, height: min(rect.height, lineHeight) + 2)
-                path.append(UIBezierPath(roundedRect: box, cornerRadius: 4))
+            for box in boxes(of: mark.range, in: lines) {
+                path.append(UIBezierPath(roundedRect: box.insetBy(dx: -1.5, dy: -1), cornerRadius: 4))
             }
             let layer = CAShapeLayer()
             layer.path = path.cgPath; layer.fillColor = mark.color.resolvedColor(with: traitCollection).cgColor

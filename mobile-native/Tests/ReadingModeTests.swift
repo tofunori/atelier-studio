@@ -95,6 +95,33 @@ final class ReadingModeTests: XCTestCase {
         XCTAssertFalse(try finds("2", "Figure 2 shows the albedo")); XCTAssertFalse(try finds("2", "Figure 12. Albedo")); XCTAssertFalse(try finds("2", "Table 2. Means"))
     }
 
+    /// A mark covers the letters of each of its lines, from the first word to the last.
+    @MainActor func testAMarkCoversTheLettersOfItsLines() throws {
+        let font = UIFont.systemFont(ofSize: 19), text = "Dust layers exposed late in the season lower the albedo of bare ice. The effect is small while snow covers the glacier and grows as soon as the ice is exposed."
+        let view = PDFReadingTextView()
+        view.isEditable = false; view.isScrollEnabled = false; view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
+        view.attributedText = PDFReadingSelectableText.attributed(text, font: font, levels: [], highlights: [])
+        view.update(marks: [], notes: [], pageBreaks: [], font: font)
+        view.frame = CGRect(x: 0, y: 0, width: 340, height: 400); view.layoutIfNeeded()
+        let lines = view.lines
+        XCTAssertGreaterThan(lines.count, 3)
+        XCTAssertEqual(lines.map(\.range.length).reduce(0, +), (text as NSString).length)
+        // The same step from line to line, and boxes no taller than the letters.
+        let pitch = font.lineHeight + font.pointSize * PDFReadingSelectableText.leading
+        for (one, next) in zip(lines, lines.dropFirst()) { XCTAssertEqual(next.box.minY - one.box.minY, pitch, accuracy: 1.5) }
+        XCTAssertEqual(lines[0].box.minY, 0, accuracy: 1.5)
+        let passage = (text as NSString).range(of: "exposed late in the season lower the albedo of bare ice.")
+        let boxes = view.boxes(of: passage, in: lines)
+        XCTAssertEqual(boxes.count, lines.filter { NSIntersectionRange($0.range, passage).length > 0 }.count)
+        for (order, box) in boxes.enumerated() {
+            let range = NSIntersectionRange(lines[order].range, passage)
+            let words = (text as NSString).substring(with: range).trimmingCharacters(in: .whitespaces) as NSString
+            XCTAssertEqual(box.width, words.size(withAttributes: [.font: font]).width, accuracy: 4, words as String)
+            XCTAssertEqual(box.height, font.lineHeight, accuracy: 0.5)
+        }
+        XCTAssertTrue(view.boxes(of: NSRange(location: 900, length: 4), in: lines).isEmpty)
+    }
+
     // MARK: The parts of a page
 
     /// Words at their places on a line: a gap between two of them is a gap on the page.

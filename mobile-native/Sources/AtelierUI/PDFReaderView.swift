@@ -76,7 +76,7 @@ struct PDFReaderView: View {
     private var shown: some View {
         stage
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                bottom.opacity(calm ? 0 : 1).offset(y: calm ? 90 : 0).allowsHitTesting(!calm).accessibilityHidden(calm)
+                bottom.atelierFoot(on: ground).opacity(calm ? 0 : 1).offset(y: calm ? 90 : 0).allowsHitTesting(!calm).accessibilityHidden(calm)
             }
             .background(ground)
             .modifier(PaperScheme(paper: paper))
@@ -90,7 +90,7 @@ struct PDFReaderView: View {
         if let document = workspace.pdfDocument {
             if reads {
                 PDFReadingView(workspace: workspace, model: workspace.pdfReading, hand: hand, matches: finder.matches, match: finder.current,
-                               calm: calm, paper: paper, highlight: { mark($0, ink: $1) }, mac: { seen = $0 }, tapped: touched)
+                               paper: paper, highlight: { mark($0, ink: $1) }, mac: { seen = $0 }, tapped: touched)
                     .id(ObjectIdentifier(document))
             } else {
                 GeometryReader { room in
@@ -306,11 +306,11 @@ struct PDFReaderView: View {
         }
         if !words.isEmpty, let place = ExampleWorkspace.place(of: words, in: workspace) { workspace.show(place) }
         if scene == "pdf-text-plan" { panel = .outline }
-        if scene == "pdf-text-look" { dock = .look }
-        guard scene == "pdf-text-select" else { return }
         Task {
-            try? await Task.sleep(for: .milliseconds(1800))
-            ReadingHand.choose("A station says how the surface changes at one point")
+            // The text comes first: a panel opened while the page turns would close at once.
+            try? await Task.sleep(for: .milliseconds(1200))
+            if scene == "pdf-text-look" { dock = .look }
+            if scene == "pdf-text-select" { await ReadingHand.choose("A station says how the surface changes at one point") }
         }
     }
     #endif
@@ -321,9 +321,18 @@ struct PDFReaderView: View {
 /// The same three papers as on the Mac. The night one keeps the colours of a mark.
 private struct PaperTint: ViewModifier {
     let paper: ReadingPaper
+    @Environment(\.colorScheme) private var scheme
+    private var light: Color {
+        switch paper {
+        case .cream: Color(red: 0xf7 / 255, green: 0xf1 / 255, blue: 0xe3 / 255)
+        // White is too strong beside the dark bars.
+        case .auto where scheme == .dark: Color(red: 0xef / 255, green: 0xed / 255, blue: 0xe6 / 255)
+        case .auto, .night: .white
+        }
+    }
     func body(content: Content) -> some View {
         content
-            .colorMultiply(paper == .cream ? Color(red: 0xf7 / 255, green: 0xf1 / 255, blue: 0xe3 / 255) : .white)
+            .colorMultiply(light)
             .modifier(Night(on: paper == .night))
     }
     private struct Night: ViewModifier {

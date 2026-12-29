@@ -162,7 +162,7 @@ struct TextDocumentView: View {
             GeometryReader { room in
                 SyntaxSourceEditor(workspace: workspace, controller: source, bottom: room.safeAreaInsets.bottom).ignoresSafeArea(edges: .bottom)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottom.atelierFoot() }
             .background(AtelierTheme.background)
         }
     }
@@ -583,7 +583,7 @@ private struct LatexPages<Dock: View>: View {
                 } else { WorkRing(side: 24).frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { dock }
+        .safeAreaInset(edge: .bottom, spacing: 0) { dock.atelierFoot(on: AtelierTheme.sidebar) }
         .background(Color(uiColor: AtelierTheme.recessedUIColor).ignoresSafeArea())
         .task(id: latex.state?.pdf) { await latex.load(project: workspace.viewedArtifact?.projectID, using: workspace.gallery) }
     }

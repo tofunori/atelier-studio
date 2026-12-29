@@ -825,6 +825,34 @@ final class PDFReadingTests: XCTestCase {
         view.layoutIfNeeded()
         XCTAssertEqual(document.index(for: try XCTUnwrap(view.currentPage)), 1)
     }
+    /// A bar that grows over the foot of the page leaves alone the line one reads.
+    @MainActor func testPDFKeepsItsPlaceWhenTheBarsGrow() async throws {
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData { context in
+            context.beginPage(); context.beginPage(); context.beginPage()
+        }
+        let document = try XCTUnwrap(PDFDocument(data: bytes)), page = try XCTUnwrap(document.page(at: 1))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene); window.isHidden = false
+        defer { window.isHidden = true }
+        let view = PageRestoringPDFView(frame: CGRect(x: 0, y: 0, width: 390, height: 650))
+        view.autoScales = true; view.displayMode = .singlePageContinuous; view.pageBreakMargins = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        view.document = document; view.bottomRoom = 60; view.restorePageWhenReady(1)
+        window.addSubview(view); window.layoutIfNeeded()
+        func head() -> CGFloat { view.convert(page.bounds(for: .cropBox), from: page).minY }
+        XCTAssertEqual(head(), 6 * view.scaleFactor, accuracy: 1.5)
+        for room in [110.0, 170, 90] {
+            view.bottomRoom = room; window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(120))
+            XCTAssertEqual(head(), 6 * view.scaleFactor, accuracy: 1.5, "\(room)")
+        }
+        // In the middle of a page too, once nothing holds it any more.
+        view.letGo()
+        view.go(to: PDFDestination(page: page, at: CGPoint(x: 0, y: 420)))
+        let middle = head()
+        view.bottomRoom = 240; window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(head(), middle, accuracy: 1.5)
+    }
 
     @MainActor func testSpacingRasterScalesPDFContentToFullImage() throws {
         let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData { context in

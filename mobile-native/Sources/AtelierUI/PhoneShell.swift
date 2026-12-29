@@ -31,7 +31,7 @@ struct PhoneShell: View {
             }
         }
         .background(AtelierTheme.background)
-        .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bar.atelierFoot() }
         .navigationTitle(workspace.path.tab.title)
         .navigationBarTitleDisplayMode(.large)
     }

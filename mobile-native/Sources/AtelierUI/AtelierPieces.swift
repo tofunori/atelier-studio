@@ -55,12 +55,29 @@ struct ProgressRing: View {
     var body: some View {
         ZStack {
             Circle().stroke(AtelierTheme.controlStrong, lineWidth: 2.5)
-            Circle().trim(from: 0, to: max(0.02, min(1, fraction)))
-                .stroke(AtelierTheme.text2, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+            // Nothing done yet draws nothing: a dot would say that it has begun.
+            if fraction > 0 {
+                Circle().trim(from: 0, to: max(0.02, min(1, fraction)))
+                    .stroke(AtelierTheme.text2, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
         }
         .frame(width: side, height: side)
         .accessibilityLabel("\(Int((fraction * 100).rounded())) %")
+    }
+}
+
+extension View {
+    /// What floats at the foot of a page: the words fade into the page before they reach it, and nothing passes behind.
+    func atelierFoot(on ground: Color = AtelierTheme.background) -> some View {
+        background {
+            VStack(spacing: 0) {
+                LinearGradient(stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground.opacity(0.94), location: 0.7), .init(color: ground, location: 1)],
+                               startPoint: .top, endPoint: .bottom).frame(height: 56)
+                ground
+            }
+            .padding(.top, -20).ignoresSafeArea(edges: .bottom).allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 
@@ -279,7 +296,7 @@ enum AtelierText {
     static let locale = Locale(identifier: "fr_CA")
     /// What the person holds: « iPhone » or « iPad ».
     @MainActor static var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
-    /// « 8:12 » today, « hier », « lun. » this week, « 12 nov. » before.
+    /// « 8 h 12 » today, « hier », « lun. » this week, « 12 nov. » before.
     static func moment(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return clock(date, calendar: calendar) }
         let start = calendar.startOfDay(for: now)
@@ -291,14 +308,14 @@ enum AtelierText {
         else { style = style.day().month(.abbreviated).year() }
         return date.formatted(style)
     }
+    /// « 8 h 07 », never cut at the end of a line.
     static func clock(_ date: Date, calendar: Calendar = .current) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
-        return "\(parts.hour ?? 0):" + String(format: "%02d", parts.minute ?? 0)
+        return "\(parts.hour ?? 0)\u{a0}h\u{a0}" + String(format: "%02d", parts.minute ?? 0)
     }
     /// In a sentence: « à 21 h 24 », « hier à 21 h 24 », « le 12 déc. à 21 h 24 ».
     static func at(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        let hour = "à \(parts.hour ?? 0) h " + String(format: "%02d", parts.minute ?? 0)
+        let hour = "à " + clock(date, calendar: calendar)
         if calendar.isDate(date, inSameDayAs: now) { return hour }
         let day = moment(date, now: now, calendar: calendar)
         return (day == "hier" || day.hasSuffix(".") && day.count <= 4 ? day : "le " + day) + " " + hour
