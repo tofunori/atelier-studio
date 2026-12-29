@@ -78,9 +78,13 @@ extension PDFReadingExtractor {
         let gutter = ranges.count > 1 ? (ranges[0].upperBound + ranges[1].lowerBound) / 2 : page.maxX
         var stacks = [[Int]](repeating: [], count: ranges.count)
         for index in lines.indices { stacks[ranges.count > 1 && lines[index].bounds.midX > gutter ? 1 : 0].append(index) }
-        // Half a point apart, two pieces are on the same row: they keep the order of the PDF.
+        // Half a point apart, two pieces are on the same row.
         let rows = lines.map { ($0.core.minY * 2).rounded() }
-        stacks = stacks.map { stack in stack.sorted { one, other in rows[one] == rows[other] ? one < other : rows[one] > rows[other] } }
+        func before(_ one: Int, _ other: Int) -> Bool {
+            if rows[one] != rows[other] { return rows[one] > rows[other] }
+            return lines[one].bounds.minX == lines[other].bounds.minX ? one < other : lines[one].bounds.minX < lines[other].bounds.minX
+        }
+        stacks = stacks.map { $0.sorted(by: before) }
         var steps: [CGFloat] = []
         for stack in stacks {
             for (one, next) in zip(stack, stack.dropFirst()) {
@@ -124,6 +128,9 @@ extension PDFReadingExtractor {
     private static func markCode(_ stack: [Int], in sheet: inout Sheet) {
         for place in stack.indices where sheet.lines[stack[place]].mono {
             if let above = over(place, stack, sheet), above.step < sheet.step * 1.25, sheet.lines[above.index].role == .text { continue }
+            // Nor is the address at the end of a row of words.
+            let box = sheet.lines[stack[place]].core
+            if stack.contains(where: { !sheet.lines[$0].mono && letters(sheet.lines[$0].text) > 0 && beside(sheet.lines[$0].core, box) }) { continue }
             sheet.lines[stack[place]].role = .code
         }
     }
@@ -230,9 +237,39 @@ extension PDFReadingExtractor {
               // A line set in after a sentence that ends opens a paragraph.
               closed * 2 <= cut else { return }
         for index in list { sheet.lines[index].role = inset(index) < 2.5 ? .entry : .hang }
+        // A row whose words stand far apart comes in pieces, not always in their order.
+        let ordered = list.map { sheet.lines[$0] }
+        for (place, line) in zip(list.sorted(), ordered) { sheet.lines[place] = line }
     }
     private static func references(_ text: String) -> Bool {
         text.range(of: #"^(?:\d{1,2}\.?\s+)?(?:References|Bibliography|Literature cited|Références|Bibliographie)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    // MARK: Code
+
+    /// Lines of code as they are printed: each letter in its column, whatever the room PDFKit leaves between two words.
+    static func printed(_ lines: [Line]) -> (text: String, anchors: [PDFReadingAnchor?]) {
+        let widths = lines.flatMap { line in line.anchors.compactMap { $0?.bounds.width } }.filter { $0 > 1 && $0 < 40 }.sorted()
+        let step = widths.isEmpty ? 0 : widths[widths.count / 2], left = lines.map(\.bounds.minX).min() ?? 0
+        var units: [UInt16] = [], anchors: [PDFReadingAnchor?] = [], start = 0
+        func space() { units.append(0x20); anchors.append(nil) }
+        for (index, line) in lines.enumerated() {
+            if index > 0 {
+                if beside(lines[index - 1].core, line.core) { space() } else { units.append(0x0A); anchors.append(nil); start = units.count }
+            }
+            let codes = Array(line.text.utf16), placed = line.anchors.count == codes.count
+            for (place, code) in codes.enumerated() {
+                let anchor = placed ? line.anchors[place] : nil
+                if code == 0x20 || code == 0xA0 { if units.count > start, units.last != 0x20 { space() }; continue }
+                if let anchor, step > 0 {
+                    let column = Int(((anchor.bounds.minX - left) / step).rounded())
+                    // Only where a word begins: a letter never leaves its word.
+                    if units.count == start || units.last == 0x20 { while units.count - start < min(column, 200) { space() } }
+                }
+                units.append(code); anchors.append(anchor)
+            }
+        }
+        return (String(decoding: units, as: UTF16.self), anchors)
     }
 
     // MARK: The name of the article

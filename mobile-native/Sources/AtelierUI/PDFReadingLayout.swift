@@ -66,8 +66,8 @@ extension PDFReadingExtractor {
         let heights = lines.map(\.bounds.height).filter { $0 > 0 && $0.isFinite }.sorted()
         let height = heights.isEmpty ? 10 : heights[heights.count / 2]
         let columns = Self.columns(lines, page: page)
-        // Lines of code are read as they are printed: they are no paragraph.
-        let wordy = lines.indices.filter { lines[$0].role != .code && words(lines[$0].text) >= 5 }
+        // Lines of code are read as they are printed: they are no paragraph, and may be the cells of a table.
+        let wordy = lines.indices.filter { !lines[$0].mono && lines[$0].role != .code && words(lines[$0].text) >= 5 }
         let measure = columns.map { $0.upperBound - $0.lowerBound }.min()! * (columns.count > 1 ? 1 : 0.7)
         // Two lines of one paragraph are set in the same size: the head of a table right under it is not.
         func under(_ upper: Int, _ lower: Int) -> Bool {

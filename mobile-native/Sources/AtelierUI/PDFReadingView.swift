@@ -283,13 +283,19 @@ struct PDFReadingView: View {
         let small = block.label > 0 || block.aside
         let notes = notes(under: block, page: row.page)
         return VStack(alignment: .leading, spacing: 4) {
-            PDFReadingSelectableText(text: block.text, font: font(for: block), highlights: highlights(in: block), levels: block.levels,
+            let text = PDFReadingSelectableText(text: block.text, font: font(for: block), highlights: highlights(in: block), levels: block.levels,
                 pageBreaks: block.pageBreaks.map { (offset: $0.offset, label: "\($0.page + 1)") },
                 onAnnotate: { _ in }, onQuote: { _ in },
                 onOpenMark: open, onFigure: showFigure, onTap: tapped,
                 onSelect: { view, range, box in choose(view, range: range, box: box, block: block, page: row.page) },
                 leading: small || block.code ? 0.2 : block.heading ? 0.12 : ReadingPanel.leading(spacing),
                 tone: UIColor(small ? AtelierTheme.secondaryText : AtelierTheme.text), label: block.label)
+            Group {
+                // A program keeps its lines and its columns: a long one slides aside.
+                if block.code {
+                    ScrollView(.horizontal, showsIndicators: false) { text.frame(width: span(of: block)) }.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                } else { text }
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(block.heading ? .isHeader : [])
                 .accessibilityIdentifier("pdfReadingText.\(row.page).\(row.block)")
@@ -297,6 +303,10 @@ struct PDFReadingView: View {
         }
         .padding(.top, block.title ? 4 : block.heading ? letters * 0.5 : 0)
         .padding(.bottom, after(block, notes: !notes.isEmpty))
+    }
+    private func span(of code: PDFReadingBlock) -> CGFloat {
+        let longest = code.text.split(separator: "\n").map(\.utf16.count).max() ?? 0
+        return ceil(CGFloat(longest) * ("0" as NSString).size(withAttributes: [.font: font(for: code)]).width) + 4
     }
     private func after(_ block: PDFReadingBlock, notes: Bool) -> CGFloat {
         if block.heading { return letters * 0.35 }

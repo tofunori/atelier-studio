@@ -448,7 +448,7 @@ actor PDFReadingExtractor {
             let around = [index - 2, index - 1, index + 1, index + 2].map { edges(of: $0) }
             var margins: [Line] = [], body: [Line] = []
             for line in lines {
-                if Self.isMargin(line, among: lines, pageBounds: bounds, firstPage: index == 0, around: around) { margins.append(line) } else { body.append(line) }
+                if Self.isMargin(line, among: lines, pageBounds: bounds, around: around) { margins.append(line) } else { body.append(line) }
             }
             let roof = margins.map(\.bounds.minY).filter { $0 > bounds.midY }.min()
             let sheet = Self.sheet(body, page: bounds, firstPage: index == 0, plan: plan[index] ?? [])
@@ -737,35 +737,44 @@ actor PDFReadingExtractor {
         if firstPage, wide.count >= 8, let start = wide.map(\.bounds.minX).min(), start > pageBounds.minX + pageBounds.width * 0.2 {
             lines = lines.filter { $0.bounds.minX >= start - 4 } + lines.filter { $0.bounds.minX < start - 4 }
         }
-        var result: [PDFReadingBlock] = [], text = ""
-        var anchors: [PDFReadingAnchor?] = [], joins: [Int] = [], levels: [Int8] = []
-        var previous: Line?
-        func flush() {
-            guard !text.isEmpty, let role = previous?.role else { return }
-            let scripts = levels.contains { $0 != 0 } ? levels : []
-            result.append(PDFReadingBlock(id: result.count, text: text, heading: role == .heading, anchors: anchors, joins: joins, levels: scripts,
-                                          aside: role == .aside, code: role == .code))
-            text = ""; anchors = []; joins = []; levels = []
+        var result: [PDFReadingBlock] = [], open: [Line] = []
+        func close() {
+            if let block = block(of: open, id: result.count) { result.append(block) }
+            open = []
         }
         for line in lines {
-            if let previous, parts(previous, line, in: known) { flush() }
-            if let previous, !text.isEmpty {
-                // A line of code keeps its end; the pieces of one row stay on it.
-                let ends = line.role == .code && !beside(previous.core, line.core)
-                if line.role != .code { joins.append(text.utf16.count) }
-                text += ends ? "\n" : " "; anchors.append(nil); levels.append(0)
+            if let previous = open.last {
+                // The room between the lines of this very paragraph, once it has two.
+                let pace = open.count > 1 ? open[open.count - 2].core.minY - previous.core.minY : 0
+                if parts(previous, line, pace: pace, in: known) { close() }
             }
-            text += line.text
-            anchors += line.anchors.count == line.text.utf16.count ? line.anchors : Array(repeating: nil, count: line.text.utf16.count)
-            levels += line.levels.count == line.text.utf16.count ? line.levels : Array(repeating: 0, count: line.text.utf16.count)
-            previous = line
+            open.append(line)
         }
-        flush()
+        close()
         return result
     }
 
+    /// The lines of one block, joined.
+    private static func block(of lines: [Line], id: Int) -> PDFReadingBlock? {
+        guard let role = lines.first?.role else { return nil }
+        if role == .code {
+            let code = printed(lines)
+            return PDFReadingBlock(id: id, text: code.text, heading: false, anchors: code.anchors, code: true)
+        }
+        var text = "", anchors: [PDFReadingAnchor?] = [], joins: [Int] = [], levels: [Int8] = []
+        for line in lines {
+            if !text.isEmpty { joins.append(text.utf16.count); text += " "; anchors.append(nil); levels.append(0) }
+            text += line.text
+            let count = line.text.utf16.count
+            anchors += line.anchors.count == count ? line.anchors : Array(repeating: nil, count: count)
+            levels += line.levels.count == count ? line.levels : Array(repeating: 0, count: count)
+        }
+        return PDFReadingBlock(id: id, text: text, heading: role == .heading, anchors: anchors, joins: joins,
+                               levels: levels.contains { $0 != 0 } ? levels : [], aside: role == .aside)
+    }
+
     /// Whether a new block opens between two lines that follow each other.
-    private static func parts(_ previous: Line, _ line: Line, in sheet: Sheet) -> Bool {
+    private static func parts(_ previous: Line, _ line: Line, pace: CGFloat, in sheet: Sheet) -> Bool {
         let one = previous.core, next = line.core, gap = one.minY - next.maxY, body = sheet.height
         // The lines of a reference and those set in from it.
         if line.role == .hang, previous.role == .entry || previous.role == .hang { return false }
@@ -783,12 +792,16 @@ actor PDFReadingExtractor {
         case .aside:
             return marked(line.text)
         case .text, .entry, .hang:
+            // A row whose words stand far apart comes in pieces.
+            if beside(one, next), next.minX > one.maxX - 1, next.minX - one.maxX < body * 3 { return false }
             let sentence = endsSentence(previous.text)
             // A sentence cut at the foot of a column goes on at the top of the next one.
             let continued = !sentence && (line.text.first?.isLowercase ?? false)
             // Paragraphs set without space between them still open with an indent.
             let indented = sentence && next.minX - one.minX > max(3, body * 0.4)
-            return ((shifted || gap < -body) && !continued) || gap > body * 0.85 || indented
+            // Others are only set a little further down.
+            let lower = sentence && one.minY - next.minY > max(sheet.step, pace) * 1.24
+            return ((shifted || gap < -body) && !continued) || gap > body * 0.85 || indented || lower
         }
     }
 
@@ -832,13 +845,13 @@ actor PDFReadingExtractor {
     }
 
     /// The running head of the article and the number of the page: what stands at the same place on the pages around.
-    private static func isMargin(_ line: Line, among lines: [Line], pageBounds: CGRect, firstPage: Bool, around: [Edges]) -> Bool {
+    private static func isMargin(_ line: Line, among lines: [Line], pageBounds: CGRect, around: [Edges]) -> Bool {
         let middle = line.bounds.midY, head = pageBounds.maxY - middle, foot = middle - pageBounds.minY, limit = pageBounds.height * band
         if line.bounds.maxY < pageBounds.minY + pageBounds.height * 0.045 { return true }
         // A table that goes on from page to page repeats its first rows too, under the running head.
         guard !matches(line.text, figureCaption), !matches(line.text, tableCaption) else { return false }
         func rows(_ beyond: (CGFloat) -> Bool) -> Int { Set(lines.map(\.bounds.midY).filter(beyond).map { ($0 / 6).rounded() }).count }
-        if !firstPage, head < limit, rows({ $0 > middle + 5 }) < 2 { return around.contains { repeats(line.text, at: head, in: $0.head) } }
+        if head < limit, rows({ $0 > middle + 5 }) < 2 { return around.contains { repeats(line.text, at: head, in: $0.head) } }
         return foot < limit && rows({ $0 < middle - 5 }) < 2 && around.contains { repeats(line.text, at: foot, in: $0.foot) }
     }
 }

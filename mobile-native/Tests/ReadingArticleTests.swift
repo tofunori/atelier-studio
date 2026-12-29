@@ -128,6 +128,15 @@ final class ReadingArticleTests: XCTestCase {
         XCTAssertEqual(blocks(taller).map(\.heading), [false])
     }
 
+    func testParagraphsSetALittleApart() {
+        func paragraph(_ top: Double, _ index: Int, _ pace: Double = 13.5) -> [Line] {
+            (0..<4).map { line($0 == 3 ? "and the melt rises." : "the albedo of the glacier falls as layers of dust show at its surface and", y: top - Double($0) * pace, width: $0 == 3 ? 120 : 425, index: index + $0) }
+        }
+        XCTAssertEqual(blocks(paragraph(740, 0) + paragraph(740 - 3 * 13.5 - 17.6, 10)).count, 2)
+        // A summary with more room between its lines is still one paragraph.
+        XCTAssertEqual(blocks(paragraph(740, 0, 17) + paragraph(640, 10) + paragraph(570, 20) + paragraph(500, 30)).count, 4)
+    }
+
     func testThePlanOfThePDFNamesItsSections() {
         // In the size and the weight of the text, over two lines, with a number that the plan leaves out.
         let lines = prose(from: 740, count: 4, index: 0) + [line("5. A comparison of the packages that", y: 660, index: 5), line("read the albedo of the ice", y: 646.5, index: 6)]
@@ -204,6 +213,10 @@ final class ReadingArticleTests: XCTestCase {
         XCTAssertEqual(found[1].text, "R> fit <- brm(albedo ~ dust + (1 | glacier),\n+ data = ice, family = Beta())")
         XCTAssertEqual(found[1].anchors.count, found[1].text.utf16.count)
         XCTAssertFalse(found[1].flows)
+        // The columns of what a program prints, in one piece or in several.
+        func cell(_ text: String, _ column: Int, y: Double, index: Int) -> Line { code(text, x: 85 + Double(column) * 5.06, y: y, index: index) }
+        let table = blocks([cell("glacier", 2, y: 700, index: 0), cell("dust", 12, y: 700, index: 1), cell("1", 0, y: 686.5, index: 2), cell("Peyto", 4, y: 686.5, index: 3), cell("0.31", 12, y: 686.5, index: 4)])
+        XCTAssertEqual(table.map(\.text), ["  glacier   dust\n1   Peyto   0.31"])
         // « data = ice » is no equation; « y ∼ N » set apart is one.
         XCTAssertTrue(Reader.visualRegions(Reader.sheet(lines, page: sheet).lines, pageBounds: sheet).isEmpty)
         let formula = prose(from: 740, count: 4, index: 0) + [line("yi ∼ D(f(ηi), θ)", x: 250, y: 670, index: 5)] + prose(from: 640, count: 4, index: 8)
@@ -222,7 +235,7 @@ final class ReadingArticleTests: XCTestCase {
     @MainActor func testAnArticleOfTwentyEightPagesIsReadAsItsAuthorWroteIt() async throws {
         let (document, model, pages) = try await article("brms-2017")
         let blocks = pages.flatMap(\.blocks), texts = blocks.map(\.text).joined(separator: "\n")
-        XCTAssertEqual(blocks.filter(\.title).map(\.text), ["brms: An R Package for Bayesian Multilevel Models using Stan"])
+        XCTAssertEqual(blocks.filter(\.title).map(\.text), ["brms: An R Package for Bayesian Multilevel Models Using Stan"])
         // Its sections are those of the plan it carries, in the same order and on the same pages.
         let plan = PDFHeading.all(in: document), read = model.headings(in: document)
         XCTAssertGreaterThan(plan.count, 15)
@@ -230,10 +243,21 @@ final class ReadingArticleTests: XCTestCase {
         XCTAssertEqual(read.filter { names.contains(Reader.bare($0.title)) }.map { "\($0.page + 1) \(Reader.bare($0.title))" }, plan.map { "\($0.page + 1) \(Reader.bare($0.title))" })
         XCTAssertLessThan(read.count, plan.count + 14, read.map(\.title).joined(separator: "\n"))
         // Neither the head of its pages nor a mark that lands elsewhere.
-        XCTAssertFalse(blocks.contains { !$0.title && $0.text.range(of: #"^\d*\s*(?:Journal of Statistical Software|brms: Bayesian Multilevel Models using Stan)\s*\d*$"#, options: .regularExpression) != nil }, texts)
+        XCTAssertFalse(blocks.contains { !$0.title && $0.text.range(of: #"^\d*\s*(?:Journal of Statistical Software|brms: Bayesian Multilevel Models Using Stan in R)\s*\d*$"#, options: .regularExpression) != nil }, texts)
         for page in pages { for block in page.blocks { for place in block.pages { XCTAssertTrue(place == page.index || place == page.index + 1, "page \(page.index + 1) \(place + 1) \(block.text.prefix(60))") } } }
         XCTAssertTrue(blocks.contains { $0.code && $0.text.hasPrefix("R> ") })
         XCTAssertTrue(blocks.contains(where: \.aside))
+        // What a program prints keeps its columns.
+        let printed = try XCTUnwrap(pages[6].blocks.first { $0.code && $0.text.contains("censored") }).text.components(separatedBy: "\n")
+        XCTAssertEqual(printed.count, 4, printed.joined(separator: "\n"))
+        XCTAssertEqual(printed.map { ($0 as NSString).substring(from: ($0 as NSString).length - 7).trimmingCharacters(in: .whitespaces) }, ["disease", "other", "GN", "other"])
+        XCTAssertEqual(Set(printed.map(\.count)).count, 1, printed.joined(separator: "\n"))
+        // Its paragraphs, set a little further down one from the other, stay apart.
+        XCTAssertTrue(blocks.contains { $0.text.hasPrefix("Similar to software packages like WinBUGS") })
+        // A table whose cells are code is whole, and a reference in pieces is in order.
+        let table = try XCTUnwrap(pages[21].blocks.first { $0.visual?.kind == .table }?.visual)
+        XCTAssertGreaterThan(table.bounds.maxY, 722); XCTAssertLessThan(table.bounds.maxY, 750)
+        XCTAssertTrue(texts.contains("Plummer M (2013). JAGS: Just Another Gibs Sampler. URL http://mcmc-jags. sourceforge.net/."))
         XCTAssertGreaterThan(blocks.count(where: { $0.visual?.kind == .figure }), 3)
     }
 

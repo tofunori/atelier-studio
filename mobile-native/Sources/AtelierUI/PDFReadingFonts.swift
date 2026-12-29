@@ -16,7 +16,7 @@ struct PDFReadingFonts {
         runs = hand.runs
     }
 
-    /// The face and the size of most of the letters of a line. Nil when nothing is known to be written there.
+    /// The face and the size of most of the letters of a line. Nil when nothing is known to be written there, nor before on its row.
     func look(of line: CGRect) -> (face: Face, size: CGFloat)? {
         var total = 0, bold = 0, slanted = 0, mono = 0, sizes: [CGFloat: Int] = [:]
         for run in runs where run.point.y > line.minY - 1 && run.point.y < line.midY + 1 && run.point.x > line.minX - 3 && run.point.x < line.maxX + 1 {
@@ -26,7 +26,12 @@ struct PDFReadingFonts {
             if run.face.mono { mono += run.count }
             sizes[(run.size * 10).rounded() / 10, default: 0] += run.count
         }
-        guard total > 0, let size = sizes.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key < $1.key) })?.key else { return nil }
+        guard total > 0 else {
+            // One stroke of the pen may write a whole row, that PDFKit then cuts where its words stand far apart.
+            let before = runs.filter { $0.point.y > line.minY - 1 && $0.point.y < line.midY + 1 && $0.point.x <= line.minX }
+            return before.max { $0.point.x < $1.point.x }.map { ($0.face, ($0.size * 10).rounded() / 10) }
+        }
+        guard let size = sizes.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key < $1.key) })?.key else { return nil }
         func most(_ count: Int) -> Bool { count * 4 >= total * 3 }
         return (Face(bold: most(bold), slanted: most(slanted), mono: most(mono)), size)
     }
