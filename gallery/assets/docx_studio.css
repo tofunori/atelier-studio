@@ -834,8 +834,6 @@ body.blanche .mi-row.tb-b{--auto:var(--doc-ink)}
 /* La capsule d'un passage : les outils de la barre, sur la surface d'un menu. */
 #selbar{display:flex;align-items:center;gap:2px;height:36px;padding:0 4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);white-space:nowrap;animation:atelier-pop-in 120ms ease-out}
 #selbar .cp-g{display:flex;gap:2px}
-#selbar .dd{padding:0 6px 0 8px}
-#cpStyle>span{max-width:112px}
 #selbar button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
 /* L'Original ne s'écrit pas ; un curseur seul n'a rien à annoter. */
 body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}

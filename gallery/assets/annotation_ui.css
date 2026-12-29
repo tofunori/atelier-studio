@@ -6,9 +6,9 @@
 .atelier-selection>[role=status]:empty{display:none}
 .atelier-selection>[role=status]{padding:0 8px;font:var(--fs-body-s,12px)/1.3 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);color:var(--selection-icon);white-space:nowrap}
 .atelier-selection .atelier-highlight-actions{position:relative;display:flex;align-items:center}
-/* Surligner ▾ | annoter | ⋯ : un filet entre deux gestes (Thierry 2026-12-23). */
-.atelier-selection>:is(.atelier-capsule,.atelier-more-actions):not(:first-child){position:relative;margin-left:8px}
-.atelier-selection>:is(.atelier-capsule,.atelier-more-actions):not(:first-child)::before{content:"";position:absolute;left:-5px;top:50%;margin-top:-8px;width:1px;height:16px;background:var(--selection-rule);pointer-events:none}
+/* Annoter | surligner ▾ | ⋯ : un filet entre deux gestes (Thierry 2026-12-28). */
+.atelier-selection>:is(.atelier-capsule,.atelier-highlight-actions,.atelier-more-actions):not(:first-child){position:relative;margin-left:8px}
+.atelier-selection>:is(.atelier-capsule,.atelier-highlight-actions,.atelier-more-actions):not(:first-child)::before{content:"";position:absolute;left:-5px;top:50%;margin-top:-8px;width:1px;height:16px;background:var(--selection-rule);pointer-events:none}
 .atelier-selection .atelier-more-actions{position:relative;display:flex}
 /* Libellé au survol : l'infobulle commune (atelier_tooltip.js) lit le title. */
 .atelier-selection .atelier-highlight-actions>.atelier-capsule:not(.atelier-color-toggle){position:relative;color:var(--selection-ink)}

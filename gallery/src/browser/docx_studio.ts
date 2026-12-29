@@ -7061,15 +7061,15 @@
     <button class="ib" id="btnOver" aria-label="Autres outils" aria-haspopup="menu" data-tooltip="Ce qui ne tient pas dans la barre">${ic("more")}</button>
   </div>`;
   const [row1, row2] = Array.from(fmtbar.children) as HTMLElement[];
-  // La capsule d'un passage choisi (et du clic droit) : ce qu'on fait le plus
-  // souvent à un passage, sans aller à la barre ; puis la note et le chat, comme
-  // dans les autres documents. Un volet étroit n'en garde que l'essentiel (`cp-w`).
+  // La capsule d'un passage choisi (et du clic droit) : la note d'abord, comme
+  // dans les autres documents, puis ce qu'on fait le plus souvent à un passage
+  // sans aller à la barre, et « ⋯ ». Le style du paragraphe reste dans la barre.
+  // Un volet étroit n'en garde que l'essentiel (`cp-w`).
   const selbar = $("selbar");
   selbar.setAttribute("role", "toolbar");
   selbar.setAttribute("aria-label", "Passage choisi");
-  selbar.innerHTML = `<button class="dd cp-f cp-w" id="cpStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
-    <span class="vs cp-f cp-w"></span><span class="cp-g cp-f">${GIS}</span><span class="cp-g cp-f cp-w">${colors("cp", "")}</span><span class="vs cp-f cp-p"></span>
-    <button class="ib cp-p" id="cpNote" aria-label="Annoter" data-tooltip="Annoter">${ic("note")}</button>
+  selbar.innerHTML = `<button class="ib cp-p" id="cpNote" aria-label="Annoter" data-tooltip="Annoter">${ic("note")}</button><span class="vs cp-f cp-p"></span>
+    <span class="cp-g cp-f">${GIS}</span><span class="cp-g cp-f cp-w">${colors("cp", "")}</span><span class="vs cp-f cp-p"></span>
     <button class="ib cp-p" id="cpMore" aria-label="Autres actions" aria-haspopup="menu" data-tooltip="Question rapide, joindre au chat">${ic("more")}</button>`;
   /** `go` reçoit le bouton, sous lequel s'ouvre son menu. Une équation
    *  ouverte se termine d'abord : le menu parle du curseur de la page. */
@@ -7181,7 +7181,7 @@
       { label: "Effacer la mise en forme", icon: ic("plain", 14), run: () => applyRun({ plain: true }) },
     ];
   }
-  for (const id of ["ddStyle", "cpStyle"]) tool(id, (at) => showMenu(at, styleItems(), false, 248));
+  tool("ddStyle", (at) => showMenu(at, styleItems(), false, 248));
   tool("ddFont", (at) => showMenu(at, fontItems()));
   tool("ddSize", (at) => showMenu(at, sizeItems(), false, 88));
   tool("btnMore", (at) => showMenu(at, moreItems()));
@@ -8569,9 +8569,7 @@
       const press = (key: string, on: boolean, ...buttons: HTMLElement[]) => {
         if (news(key, on)) for (const b of buttons) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
       };
-      const style = c?.style ? styleLabel(model.styles.find((s) => s.id === c.style)?.name || c.style) : "–";
-      field("ddStyle", "Style", style);
-      field("cpStyle", "Style", style);
+      field("ddStyle", "Style", c?.style ? styleLabel(model.styles.find((s) => s.id === c.style)?.name || c.style) : "–");
       field("ddFont", "Police", face?.font === null ? "–" : face?.font || "Police du style");
       field("ddSize", "Taille", face?.size ? frNum(face.size) : "–");
       for (const [k, both] of runs) press(k, !!(face as Props | null)?.[k], ...both);

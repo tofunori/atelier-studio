@@ -391,7 +391,8 @@ test("docx: la capsule d'un passage a les outils de la barre, et ses menus parte
   const capsule = page.locator('#selbar'), shown = () => capsule.evaluate((el) => Array.from(el.querySelectorAll<HTMLElement>('button')).filter((b) => b.offsetWidth).map((b) => b.getAttribute('aria-label')!));
   await select(page, BAR.color, 'couverts');
   await expect(capsule).toHaveClass(/show/);
-  expect(await shown()).toEqual(['Style : Normal', 'Gras', 'Italique', 'Souligné', 'Couleur du texte', 'Choisir la couleur du texte', 'Surlignage', 'Choisir la couleur du surlignage', 'Annoter', 'Autres actions']);
+  // La note d'abord ; le style du paragraphe reste dans la barre.
+  expect(await shown()).toEqual(['Annoter', 'Gras', 'Italique', 'Souligné', 'Couleur du texte', 'Choisir la couleur du texte', 'Surlignage', 'Choisir la couleur du surlignage', 'Autres actions']);
   await capsule.locator('[data-run="b"]').click();
   await expect(capsule.locator('[data-run="b"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#fmtbar [data-run="b"]')).toHaveAttribute('aria-pressed', 'true');
@@ -409,9 +410,8 @@ test("docx: la capsule d'un passage a les outils de la barre, et ses menus parte
   await expect(menu(page)).toHaveCount(0);
   await expect(capsule).toHaveClass(/show/);
   expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
-  await pick(page, '#cpStyle', 'Titre 2');
-  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.color].heading).toBe(2);
-  await expect(page.locator('#cpStyle')).toHaveAttribute('aria-label', 'Style : Titre 2');
+  await pick(page, '#cpInkMenu', 'Bleu');
+  await expect.poll(async () => (await piece(page, project, BAR.color, 'couverts'))?.color).toBe('2F62A8');
   // Un menu de la barre prend sa place ; dans l'Original, qui ne s'écrit pas, elle n'a plus que la note.
   await page.click('#ddView');
   await expect(capsule).not.toHaveClass(/show/);
@@ -429,7 +429,7 @@ test("docx: dans un volet étroit, la capsule tient sans dépasser", async ({pag
   const box = (await capsule.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(8);
   expect(box.x + box.width).toBeLessThanOrEqual(412);
-  for (const id of ['#cpStyle', '#cpInk', '#cpMark']) await expect(page.locator(id)).toBeHidden();
+  for (const id of ['#cpInk', '#cpMark']) await expect(page.locator(id)).toBeHidden();
   for (const name of ['Gras', 'Italique', 'Souligné', 'Annoter']) await expect(capsule.locator(`[aria-label="${name}"]`)).toBeVisible();
 });
 
@@ -486,9 +486,9 @@ test('docx: le clic droit dans un passage le garde, et la capsule vient avec le 
   await expect(menu(page)).toHaveCount(0);
   await expect(capsule).toHaveClass(/show/);
   expect((await look(page, BAR.color, 'couverts')).italic).toBe(true);
-  await pick(page, '#cpStyle', 'Titre 2');
+  await pick(page, '#cpInkMenu', 'Bleu');
   await expect(capsule).toHaveClass(/show/);
-  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.color].heading).toBe(2);
+  await expect.poll(async () => (await piece(page, project, BAR.color, 'couverts'))?.color).toBe('2F62A8');
   // La première touche dans la page en a fini avec elle.
   await page.keyboard.press('ArrowRight');
   await expect(capsule).not.toHaveClass(/show/);

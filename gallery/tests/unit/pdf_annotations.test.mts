@@ -609,14 +609,14 @@ test('a surface that keeps nothing shows its chat actions directly, without colo
  buttons.forEach(b=>b.click());assert.deepEqual(calls,['add','ask']);
  assert.equal(win.document.querySelector('.atelier-swatch'),null);win.close();
 });
-test('the capsule is highlight, annotate and « ⋯ »; the rest waits in its menu',()=>{
+test('the capsule is annotate, highlight and « ⋯ »; the rest waits in its menu',()=>{
  const dom=new JSDOM('<div id="actions"></div>',{runScripts:'outside-only'}),win=dom.window,calls: any[]=[];
  vm.runInContext(sharedUI,dom.getInternalVMContext());vm.runInContext(pdfMarks,dom.getInternalVMContext());
  const host=win.document.getElementById('actions');
  win.AtelierAnnotationUI.createSelectionActions(host,{onHighlight:()=>calls.push('hl'),onAnnotate:()=>calls.push('note'),
    onAdd:()=>calls.push('add'),onAsk:()=>calls.push('ask'),onCode:()=>calls.push('code'),onMark:(kind)=>calls.push(kind),marks:['ul','st']});
  const top=[...host.querySelectorAll('button')].filter(b=>!b.closest('.atelier-color-palette,.atelier-more-menu'));
- assert.deepEqual(top.map(b=>b.getAttribute('aria-label')),['Surligner','Choisir la couleur du surlignage','Annoter','Autres actions']);
+ assert.deepEqual(top.map(b=>b.getAttribute('aria-label')),['Annoter','Surligner','Choisir la couleur du surlignage','Autres actions']);
  const more=top[3], menu=host.querySelector('.atelier-more-menu');
  assert.equal(menu.hidden,true);more.click();
  assert.equal(menu.hidden,false);assert.equal(more.getAttribute('aria-expanded'),'true');
