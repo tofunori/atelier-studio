@@ -184,7 +184,8 @@ jobs:
     # macos-26 = image Apple Silicon avec Xcode 26.x et simulateurs iOS 26
     # (actions/runner-images, images/macos/macos-26-arm64-Readme.md).
     runs-on: macos-26
-    timeout-minutes: 45
+    # De 34 à 45 min selon la machine, dont une trentaine pour les 133 photos.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26

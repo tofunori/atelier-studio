@@ -30,22 +30,25 @@ for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
   for scene in "${SCENES[@]}"; do
     [ "$look" = light ] || [ $# -gt 0 ] || [[ "$DARK" == *" $scene "* ]] || continue
+    begun=$SECONDS
     xcrun simctl launch --terminate-running-process "$UDID" "$ID" --example "$scene" --paper "$PAPER" >/dev/null
     # Un écran encore vide pèse presque rien : la machine n'a pas fini d'ouvrir l'app.
     # Celui de l'iPad a presque deux fois plus de points.
     [[ "$scene" == pad* ]] && least=200000 || least=110000
     # Un article publié se lit page par page, avec ses voisines : on attend d'être arrivé.
-    # Un clavier, une feuille ou un volet pèse assez lourd pour cacher une page encore blanche.
+    # Un document est une page web : un clavier, une feuille ou un volet pèse assez lourd
+    # pour que la photo passe alors que la page est encore blanche.
     case "$scene" in
       pdf-text-real*) pause=20 ;;
-      tex-find|tex-versions|table-row|word-review|pad) pause=12 ;;
+      word*|tex*|table*|markdown|notebook|code-review|pad) pause=10 ;;
       *) pause=4 ;;
     esac
-    for _ in 1 2 3 4 5; do
+    for try in 1 2 3 4 5; do
       sleep "$pause"
       xcrun simctl io "$UDID" screenshot --type=png "$OUT/$scene-$look.png" >/dev/null 2>&1
       [ "$(stat -f %z "$OUT/$scene-$look.png")" -lt "$least" ] || break
     done
+    echo "$scene-$look : $((SECONDS - begun)) s, photo $try, $(stat -f %z "$OUT/$scene-$look.png") octets"
   done
 done
 xcrun simctl terminate "$UDID" "$ID" || true
